@@ -2071,6 +2071,55 @@ fn selected_collection_target_item(s: &State) -> Option<ItemId> {
     Some(item.id)
 }
 
+fn collection_target_for_item(s: &State, item_id: ItemId) -> ItemId {
+    let childish = s.items.iter().any(|item| {
+        item.id == item_id
+            && matches!(
+                item.kind,
+                ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+            )
+    });
+    if childish {
+        if let Some(link) = s
+            .child_links
+            .iter()
+            .find(|link| link.child_item_id == item_id)
+        {
+            return link.parent_item_id;
+        }
+    }
+    item_id
+}
+
+fn drop_item_on_collection(s: &mut State, item_id: ItemId, collection_index: usize) {
+    let Some(collection_id) = s
+        .collections
+        .get(collection_index)
+        .map(|collection| collection.id)
+    else {
+        return;
+    };
+    let target = collection_target_for_item(s, item_id);
+    if s.collections[collection_index].item_ids.contains(&target) {
+        s.status = "Item is already in the collection".to_owned();
+        return;
+    }
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
+        if store
+            .apply(studium_core::LibraryCommand::MoveItemToCollection {
+                item_id: target,
+                collection_id,
+            })
+            .is_ok()
+        {
+            s.collections[collection_index].item_ids.insert(target);
+            s.status = "Added item to collection".to_owned();
+        } else {
+            s.status = "Could not add item to collection".to_owned();
+        }
+    }
+}
+
 fn toggle_selected_collection_membership(s: &mut State) {
     let Some(collection_index) = s.selected_collection else {
         return;
@@ -2700,7 +2749,8 @@ fn library_row_view(
                 x: press.x,
                 y: press.y,
             });
-        });
+        })
+        .drag_payload(item_id);
     if library_row.has_children {
         row_content = row_content.child(
             row()
@@ -3418,6 +3468,12 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     s.selected_workspace = None;
                     s.special_view = None;
                     s.selected = 0;
+                })
+                .accepts_payload(|_: &State, payload| payload.is::<ItemId>())
+                .on_payload_drop(move |s: &mut State, payload, _point, _| {
+                    if let Some(item_id) = payload.downcast_ref::<ItemId>() {
+                        drop_item_on_collection(s, *item_id, collection_index);
+                    }
                 })
                 .child(
                     text(collection.name.clone())
@@ -17707,6 +17763,75 @@ second"
             state.status
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn dragging_item_row_onto_collection_adds_membership() {
+        let (path, mut state) = isolated_test_state("drag-collection");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Dragged paper").unwrap();
+        let item_id = item.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+        }
+        state.items = vec![item];
+        state.collection_name = TextEdit::new("Systems".to_owned());
+        create_collection_from_editor(&mut state);
+        assert_eq!(state.collections.len(), 1);
+        assert!(state.collections[0].item_ids.is_empty());
+        state.selected_collection = None;
+
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+        let row = rt.find("item-0").expect("item row");
+        let target = rt.find("collection-0").expect("collection row");
+        rt.pointer_down(row.0, row.1);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_move(row.0 + 20.0, row.1);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_move(target.0, target.1);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(target.0, target.1);
+        rt.frame(1.0 / 60.0);
+
+        assert!(
+            rt.state.collections[0].item_ids.contains(&item_id),
+            "drop adds the item to the collection: {}",
+            rt.state.status
+        );
+        let store = Store::open(&path).unwrap();
+        let collections = store.list_collections(library).unwrap();
+        assert!(
+            collections[0].item_ids.contains(&item_id),
+            "membership persists"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn collection_target_maps_child_rows_to_bibliographic_parents() {
+        let library = studium_core::LibraryId::new();
+        let parent_id = ItemId::new();
+        let note_id = ItemId::new();
+        let mut note = Item::new(library, ItemKind::Note);
+        note.id = note_id;
+        let mut state = State::default();
+        state.items = vec![note];
+        state.child_links = vec![studium_core::ChildItemLink {
+            child_item_id: note_id,
+            parent_item_id: parent_id,
+            kind: studium_core::ChildItemKind::Note,
+        }];
+        assert_eq!(collection_target_for_item(&state, note_id), parent_id);
+        assert_eq!(collection_target_for_item(&state, parent_id), parent_id);
     }
 
     #[test]

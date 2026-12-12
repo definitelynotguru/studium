@@ -37,7 +37,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Columns | Title, creator and date columns sort in both directions through clickable native headers while hierarchy stays grouped; publication now sorts and displays alongside them; DOI, URL, added/modified and configurable columns remain inventory | scenario |
 | Virtualization | Large libraries mount only rows intersecting the viewport plus overscan while preserving hierarchical ordering; keyboard/rubber-band interaction with unmounted rows remains inventory | scenario |
 | Selection | Single, multiple, discontiguous, keyboard and rubber-band selection preserve ordering semantics | inventory |
-| Drag/drop | Items drag into collections, onto parents, out as files or citation data according to payload type | inventory |
+| Drag/drop | Item rows drag onto collection rows as typed in-app payloads, adding membership through typed commands with child rows resolving to bibliographic parents and duplicate drops rejected; dragging onto parent items and drag-out as files or citation data remain inventory | scenario |
 | Context menu | Right-clicking item rows selects the row and opens a native menu anchored at the pointer with Open PDF, kind-aware citation copying, attachment file reveal and view-aware trash/restore actions plus click-away dismissal; selection-count and editable-state adaptation plus full action breadth remain inventory | scenario |
 | Item hierarchy | Parent rows reveal child attachments and notes with indentation, expansion state and child-aware quick search | scenario |
 | Quick search | Search updates incrementally, handles empty state and preserves selection behavior | inventory |
