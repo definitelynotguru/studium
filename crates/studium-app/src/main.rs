@@ -11084,27 +11084,9 @@ second"
         let open_at = rt
             .find("annotation-open-0")
             .expect("annotation open control");
-        eprintln!("open_at={open_at:?}");
         rt.pointer_down(open_at.0, open_at.1);
         rt.pointer_up(open_at.0, open_at.1);
-        eprintln!(
-            "after pointer page={}",
-            rt.state.reader.as_ref().unwrap().primary.page
-        );
         rt.frame(1.0 / 60.0);
-        eprintln!(
-            "after frame page={}",
-            rt.state.reader.as_ref().unwrap().primary.page
-        );
-        let reader_debug = rt.state.reader.as_ref().unwrap();
-        eprintln!(
-            "debug page={} synced={:?} mode={:?} loading={} status={}",
-            reader_debug.primary.page,
-            reader_debug.primary.scroll_synced_page,
-            reader_debug.scroll_mode,
-            reader_debug.primary.loading,
-            rt.state.status
-        );
         assert_eq!(rt.state.reader.as_ref().unwrap().primary.page, 1);
         let _ = std::fs::remove_file(&path);
     }
