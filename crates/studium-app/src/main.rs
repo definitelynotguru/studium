@@ -1404,19 +1404,31 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                     }
                 }),
         )
-        .child(
+        .child({
+            let overlapping = ebook_annotation_at_selection(ebook);
+            let label = if overlapping.is_some() {
+                "Unhighlight"
+            } else {
+                "Highlight"
+            };
             row()
                 .key("ebook-highlight")
                 .role("button")
-                .label("Highlight selection")
+                .label(format!("{label} selection"))
                 .h(28.0)
                 .px(8.0)
                 .center()
                 .radius(radius::SM)
                 .fill(t.control_off)
-                .child(text("Highlight").font(type_::LABEL).color(t.text))
-                .on_press(|s: &mut State| create_ebook_highlight(s)),
-        )
+                .child(text(label).font(type_::LABEL).color(t.text))
+                .on_press(move |s: &mut State| {
+                    if let Some(annotation_id) = overlapping {
+                        delete_ebook_annotation(s, annotation_id);
+                    } else {
+                        create_ebook_highlight(s);
+                    }
+                })
+        })
         .child(
             text_input(&ebook.search, type_::BODY)
                 .key("ebook-search")
@@ -14822,6 +14834,55 @@ fn create_ebook_highlight(s: &mut State) {
     }
 }
 
+fn ebook_annotation_at_selection(ebook: &EbookReaderState) -> Option<ItemId> {
+    let selection = ebook.selection.as_ref()?;
+    ebook
+        .annotations
+        .iter()
+        .find(|annotation| {
+            let position = &annotation.position;
+            position.get("section").and_then(|value| value.as_u64())
+                == Some(selection.section_index as u64)
+                && position.get("paragraph").and_then(|value| value.as_u64())
+                    == Some(selection.paragraph_index as u64)
+                && position
+                    .get("range")
+                    .and_then(|value| value.as_array())
+                    .is_some_and(|range| {
+                        range.first().and_then(|value| value.as_u64())
+                            == Some(selection.start as u64)
+                            && range.get(1).and_then(|value| value.as_u64())
+                                == Some(selection.end as u64)
+                    })
+        })
+        .map(|annotation| annotation.id)
+}
+
+fn delete_ebook_annotation(s: &mut State, annotation_id: ItemId) {
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        return;
+    };
+    if store
+        .apply(studium_core::LibraryCommand::DeleteAnnotation {
+            annotation_item_id: annotation_id,
+        })
+        .is_err()
+    {
+        return;
+    }
+    if let Some(ebook) = s.ebook.as_mut() {
+        ebook
+            .annotations
+            .retain(|annotation| annotation.id != annotation_id);
+    }
+    s.items.retain(|item| item.id != annotation_id);
+    s.child_links
+        .retain(|link| link.child_item_id != annotation_id);
+    s.annotation_comments.remove(&annotation_id);
+    s.annotation_texts.remove(&annotation_id);
+    s.status = "Highlight removed".to_owned();
+}
+
 fn create_annotation(s: &mut State, kind: AnnotationKind) {
     let Some((library_id, attachment_item_id, page, range, selected_text, rects)) = ({
         let Some(reader) = s.reader.as_ref() else {
@@ -21833,6 +21894,75 @@ second"
         assert!(rt.find("ebook-p-0-0").is_some());
         assert!(rt.find("ebook-highlight").is_some());
         let _ = std::fs::remove_file(&copy);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ebook_highlight_deletion_round_trips() {
+        let (path, mut state) = isolated_test_state("ebook-unhighlight");
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::Book);
+        parent.set_field("title", "Book").unwrap();
+        let parent_id = parent.id;
+        let mut attachment_item = Item::new(library, ItemKind::Attachment);
+        attachment_item.set_field("title", "Book").unwrap();
+        let attachment_id = attachment_item.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&parent).unwrap();
+            store.upsert_item(&attachment_item).unwrap();
+        }
+        state.items = vec![parent, attachment_item];
+        state.ebook = Some(EbookReaderState {
+            item_id: parent_id,
+            attachment_item_id: attachment_id,
+            path: PathBuf::from("book.epub"),
+            title: "Book".into(),
+            sections: Vec::new(),
+            font_scale: 1.0,
+            loading: false,
+            error: None,
+            scroll_offset: Live::new(0.0),
+            scroll_max: Live::new(0.0),
+            scroll_fraction: 0.0,
+            pending_restore_fraction: None,
+            search: TextEdit::default(),
+            search_matches: Vec::new(),
+            search_cursor: None,
+            annotations: Vec::new(),
+            selection: Some(EbookSelection {
+                section_index: 0,
+                paragraph_index: 0,
+                start: 2,
+                end: 9,
+                text: "selected".into(),
+            }),
+        });
+        create_ebook_highlight(&mut state);
+        assert_eq!(state.ebook.as_ref().unwrap().annotations.len(), 1);
+        // re-select the exact range: lookup finds the annotation
+        if let Some(ebook) = state.ebook.as_mut() {
+            ebook.selection = Some(EbookSelection {
+                section_index: 0,
+                paragraph_index: 0,
+                start: 2,
+                end: 9,
+                text: "selected".into(),
+            });
+        }
+        let found = ebook_annotation_at_selection(state.ebook.as_ref().unwrap());
+        assert!(found.is_some(), "exact overlap finds the highlight");
+        delete_ebook_annotation(&mut state, found.unwrap());
+        assert!(state.ebook.as_ref().unwrap().annotations.is_empty());
+        assert_eq!(state.status, "Highlight removed");
+        let store = Store::open(&path).unwrap();
+        assert!(
+            store
+                .annotations_for_attachment(attachment_id)
+                .unwrap()
+                .is_empty(),
+            "deletion persists"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
