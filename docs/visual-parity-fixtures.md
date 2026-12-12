@@ -68,6 +68,7 @@ Required surfaces:
 - `reader-text-note`: click-to-place text annotation mode
 - `reader-status`: loading/search/selection/status feedback
 - `reader-outline` / `reader-outline-entry-N`: hierarchical asynchronous document-outline navigation
+- `reader-thumbnails` / `reader-thumbnail-N`: lazy page-thumbnail strip and direct page navigation
 
 Behavioral fixtures extending this baseline:
 
@@ -83,6 +84,7 @@ Behavioral fixtures extending this baseline:
 - `deleting_annotation_rebuilds_page_visuals` verifies annotation deletion updates highlight/underline overlays
 - `pdfium_extracts_hierarchical_outline_destinations` verifies real outline titles, nesting and page destinations
 - `pdf_outline_results_populate_sidebar_model_and_navigate_active_pane` verifies outline application and destination navigation
+- the same reader model test verifies asynchronous thumbnail bitmaps enter state and navigate pages
 
 ## Golden-image policy
 

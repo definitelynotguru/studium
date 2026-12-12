@@ -28,6 +28,7 @@ use studium_store::Store;
 
 const PDF_RENDER_WIDTH: u32 = 1400;
 const PDF_DISPLAY_WIDTH: f32 = 720.0;
+const PDF_THUMBNAIL_WIDTH: u32 = 160;
 
 #[derive(Default)]
 struct MetadataEditorState {
@@ -141,6 +142,7 @@ struct State {
     secondary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
     pdf_search_results: Latest<Result<PdfDocumentSearch, String>>,
     pdf_outline_results: Latest<Result<PdfDocumentOutline, String>>,
+    pdf_thumbnail_results: Latest<Result<PdfThumbnailStrip, String>>,
     pdf_import_results: Latest<Result<PreparedPdfImport, String>>,
     enrichment_results: Latest<Result<ItemEnrichment, String>>,
     identifier_lookup_results: Latest<Result<ExternalWork, String>>,
@@ -256,6 +258,7 @@ struct ReaderState {
     active_pane: ReaderPane,
     outline: Vec<PdfOutlineEntry>,
     outline_error: Option<String>,
+    thumbnails: BTreeMap<u32, Pixels>,
     search: TextEdit,
     searching_document: bool,
     document_search_query: Option<String>,
@@ -275,6 +278,7 @@ impl ReaderState {
             active_pane: ReaderPane::Primary,
             outline: Vec::new(),
             outline_error: None,
+            thumbnails: BTreeMap::new(),
             search: TextEdit::default(),
             searching_document: false,
             document_search_query: None,
@@ -310,6 +314,11 @@ impl ReaderState {
 struct PdfDocumentOutline {
     item_id: ItemId,
     entries: Vec<PdfOutlineEntry>,
+}
+
+struct PdfThumbnailStrip {
+    item_id: ItemId,
+    images: Vec<(u32, PdfPageImage)>,
 }
 
 struct ItemEnrichment {
@@ -403,6 +412,7 @@ impl State {
             secondary_pdf_results: Latest::default(),
             pdf_search_results: Latest::default(),
             pdf_outline_results: Latest::default(),
+            pdf_thumbnail_results: Latest::default(),
             pdf_import_results: Latest::default(),
             enrichment_results: Latest::default(),
             identifier_lookup_results: Latest::default(),
@@ -2983,6 +2993,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             s.secondary_pdf_results.cancel();
             s.pdf_search_results.cancel();
             s.pdf_outline_results.cancel();
+            s.pdf_thumbnail_results.cancel();
             s.reader = None;
         });
     let previous = reader_button("reader-previous", "Previous", t.control_off, t.text)
@@ -3188,6 +3199,16 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
 
     let width = if split { 510.0 } else { PDF_DISPLAY_WIDTH };
     let mut pages = row().key("reader-pages").w_full().gap(16.0).center();
+    if active.page_count > 1 {
+        pages = pages.child(thumbnail_sidebar(
+            reader,
+            t.text,
+            t.text_secondary,
+            t.card,
+            t.card_border,
+            accent,
+        ));
+    }
     if !reader.outline.is_empty() {
         pages = pages.child(outline_sidebar(
             reader,
@@ -3419,6 +3440,79 @@ fn pdf_pane_view(
                 )
                 .child(page),
         )
+}
+
+fn thumbnail_sidebar(
+    reader: &ReaderState,
+    text_color: Color,
+    secondary: Color,
+    card: Color,
+    border: Color,
+    accent: Color,
+) -> El {
+    let active = reader.active();
+    let ratio = if active.page_height > 0.0 {
+        active.page_width / active.page_height
+    } else {
+        612.0 / 792.0
+    };
+    let bitmap_width = 78.0;
+    let bitmap_height = bitmap_width / ratio.max(0.1);
+    let mut panel = col()
+        .key("reader-thumbnails")
+        .w(112.0)
+        .h(620.0)
+        .padding(8.0)
+        .gap(8.0)
+        .fill(card)
+        .border(1.0, border)
+        .child(
+            text("Pages")
+                .role("heading")
+                .level(2)
+                .font(type_::TITLE)
+                .color(text_color),
+        );
+    if reader.thumbnails.is_empty() {
+        panel = panel.child(
+            text("Rendering thumbnails…")
+                .font(type_::LABEL)
+                .color(secondary),
+        );
+    }
+    for (page, bitmap) in reader.thumbnails.iter() {
+        let page = *page;
+        let selected = page == active.page;
+        panel = panel.child(
+            col()
+                .key(format!("reader-thumbnail-{page}"))
+                .w_full()
+                .padding(4.0)
+                .gap(3.0)
+                .center()
+                .radius(radius::SM)
+                .fill(if selected {
+                    accent.alpha(0.16)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .role("button")
+                .label(format!("Go to page {}", page + 1))
+                .on_press(move |s: &mut State| go_to_reader_page(s, page))
+                .child(
+                    el().size(bitmap_width, bitmap_height)
+                        .fill(Color::WHITE)
+                        .pixels(bitmap)
+                        .border(1.0, if selected { accent } else { border }),
+                )
+                .child(
+                    text(format!("{}", page + 1))
+                        .font(type_::LABEL)
+                        .color(if selected { text_color } else { secondary }),
+                ),
+        );
+    }
+    panel
 }
 
 fn outline_sidebar(
@@ -4071,6 +4165,7 @@ fn go_to_next_search_match(s: &mut State) {
     }
     if should_request {
         request_pdf_page(s, pane_kind);
+        request_pdf_thumbnails(s);
         persist_reader_view_state(s);
     }
 }
@@ -4119,6 +4214,7 @@ fn go_to_reader_page(s: &mut State, page: u32) {
     }
     if should_request {
         request_pdf_page(s, pane_kind);
+        request_pdf_thumbnails(s);
         persist_reader_view_state(s);
     }
 }
@@ -6228,6 +6324,7 @@ fn open_pdf_attachment_reader(s: &mut State, attachment: &Attachment, fallback_p
     s.status = "Opening PDF".to_owned();
     request_pdf_page(s, ReaderPane::Primary);
     request_pdf_outline(s);
+    request_pdf_thumbnails(s);
 }
 
 fn open_selected_reader(s: &mut State) {
@@ -6272,6 +6369,41 @@ fn open_attachment_row(s: &mut State, tx: &mut Tx, attachment: Attachment) {
     } else {
         s.status = "Only PDF and web-link attachments open natively for now".to_owned();
     }
+}
+
+fn request_pdf_thumbnails(s: &mut State) {
+    let Some((path, item_id, center, page_count, cached)) = s.reader.as_ref().map(|reader| {
+        let active = reader.active();
+        (
+            reader.path.clone(),
+            reader.item_id,
+            active.page,
+            active.page_count,
+            reader.thumbnails.len(),
+        )
+    }) else {
+        return;
+    };
+    if page_count <= 1 {
+        return;
+    }
+    let first = center.saturating_sub(2);
+    let last = (center + 2).min(page_count - 1);
+    let key = (path, item_id, first, last, cached == 0);
+    s.pdf_thumbnail_results
+        .request_if_changed(&key, |(path, item_id, first, last, _)| {
+            let mut engine = PdfiumEngine;
+            let mut images = Vec::new();
+            for page in first..=last {
+                let image = render_page_cached(&mut engine, &path, page, PDF_THUMBNAIL_WIDTH)
+                    .map_err(|error| error.to_string());
+                match image {
+                    Ok(image) => images.push((page, image)),
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(PdfThumbnailStrip { item_id, images })
+        });
 }
 
 fn request_pdf_outline(s: &mut State) {
@@ -6666,6 +6798,7 @@ fn setup(s: &mut State, waker: rune::Waker) {
     s.secondary_pdf_results.set_waker(waker.clone());
     s.pdf_search_results.set_waker(waker.clone());
     s.pdf_outline_results.set_waker(waker.clone());
+    s.pdf_thumbnail_results.set_waker(waker.clone());
     s.enrichment_results.set_waker(waker.clone());
     s.identifier_lookup_results.set_waker(waker.clone());
     s.pdf_import_results.set_waker(waker);
@@ -6676,6 +6809,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let secondary = s.secondary_pdf_results.take();
     let search = s.pdf_search_results.take();
     let outline = s.pdf_outline_results.take();
+    let thumbnails = s.pdf_thumbnail_results.take();
     let enrichment = s.enrichment_results.take();
     let identifier_lookup = s.identifier_lookup_results.take();
     let pdf_import = s.pdf_import_results.take();
@@ -6692,6 +6826,9 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     if let Some(result) = outline {
         changed |= apply_pdf_outline_result(s, result);
     }
+    if let Some(result) = thumbnails {
+        changed |= apply_pdf_thumbnail_result(s, result);
+    }
     if let Some(result) = enrichment {
         changed |= apply_item_enrichment(s, result);
     }
@@ -6705,6 +6842,26 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         tx.instant();
     }
     changed
+}
+
+fn apply_pdf_thumbnail_result(s: &mut State, result: Result<PdfThumbnailStrip, String>) -> bool {
+    let Some(reader) = s.reader.as_mut() else {
+        return true;
+    };
+    match result {
+        Ok(result) if result.item_id == reader.item_id => {
+            for (page, image) in result.images {
+                let pixels = Pixels::new();
+                pixels.set(image.width, image.height, image.rgba);
+                reader.thumbnails.insert(page, pixels);
+            }
+        }
+        Ok(_) => return false,
+        Err(error) => {
+            reader.outline_error.get_or_insert(error);
+        }
+    }
+    true
 }
 
 fn apply_pdf_outline_result(s: &mut State, result: Result<PdfDocumentOutline, String>) -> bool {
@@ -6814,6 +6971,7 @@ fn apply_pdf_result(
             .entry(id)
             .or_insert_with(|| TextEdit::new(comment.unwrap_or_default()));
     }
+    request_pdf_thumbnails(s);
     true
 }
 
@@ -7740,6 +7898,21 @@ second"
             })
         ));
         assert_eq!(state.reader.as_ref().unwrap().outline.len(), 1);
+        assert!(apply_pdf_thumbnail_result(
+            &mut state,
+            Ok(PdfThumbnailStrip {
+                item_id,
+                images: vec![(
+                    1,
+                    PdfPageImage {
+                        width: 1,
+                        height: 2,
+                        rgba: vec![255; 8],
+                    },
+                )],
+            })
+        ));
+        assert!(state.reader.as_ref().unwrap().thumbnails.contains_key(&1));
         go_to_reader_page(&mut state, 1);
         let reader = state.reader.as_ref().unwrap();
         assert_eq!(reader.primary.page, 1);
@@ -7782,6 +7955,9 @@ second"
                 ],
             )
             .view_box(612.0, 792.0);
+            let thumbnail = Pixels::new();
+            thumbnail.set(1, 2, vec![255, 255, 255, 255, 255, 255, 255, 255]);
+            reader.thumbnails.insert(0, thumbnail);
             reader.outline = vec![
                 PdfOutlineEntry {
                     title: "Chapter 1".into(),
@@ -7809,6 +7985,8 @@ second"
         assert!(rt.find("pdf-page-primary").is_some());
         assert!(rt.find("pdf-text-layer-primary").is_some());
         assert!(rt.find("pdf-pane-primary").is_some());
+        assert!(rt.find("reader-thumbnails").is_some());
+        assert!(rt.find("reader-thumbnail-0").is_some());
         assert!(rt.find("reader-outline").is_some());
         assert!(rt.find("reader-outline-entry-1").is_some());
         assert!(rt.find("pdf-pane-secondary").is_some());

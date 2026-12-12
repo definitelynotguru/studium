@@ -99,7 +99,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | PDF search | Visible matches paint byte-accurately and document-wide asynchronous search navigates matching pages | scenario |
 
 | Outline | Hierarchical document outlines load asynchronously, render with depth, navigate destinations and reflect the current page | scenario |
-| Thumbnails | Page thumbnails render lazily and cache independently | inventory |
+| Thumbnails | Page thumbnails render asynchronously around the active page, cache through the byte-budgeted page cache and navigate on click; complete-document strip virtualization remains inventory | scenario |
 | Annotations | Highlight, underline, ink, text, image and note annotations render and edit at content coordinates | inventory |
 | Annotation inspection | Text-note, highlight and underline annotations list page excerpts or positions, autosave comments, appear as attachment children and delete cleanly | scenario |
 
