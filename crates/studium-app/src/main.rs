@@ -15167,6 +15167,7 @@ mod tests {
 
     #[test]
     fn local_attachment_rows_queue_open_and_reveal_system_path_requests() {
+        std::fs::write("/tmp/manual.txt", "fixture").unwrap();
         let mut state = State::default();
         let library = studium_core::LibraryId::new();
         let mut item = Item::new(library, ItemKind::JournalArticle);
