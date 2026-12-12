@@ -85,6 +85,10 @@ pub enum LibraryCommand {
     UpsertAnnotation {
         annotation: Annotation,
     },
+    EraseInkAnnotations {
+        updated: Vec<Annotation>,
+        deleted: Vec<ItemId>,
+    },
     DeleteAnnotation {
         annotation_item_id: ItemId,
     },
@@ -160,6 +164,10 @@ pub enum LibraryEvent {
     },
     AnnotationDeleted {
         item_id: ItemId,
+    },
+    InkAnnotationsErased {
+        updated: Vec<ItemId>,
+        deleted: Vec<ItemId>,
     },
     SavedSearchUpdated {
         search_id: crate::SavedSearchId,

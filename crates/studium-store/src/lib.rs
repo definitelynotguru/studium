@@ -302,6 +302,13 @@ impl Store {
                 self.upsert_annotation(&annotation)?;
                 Ok(LibraryEvent::AnnotationUpdated { item_id })
             }
+            LibraryCommand::EraseInkAnnotations { updated, deleted } => {
+                self.erase_ink_annotations(&updated, &deleted)?;
+                Ok(LibraryEvent::InkAnnotationsErased {
+                    updated: updated.iter().map(|annotation| annotation.id).collect(),
+                    deleted,
+                })
+            }
             LibraryCommand::DeleteAnnotation { annotation_item_id } => {
                 self.delete_annotation(annotation_item_id)?;
                 Ok(LibraryEvent::AnnotationDeleted {
@@ -1555,8 +1562,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn delete_annotation(&mut self, item_id: ItemId) -> Result<()> {
-        let tx = self.conn.transaction()?;
+    fn delete_annotation_tx(tx: &Connection, item_id: ItemId) -> Result<()> {
         tx.execute(
             "DELETE FROM annotations WHERE item_id = ?1",
             params![item_id.to_string()],
@@ -1565,6 +1571,28 @@ impl Store {
             "DELETE FROM items WHERE id = ?1",
             params![item_id.to_string()],
         )?;
+        Ok(())
+    }
+
+    pub fn delete_annotation(&mut self, item_id: ItemId) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        Self::delete_annotation_tx(&tx, item_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn erase_ink_annotations(
+        &mut self,
+        updated: &[Annotation],
+        deleted: &[ItemId],
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for annotation in updated {
+            Self::upsert_annotation_tx(&tx, annotation)?;
+        }
+        for item_id in deleted {
+            Self::delete_annotation_tx(&tx, *item_id)?;
+        }
         tx.commit()?;
         Ok(())
     }

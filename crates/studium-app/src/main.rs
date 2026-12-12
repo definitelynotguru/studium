@@ -2,7 +2,7 @@
 
 use rune::tok::{self, radius, type_};
 use rune::{
-    AppSpec, Color, Cx, Drag, El, Key, KeyEvent, Latest, LineCap, Live, Phase, Pixels,
+    AppSpec, Color, Cursor, Cx, Drag, El, Key, KeyEvent, Latest, LineCap, Live, Phase, Pixels,
     PositionedText, ScrollSpec, Shape, TextEdit, TextHighlight, Tx, canvas, col, el,
     positioned_text, row, text, text_input,
 };
@@ -334,6 +334,11 @@ struct ReaderState {
     placing_text_annotation: bool,
     ink_tool_active: bool,
     active_ink: Option<ActiveInkStroke>,
+    last_ink_annotation: Option<(ItemId, std::time::Instant)>,
+    eraser_tool_active: bool,
+    eraser_drag_active: bool,
+    eraser_originals: BTreeMap<ItemId, Annotation>,
+    eraser_affected: BTreeSet<ItemId>,
 }
 
 impl ReaderState {
@@ -361,6 +366,11 @@ impl ReaderState {
             placing_text_annotation: false,
             ink_tool_active: false,
             active_ink: None,
+            last_ink_annotation: None,
+            eraser_tool_active: false,
+            eraser_drag_active: false,
+            eraser_originals: BTreeMap::new(),
+            eraser_affected: BTreeSet::new(),
         }
     }
 
@@ -3508,6 +3518,8 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                 if reader.placing_text_annotation {
                     reader.ink_tool_active = false;
                     reader.active_ink = None;
+                    reader.eraser_tool_active = false;
+                    reader.eraser_drag_active = false;
                 }
             }
         },
@@ -3535,8 +3547,40 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             reader.ink_tool_active = !reader.ink_tool_active;
             if reader.ink_tool_active {
                 reader.placing_text_annotation = false;
+                reader.eraser_tool_active = false;
+                reader.eraser_drag_active = false;
             } else {
                 reader.active_ink = None;
+            }
+        }
+    });
+    let eraser = reader_button(
+        "reader-eraser",
+        if reader.eraser_tool_active {
+            "Eraser on"
+        } else {
+            "Eraser"
+        },
+        if reader.eraser_tool_active {
+            accent
+        } else {
+            t.control_off
+        },
+        if reader.eraser_tool_active {
+            Color::WHITE
+        } else {
+            t.text
+        },
+    )
+    .on_press(|s: &mut State| {
+        if let Some(reader) = s.reader.as_mut() {
+            reader.eraser_tool_active = !reader.eraser_tool_active;
+            if reader.eraser_tool_active {
+                reader.placing_text_annotation = false;
+                reader.ink_tool_active = false;
+                reader.active_ink = None;
+            } else {
+                reader.eraser_drag_active = false;
             }
         }
     });
@@ -3679,6 +3723,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(underline)
         .child(text_note)
         .child(ink)
+        .child(eraser)
         .child(zoom_out)
         .child(
             text(format!("{:.0}%", active.zoom.get() * 100.0))
@@ -3710,6 +3755,8 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         "Click the PDF page to place a text annotation".to_owned()
     } else if reader.ink_tool_active {
         "Drag on the PDF page to draw an ink annotation".to_owned()
+    } else if reader.eraser_tool_active {
+        "Drag across ink strokes to erase them".to_owned()
     } else if active.loading {
         "Rendering page…".to_owned()
     } else if active.selected_text.is_empty() {
@@ -3910,27 +3957,43 @@ fn continuous_pdf_pane_view(
                             .text_highlight(TextHighlight::new(range, search_highlight_color()));
                     }
                 }
-                if reader.ink_tool_active {
+                if reader.ink_tool_active || reader.eraser_tool_active {
+                    let eraser_active = reader.eraser_tool_active;
+                    let tool = if eraser_active { "eraser" } else { "ink" };
                     let target_key = if is_current {
-                        format!("ink-target-{suffix}")
+                        format!("{tool}-target-{suffix}")
                     } else {
-                        format!("ink-target-{suffix}-{page_number}")
+                        format!("{tool}-target-{suffix}-{page_number}")
                     };
                     el().key(target_key)
                         .w_full()
                         .h_full()
                         .selection_enabled(false)
+                        .cursor(Cursor::Crosshair)
                         .on_drag(move |s: &mut State, drag, _| {
-                            handle_ink_drag(
-                                s,
-                                pane_kind,
-                                page_number,
-                                page_width,
-                                page_height,
-                                width,
-                                height,
-                                drag,
-                            );
+                            if eraser_active {
+                                handle_eraser_drag(
+                                    s,
+                                    pane_kind,
+                                    page_number,
+                                    page_width,
+                                    page_height,
+                                    width,
+                                    height,
+                                    drag,
+                                );
+                            } else {
+                                handle_ink_drag(
+                                    s,
+                                    pane_kind,
+                                    page_number,
+                                    page_width,
+                                    page_height,
+                                    width,
+                                    height,
+                                    drag,
+                                );
+                            }
                         })
                         .child(layer)
                 } else {
@@ -4135,22 +4198,38 @@ fn pdf_pane_view(
             for range in pdf_search_ranges(&pane.page_text, &reader.search.text) {
                 layer = layer.text_highlight(TextHighlight::new(range, search_highlight_color()));
             }
-            if reader.ink_tool_active {
-                el().key(format!("ink-target-{suffix}"))
+            if reader.ink_tool_active || reader.eraser_tool_active {
+                let eraser_active = reader.eraser_tool_active;
+                let tool = if eraser_active { "eraser" } else { "ink" };
+                el().key(format!("{tool}-target-{suffix}"))
                     .w_full()
                     .h_full()
                     .selection_enabled(false)
+                    .cursor(Cursor::Crosshair)
                     .on_drag(move |s: &mut State, drag, _| {
-                        handle_ink_drag(
-                            s,
-                            pane_kind,
-                            current_page_number,
-                            current_page_width,
-                            current_page_height,
-                            width,
-                            height,
-                            drag,
-                        );
+                        if eraser_active {
+                            handle_eraser_drag(
+                                s,
+                                pane_kind,
+                                current_page_number,
+                                current_page_width,
+                                current_page_height,
+                                width,
+                                height,
+                                drag,
+                            );
+                        } else {
+                            handle_ink_drag(
+                                s,
+                                pane_kind,
+                                current_page_number,
+                                current_page_width,
+                                current_page_height,
+                                width,
+                                height,
+                                drag,
+                            );
+                        }
                     })
                     .child(layer)
             } else {
@@ -9227,6 +9306,112 @@ fn append_ink_point(points: &mut Vec<[f32; 2]>, point: [f32; 2]) {
     }
 }
 
+fn erase_ink_position(
+    position: &serde_json::Value,
+    center_x: f32,
+    center_y: f32,
+    diameter: f32,
+) -> Option<serde_json::Value> {
+    let radius = diameter / 2.0;
+    let paths = position.get("paths")?.as_array()?;
+    let mut erased_paths = Vec::new();
+    let mut changed = false;
+    for path in paths {
+        let Some(path) = path.as_array() else {
+            continue;
+        };
+        let mut current = Vec::new();
+        for point in path.chunks_exact(2) {
+            let (Some(x), Some(y)) = (point[0].as_f64(), point[1].as_f64()) else {
+                continue;
+            };
+            let distance = ((x as f32 - center_x).powi(2) + (y as f32 - center_y).powi(2)).sqrt();
+            if distance <= radius {
+                changed = true;
+                if !current.is_empty() {
+                    erased_paths.push(serde_json::Value::Array(std::mem::take(&mut current)));
+                }
+            } else {
+                current.push(point[0].clone());
+                current.push(point[1].clone());
+            }
+        }
+        if !current.is_empty() {
+            erased_paths.push(serde_json::Value::Array(current));
+        }
+    }
+    if !changed {
+        return None;
+    }
+    let mut erased = position.clone();
+    erased["paths"] = serde_json::Value::Array(erased_paths);
+    Some(erased)
+}
+
+fn smooth_ink_points(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    if points.len() < 2 {
+        return points.to_vec();
+    }
+    let mut smoothed = points.to_vec();
+    for _ in 0..2 {
+        let mut next = vec![smoothed[0]];
+        for pair in smoothed.windows(2) {
+            let [x1, y1] = pair[0];
+            let [x2, y2] = pair[1];
+            next.push([0.75 * x1 + 0.25 * x2, 0.75 * y1 + 0.25 * y2]);
+            next.push([0.25 * x1 + 0.75 * x2, 0.25 * y1 + 0.75 * y2]);
+        }
+        next.push(*smoothed.last().expect("smoothed stroke is nonempty"));
+        smoothed = next;
+    }
+    let mut filtered = vec![smoothed[0]];
+    for point in smoothed.iter().skip(1) {
+        let last = *filtered.last().expect("filtered stroke is nonempty");
+        let distance = ((last[0] - point[0]).powi(2) + (last[1] - point[1]).powi(2)).sqrt();
+        if distance >= 1.0 {
+            filtered.push(*point);
+        }
+    }
+    filtered
+        .into_iter()
+        .map(|point| {
+            [
+                (point[0] * 1000.0).round() / 1000.0,
+                (point[1] * 1000.0).round() / 1000.0,
+            ]
+        })
+        .collect()
+}
+
+fn ink_position_bounds(position: &serde_json::Value) -> Option<[f32; 4]> {
+    let paths = position.get("paths")?.as_array()?;
+    let mut bounds: Option<[f32; 4]> = None;
+    for path in paths {
+        let Some(path) = path.as_array() else {
+            continue;
+        };
+        for point in path.chunks_exact(2) {
+            let (Some(x), Some(y)) = (point[0].as_f64(), point[1].as_f64()) else {
+                continue;
+            };
+            let (x, y) = (x as f32, y as f32);
+            bounds = Some(match bounds {
+                Some([left, top, right, bottom]) => {
+                    [left.min(x), top.min(y), right.max(x), bottom.max(y)]
+                }
+                None => [x, y, x, y],
+            });
+        }
+    }
+    bounds
+}
+
+fn ink_rect_distance(left: [f32; 4], right: [f32; 4]) -> f32 {
+    let dx = (right[0] - left[2]).max(left[0] - right[2]).max(0.0);
+    let dy = (right[1] - left[3]).max(left[1] - right[3]).max(0.0);
+    (dx.powi(2) + dy.powi(2)).sqrt()
+}
+
 fn finish_ink_annotation(s: &mut State, pane_kind: ReaderPane, page: u32, points: Vec<[f32; 2]>) {
     if points.is_empty() {
         return;
@@ -9239,14 +9424,73 @@ fn finish_ink_annotation(s: &mut State, pane_kind: ReaderPane, page: u32, points
     }) else {
         return;
     };
+    let points = smooth_ink_points(&points);
     let flat_path = points
         .iter()
         .flat_map(|point| [point[0], point[1]])
         .collect::<Vec<_>>();
     let first = points[0];
+    let page_label = (page + 1).to_string();
+    let sort_index = format!("{:05}|{:08.2}|{:08.2}", page + 1, first[1], first[0]);
+    let position = serde_json::json!({
+        "page": page,
+        "width": 2.0,
+        "paths": [flat_path],
+    });
     let Ok(mut store) = Store::open(s.db_path.clone()) else {
         return;
     };
+    if let Some(mut merge_target) = s.reader.as_ref().and_then(|reader| {
+        let (annotation_id, drawn_at) = reader.last_ink_annotation?;
+        if drawn_at.elapsed() >= std::time::Duration::from_secs(10) {
+            return None;
+        }
+        reader
+            .document_annotations
+            .iter()
+            .find(|annotation| annotation.id == annotation_id)
+            .cloned()
+    }) {
+        let same_tool = merge_target.page_label == page_label
+            && merge_target.color == "#2ea8e5"
+            && merge_target
+                .position
+                .get("width")
+                .and_then(|width| width.as_f64())
+                .is_some_and(|width| (width - 2.0).abs() < f64::EPSILON);
+        let close_enough = match (
+            ink_position_bounds(&merge_target.position),
+            ink_position_bounds(&position),
+        ) {
+            (Some(target_bounds), Some(new_bounds)) => {
+                ink_rect_distance(target_bounds, new_bounds) < 50.0
+            }
+            _ => false,
+        };
+        if same_tool && close_enough {
+            if let Some(paths) = merge_target
+                .position
+                .get_mut("paths")
+                .and_then(|paths| paths.as_array_mut())
+            {
+                paths.push(position["paths"][0].clone());
+            }
+            merge_target.sort_index = merge_target.sort_index.min(sort_index.clone());
+            if store
+                .apply(studium_core::LibraryCommand::UpsertAnnotation {
+                    annotation: merge_target.clone(),
+                })
+                .is_ok()
+            {
+                if let Some(reader) = s.reader.as_mut() {
+                    replace_reader_annotation(reader, &merge_target);
+                    reader.last_ink_annotation = Some((merge_target.id, std::time::Instant::now()));
+                }
+                s.status = "Ink stroke merged into the nearby annotation".to_owned();
+            }
+            return;
+        }
+    }
     let mut annotation_item = Item::new(library_id, ItemKind::Annotation);
     if annotation_item
         .set_field("title", "Ink annotation")
@@ -9258,13 +9502,9 @@ fn finish_ink_annotation(s: &mut State, pane_kind: ReaderPane, page: u32, points
         id: annotation_item.id,
         attachment_item_id,
         kind: AnnotationKind::Ink,
-        page_label: (page + 1).to_string(),
-        sort_index: format!("{:05}|{:08.2}|{:08.2}", page + 1, first[1], first[0]),
-        position: serde_json::json!({
-            "page": page,
-            "width": 2.0,
-            "paths": [flat_path],
-        }),
+        page_label,
+        sort_index,
+        position,
         text: None,
         comment: None,
         color: "#2ea8e5".to_owned(),
@@ -9286,6 +9526,7 @@ fn finish_ink_annotation(s: &mut State, pane_kind: ReaderPane, page: u32, points
             pane.annotations.push(annotation.clone());
         }
         upsert_document_annotation(reader, &annotation);
+        reader.last_ink_annotation = Some((annotation_id, std::time::Instant::now()));
     }
     s.items.push(backing_item);
     s.child_links.push(studium_core::ChildItemLink {
@@ -9456,6 +9697,186 @@ fn ink_overlay_shape(
         has_ink = true;
     }
     has_ink.then_some(shape)
+}
+
+fn upsert_pane_annotation(pane: &mut PdfPaneState, annotation: &Annotation) {
+    if let Some(existing) = pane
+        .annotations
+        .iter_mut()
+        .find(|existing| existing.id == annotation.id)
+    {
+        *existing = annotation.clone();
+    } else if annotation.page_label == (pane.page + 1).to_string() {
+        pane.annotations.push(annotation.clone());
+    }
+}
+
+fn replace_reader_annotation(reader: &mut ReaderState, annotation: &Annotation) {
+    upsert_document_annotation(reader, annotation);
+    upsert_pane_annotation(&mut reader.primary, annotation);
+    if let Some(secondary) = reader.secondary.as_deref_mut() {
+        upsert_pane_annotation(secondary, annotation);
+    }
+}
+
+fn erase_ink_at(s: &mut State, page: u32, point: [f32; 2]) {
+    let Some(reader) = s.reader.as_mut() else {
+        return;
+    };
+    let page_label = (page + 1).to_string();
+    let mut replacements = Vec::new();
+    for annotation in &reader.document_annotations {
+        if annotation.kind != AnnotationKind::Ink || annotation.page_label != page_label {
+            continue;
+        }
+        if let Some(position) = erase_ink_position(&annotation.position, point[0], point[1], 16.0) {
+            let mut updated = annotation.clone();
+            updated.position = position;
+            replacements.push((annotation.clone(), updated));
+        }
+    }
+    for (original, updated) in replacements {
+        reader
+            .eraser_originals
+            .entry(original.id)
+            .or_insert(original);
+        reader.eraser_affected.insert(updated.id);
+        replace_reader_annotation(reader, &updated);
+    }
+}
+
+fn restore_eraser_originals(s: &mut State, originals: &BTreeMap<ItemId, Annotation>) {
+    if let Some(reader) = s.reader.as_mut() {
+        for original in originals.values() {
+            replace_reader_annotation(reader, original);
+        }
+    }
+}
+
+fn finish_eraser_drag(s: &mut State, cancelled: bool) {
+    let Some((originals, affected)) = s.reader.as_mut().map(|reader| {
+        reader.eraser_drag_active = false;
+        (
+            std::mem::take(&mut reader.eraser_originals),
+            std::mem::take(&mut reader.eraser_affected),
+        )
+    }) else {
+        return;
+    };
+    if affected.is_empty() {
+        return;
+    }
+    if cancelled {
+        restore_eraser_originals(s, &originals);
+        return;
+    }
+    let Some((updated, deleted)) = s.reader.as_ref().map(|reader| {
+        let mut updated = Vec::new();
+        let mut deleted = Vec::new();
+        for annotation_id in &affected {
+            let Some(annotation) = reader
+                .document_annotations
+                .iter()
+                .find(|annotation| annotation.id == *annotation_id)
+            else {
+                continue;
+            };
+            if annotation
+                .position
+                .get("paths")
+                .and_then(|paths| paths.as_array())
+                .is_some_and(|paths| !paths.is_empty())
+            {
+                updated.push(annotation.clone());
+            } else {
+                deleted.push(*annotation_id);
+            }
+        }
+        (updated, deleted)
+    }) else {
+        return;
+    };
+    if updated.is_empty() && deleted.is_empty() {
+        return;
+    }
+    let persisted = Store::open(s.db_path.clone()).is_ok_and(|mut store| {
+        store
+            .apply(studium_core::LibraryCommand::EraseInkAnnotations {
+                updated: updated.clone(),
+                deleted: deleted.clone(),
+            })
+            .is_ok()
+    });
+    if !persisted {
+        restore_eraser_originals(s, &originals);
+        s.status = "Eraser changes could not be saved".to_owned();
+        return;
+    }
+    if let Some(reader) = s.reader.as_mut() {
+        for annotation_id in &deleted {
+            reader
+                .document_annotations
+                .retain(|annotation| annotation.id != *annotation_id);
+            reader
+                .primary
+                .annotations
+                .retain(|annotation| annotation.id != *annotation_id);
+            if let Some(secondary) = reader.secondary.as_deref_mut() {
+                secondary
+                    .annotations
+                    .retain(|annotation| annotation.id != *annotation_id);
+            }
+            s.items.retain(|item| item.id != *annotation_id);
+            s.child_links
+                .retain(|link| link.child_item_id != *annotation_id);
+            s.annotation_comments.remove(annotation_id);
+        }
+    }
+    s.status = if deleted.is_empty() {
+        "Ink stroke updated".to_owned()
+    } else {
+        format!("Erased ink from {} annotation(s)", deleted.len())
+    };
+}
+
+fn handle_eraser_drag(
+    s: &mut State,
+    pane_kind: ReaderPane,
+    page: u32,
+    page_width: f32,
+    page_height: f32,
+    width: f32,
+    height: f32,
+    drag: &mut Drag,
+) {
+    let point = pdf_point_from_display(drag.x, drag.y, width, height, page_width, page_height);
+    match drag.phase {
+        Phase::Down => {
+            if let Some(reader) = s.reader.as_mut() {
+                activate_reader_pane(reader, pane_kind);
+                reader.eraser_drag_active = true;
+                reader.eraser_originals.clear();
+                reader.eraser_affected.clear();
+            }
+            erase_ink_at(s, page, point);
+        }
+        Phase::Move => {
+            if s.reader
+                .as_ref()
+                .is_some_and(|reader| reader.eraser_drag_active)
+            {
+                erase_ink_at(s, page, point);
+            }
+        }
+        Phase::Up => {
+            if s.reader
+                .as_ref()
+                .is_some_and(|reader| reader.eraser_drag_active)
+            {
+                finish_eraser_drag(s, drag.cancelled());
+            }
+        }
+    }
 }
 
 fn create_text_annotation_at(
@@ -10239,6 +10660,10 @@ fn handle_reader_key(s: &mut State, key: &Key) -> bool {
                     reader.placing_text_annotation = false;
                 } else if reader.active_ink.is_some() {
                     reader.active_ink = None;
+                } else if reader.eraser_drag_active {
+                    finish_eraser_drag(s, true);
+                } else if reader.eraser_tool_active {
+                    reader.eraser_tool_active = false;
                 } else if reader.ink_tool_active {
                     reader.ink_tool_active = false;
                 } else {
@@ -11950,12 +12375,166 @@ second"
         assert_eq!(annotations[0].kind, AnnotationKind::Ink);
         let paths = annotations[0].position["paths"].as_array().unwrap();
         let stroke_path = paths[0].as_array().unwrap();
-        assert_eq!(stroke_path.len(), 4);
+        assert!(stroke_path.len() > 4);
         assert!(stroke_path[0].as_f64().unwrap() < stroke_path[2].as_f64().unwrap());
         assert!(stroke_path[1].as_f64().unwrap() < stroke_path[3].as_f64().unwrap());
         assert_eq!(annotations[0].position["width"].as_f64().unwrap(), 2.0);
         assert!(rt.state.status.contains("Ink"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn nearby_quick_ink_strokes_merge_into_one_annotation() {
+        let (path, mut state) = isolated_test_state("ink-merge");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let item_id = item.id;
+        let attachment_item_id = ItemId::new();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+            let mut attachment = Item::new(library, ItemKind::Attachment);
+            attachment.id = attachment_item_id;
+            store.upsert_item(&attachment).unwrap();
+        }
+        state.items = vec![item];
+        let mut reader = ReaderState::new(item_id, attachment_item_id, PathBuf::from("paper.pdf"));
+        reader.primary.page_count = 1;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        reader.primary.loading = false;
+        reader.ink_tool_active = true;
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for dy in [0.0, 18.0] {
+            let target = rt.find("ink-target-primary").expect("ink target");
+            rt.pointer_down(target.0, target.1 + dy);
+            rt.pointer_move(target.0 + 20.0, target.1 + dy);
+            rt.pointer_up(target.0 + 20.0, target.1 + dy);
+            rt.frame(1.0 / 60.0);
+        }
+
+        let store = Store::open(&path).unwrap();
+        let annotations = store
+            .annotations_for_attachment(attachment_item_id)
+            .unwrap();
+        assert_eq!(annotations.len(), 1);
+        let paths = annotations[0].position["paths"].as_array().unwrap();
+        assert_eq!(paths.len(), 2);
+        assert!(rt.state.status.contains("merged"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn eraser_drag_splits_and_deletes_ink_annotations_atomically() {
+        let (path, mut state) = isolated_test_state("ink-eraser");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let item_id = item.id;
+        let attachment_item_id = ItemId::new();
+        let split_annotation_id = ItemId::new();
+        let deleted_annotation_id = ItemId::new();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+            let mut attachment = Item::new(library, ItemKind::Attachment);
+            attachment.id = attachment_item_id;
+            store.upsert_item(&attachment).unwrap();
+            for (annotation_id, title, path_values) in [
+                (
+                    split_annotation_id,
+                    "Split ink",
+                    vec![
+                        250.0, 396.0, 300.0, 396.0, 306.0, 396.0, 312.0, 396.0, 350.0, 396.0,
+                    ],
+                ),
+                (
+                    deleted_annotation_id,
+                    "Deleted ink",
+                    vec![300.0, 396.0, 306.0, 396.0, 312.0, 396.0],
+                ),
+            ] {
+                let mut backing = Item::new(library, ItemKind::Annotation);
+                backing.id = annotation_id;
+                backing.set_field("title", title).unwrap();
+                let annotation = Annotation {
+                    id: annotation_id,
+                    attachment_item_id,
+                    kind: AnnotationKind::Ink,
+                    page_label: "1".into(),
+                    sort_index: "00001".into(),
+                    position: serde_json::json!({"page": 0, "width": 2.0, "paths": [path_values]}),
+                    text: None,
+                    comment: None,
+                    color: "#2ea8e5".into(),
+                };
+                store
+                    .apply(studium_core::LibraryCommand::CreateAnnotation {
+                        item: backing,
+                        annotation,
+                    })
+                    .unwrap();
+            }
+        }
+        state.items = vec![item];
+        let mut reader = ReaderState::new(item_id, attachment_item_id, PathBuf::from("paper.pdf"));
+        reader.primary.page_count = 1;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        reader.primary.loading = false;
+        reader.document_annotations = Store::open(&path)
+            .unwrap()
+            .annotations_for_attachment(attachment_item_id)
+            .unwrap();
+        reader.eraser_tool_active = true;
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("reader-eraser").is_some());
+        let target = rt.find("eraser-target-primary").expect("eraser target");
+        rt.pointer_down(target.0, target.1);
+        rt.pointer_move(target.0 + 3.0, target.1);
+        rt.pointer_up(target.0 + 3.0, target.1);
+        rt.frame(1.0 / 60.0);
+
+        let store = Store::open(&path).unwrap();
+        let annotations = store
+            .annotations_for_attachment(attachment_item_id)
+            .unwrap();
+        assert_eq!(annotations.len(), 1);
+        assert_eq!(annotations[0].id, split_annotation_id);
+        let paths = annotations[0].position["paths"].as_array().unwrap();
+        assert_eq!(paths.len(), 2);
+        assert_eq!(paths[0], serde_json::json!([250.0, 396.0]));
+        assert_eq!(paths[1], serde_json::json!([350.0, 396.0]));
+        assert!(store.item(deleted_annotation_id).unwrap().is_none());
+        assert!(rt.state.status.contains("Erased ink"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn eraser_splits_ink_paths_around_intersected_points() {
+        let position = serde_json::json!({
+            "page": 0,
+            "width": 2.0,
+            "paths": [[0.0, 0.0, 10.0, 0.0, 20.0, 0.0], [30.0, 0.0, 40.0, 0.0]]
+        });
+        let erased = erase_ink_position(&position, 10.0, 0.0, 16.0).unwrap();
+        let paths = erased["paths"].as_array().unwrap();
+        assert_eq!(paths.len(), 3);
+        assert_eq!(paths[0], serde_json::json!([0.0, 0.0]));
+        assert_eq!(paths[1], serde_json::json!([20.0, 0.0]));
+        assert_eq!(paths[2], serde_json::json!([30.0, 0.0, 40.0, 0.0]));
+        assert!(erase_ink_position(&position, 10.0, 100.0, 16.0).is_none());
     }
 
     #[test]

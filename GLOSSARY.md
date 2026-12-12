@@ -68,6 +68,10 @@ An ordered set of items, priorities and reading states inside a workspace.
 
 How a document reader moves through pages: continuously as a vertical flow, or one page at a time. The mode is part of reading position because returning to a document should preserve how it was being read.
 
+## Ink annotation
+
+A freehand PDF drawing stored as one or more PDF-coordinate paths with a stroke width. Ink geometry belongs to the document content, so it must scale, rotate and persist independently of screen pixels.
+
 ## Intrinsic page rotation
 
 A clockwise quarter-turn stored in a PDF page itself. Rotating a page changes the document content for every future viewer; it is not a temporary zoom or viewing preference.

@@ -100,7 +100,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 
 | Outline | Hierarchical document outlines load asynchronously, render with depth, navigate destinations and reflect the current page | scenario |
 | Thumbnails | Page thumbnails render asynchronously around the active page, cache through the byte-budgeted page cache and navigate on click; complete-document strip virtualization remains inventory | scenario |
-| Annotations | Highlight and underline render at content coordinates, ink strokes draw interactively and persist as PDF-coordinate paths that scale, rotate, repaint and list across the document, and click-placed text notes persist atomically; image and freeform note annotations plus eraser/multi-select editing remain inventory | scenario |
+| Annotations | Highlight and underline render at content coordinates, ink strokes draw interactively with Chaikin-style smoothing, rapid nearby strokes merge, eraser drags split or delete strokes transactionally, and click-placed text notes persist atomically; image/freeform note annotations, pressure-sensitive width, cross-session ink-merge recency and multi-select editing remain inventory | scenario |
 | Annotation inspection | Text-note, highlight, underline and ink annotations list page excerpts or positions, autosave comments, appear as attachment children and delete cleanly | scenario |
 
 | Annotation sidebar | Document-wide annotations list with text/kind/comment filtering, page-order sorting, current-page visual synchronization and click navigation; alternative sort orders, multi-select and context actions remain inventory | scenario |
