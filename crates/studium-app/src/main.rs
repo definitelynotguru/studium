@@ -4183,6 +4183,26 @@ fn continuous_pdf_page_view(
                 .size(width, height),
         );
     }
+    if !movable_annotation_tool_active(reader) {
+        for (annotation_index, annotation) in page_annotations
+            .iter()
+            .enumerate()
+            .filter(|(_, annotation)| annotation.kind == AnnotationKind::Ink)
+        {
+            if let Some(region) = ink_move_region(
+                annotation,
+                pane_kind,
+                page_number,
+                page_width,
+                page_height,
+                width,
+                height,
+                format!("ink-move-{suffix}-{page_number}-{annotation_index}"),
+            ) {
+                page = page.child(region);
+            }
+        }
+    }
     if reader.placing_text_annotation {
         page = page.child(
             el().key(format!("text-annotation-target-{suffix}-{page_number}"))
@@ -4565,6 +4585,27 @@ fn pdf_pane_view(
                 .absolute(0.0, 0.0)
                 .size(width, height),
         );
+    }
+    if !movable_annotation_tool_active(reader) {
+        for (annotation_index, annotation) in pane
+            .annotations
+            .iter()
+            .enumerate()
+            .filter(|(_, annotation)| annotation.kind == AnnotationKind::Ink)
+        {
+            if let Some(region) = ink_move_region(
+                annotation,
+                pane_kind,
+                pane.page,
+                pane.page_width,
+                pane.page_height,
+                width,
+                height,
+                format!("ink-move-{suffix}-{annotation_index}"),
+            ) {
+                page = page.child(region);
+            }
+        }
     }
     if reader.placing_text_annotation {
         page = page.child(
@@ -10360,19 +10401,13 @@ fn translate_annotation_position(
                 serde_json::Value::Array(
                     points
                         .iter()
-                        .map(|point| {
-                            let Some(pair) = point.as_array() else {
-                                return point.clone();
+                        .enumerate()
+                        .map(|(index, value)| {
+                            let Some(component) = value.as_f64() else {
+                                return value.clone();
                             };
-                            if pair.len() < 2 {
-                                return point.clone();
-                            }
-                            match (pair[0].as_f64(), pair[1].as_f64()) {
-                                (Some(x), Some(y)) => {
-                                    serde_json::json!([x + dx as f64, y + dy as f64])
-                                }
-                                _ => point.clone(),
-                            }
+                            let delta = if index % 2 == 0 { dx } else { dy } as f64;
+                            serde_json::json!(component + delta)
                         })
                         .collect(),
                 )
@@ -10713,6 +10748,138 @@ fn annotation_resize_handle(
     } else {
         handle
     }
+}
+
+fn point_segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let dx = bx - ax;
+    let dy = by - ay;
+    let length_sq = dx * dx + dy * dy;
+    if length_sq == 0.0 {
+        return ((px - ax).powi(2) + (py - ay).powi(2)).sqrt();
+    }
+    let t = (((px - ax) * dx + (py - ay) * dy) / length_sq).clamp(0.0, 1.0);
+    let cx = ax + t * dx;
+    let cy = ay + t * dy;
+    ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
+}
+
+fn ink_hit_test(position: &serde_json::Value, x: f32, y: f32, threshold: f32) -> bool {
+    let Some(paths) = position.get("paths").and_then(|paths| paths.as_array()) else {
+        return false;
+    };
+    for path in paths {
+        let Some(path) = path.as_array() else {
+            continue;
+        };
+        let points: Vec<[f32; 2]> = path
+            .chunks_exact(2)
+            .filter_map(|point| Some([point[0].as_f64()? as f32, point[1].as_f64()? as f32]))
+            .collect();
+        for pair in points.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if point_segment_distance(x, y, a[0], a[1], b[0], b[1]) <= threshold {
+                return true;
+            }
+        }
+        if points.len() == 1 {
+            let point = points[0];
+            if ((point[0] - x).powi(2) + (point[1] - y).powi(2)).sqrt() <= threshold {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_ink_move_drag(
+    s: &mut State,
+    annotation_id: ItemId,
+    pane_kind: ReaderPane,
+    page: u32,
+    page_width: f32,
+    page_height: f32,
+    width: f32,
+    height: f32,
+    origin_x: f32,
+    origin_y: f32,
+    drag: &mut Drag,
+) {
+    if drag.phase == Phase::Down {
+        let pdf_x = (origin_x + drag.x) / width.max(1.0) * page_width;
+        let pdf_y = (origin_y + drag.y) / height.max(1.0) * page_height;
+        let hit = s.reader.as_ref().is_some_and(|reader| {
+            reader.document_annotations.iter().any(|annotation| {
+                annotation.id == annotation_id
+                    && ink_hit_test(&annotation.position, pdf_x, pdf_y, 8.0)
+            })
+        });
+        if !hit {
+            return;
+        }
+    } else {
+        let active = s.reader.as_ref().is_some_and(|reader| {
+            reader
+                .moving_annotation
+                .as_ref()
+                .is_some_and(|active| active.annotation_id == annotation_id)
+        });
+        if !active {
+            return;
+        }
+    }
+    handle_annotation_move_drag(
+        s,
+        annotation_id,
+        pane_kind,
+        page,
+        page_width,
+        page_height,
+        width,
+        height,
+        drag,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ink_move_region(
+    annotation: &Annotation,
+    pane_kind: ReaderPane,
+    page_number: u32,
+    page_width: f32,
+    page_height: f32,
+    width: f32,
+    height: f32,
+    key: String,
+) -> Option<El> {
+    let bounds = ink_position_bounds(&annotation.position)?;
+    let pad = 6.0f32;
+    let x0 = ((bounds[0] - pad) / page_width.max(1.0) * width).max(0.0);
+    let y0 = ((bounds[1] - pad) / page_height.max(1.0) * height).max(0.0);
+    let x1 = (bounds[2] + pad) / page_width.max(1.0) * width;
+    let y1 = (bounds[3] + pad) / page_height.max(1.0) * height;
+    let annotation_id = annotation.id;
+    Some(
+        el().key(key)
+            .absolute(x0, y0)
+            .size((x1 - x0).max(1.0), (y1 - y0).max(1.0))
+            .cursor(Cursor::Move)
+            .on_drag(move |s: &mut State, drag, _| {
+                handle_ink_move_drag(
+                    s,
+                    annotation_id,
+                    pane_kind,
+                    page_number,
+                    page_width,
+                    page_height,
+                    width,
+                    height,
+                    x0,
+                    y0,
+                    drag,
+                )
+            }),
+    )
 }
 
 fn movable_overlay(
@@ -13685,7 +13852,7 @@ second"
             "x": 10.0,
             "y": 20.0,
             "rects": [[30.0, 40.0, 50.0, 60.0]],
-            "paths": [[[1.0, 2.0], [3.0, 4.0]]]
+            "paths": [[1.0, 2.0, 3.0, 4.0]]
         });
         let moved = translate_annotation_position(&position, 5.0, -2.0);
         assert_eq!(moved["x"].as_f64().unwrap(), 15.0);
@@ -13695,9 +13862,11 @@ second"
         assert_eq!(rect[1].as_f64().unwrap(), 38.0);
         assert_eq!(rect[2].as_f64().unwrap(), 50.0);
         assert_eq!(rect[3].as_f64().unwrap(), 60.0);
-        let point = moved["paths"][0][1].as_array().unwrap();
-        assert_eq!(point[0].as_f64().unwrap(), 8.0);
-        assert_eq!(point[1].as_f64().unwrap(), 2.0);
+        let path = moved["paths"][0].as_array().unwrap();
+        assert_eq!(path[0].as_f64().unwrap(), 6.0);
+        assert_eq!(path[1].as_f64().unwrap(), 0.0);
+        assert_eq!(path[2].as_f64().unwrap(), 8.0);
+        assert_eq!(path[3].as_f64().unwrap(), 2.0);
     }
 
     #[test]
@@ -14686,6 +14855,116 @@ second"
         assert_eq!(paths.len(), 2);
         assert!(rt.state.status.contains("merged"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn dragging_on_ink_stroke_moves_annotation_but_missing_stroke_does_not() {
+        let (path, mut state) = isolated_test_state("ink-move");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let item_id = item.id;
+        let attachment_item_id = ItemId::new();
+        let annotation_id = ItemId::new();
+        let annotation = studium_core::Annotation {
+            id: annotation_id,
+            attachment_item_id,
+            kind: AnnotationKind::Ink,
+            page_label: "1".to_owned(),
+            position: serde_json::json!({
+                "page": 0,
+                "width": 2.0,
+                "paths": [[100.0, 100.0, 130.0, 100.0, 160.0, 100.0]]
+            }),
+            color: "#2ea8e5".to_owned(),
+            text: None,
+            comment: None,
+            sort_index: "00000".to_owned(),
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+            let mut attachment = Item::new(library, ItemKind::Attachment);
+            attachment.id = attachment_item_id;
+            store.upsert_item(&attachment).unwrap();
+            let mut annotation_item = Item::new(library, ItemKind::Annotation);
+            annotation_item.id = annotation_id;
+            annotation_item
+                .set_field("title", "Ink annotation")
+                .unwrap();
+            store
+                .apply(studium_core::LibraryCommand::CreateAnnotation {
+                    item: annotation_item,
+                    annotation: annotation.clone(),
+                })
+                .unwrap();
+        }
+        state.items = vec![item];
+        let mut reader = ReaderState::new(item_id, attachment_item_id, PathBuf::from("paper.pdf"));
+        reader.primary.page_count = 1;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        reader.primary.loading = false;
+        reader.primary.annotations = vec![annotation.clone()];
+        reader.document_annotations = vec![annotation];
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let center = rt
+            .find("ink-move-primary-0-0")
+            .or_else(|| rt.find("ink-move-primary-0"))
+            .expect("ink move region");
+
+        // Negative first: a press far inside the region but off the stroke must not move it.
+        rt.pointer_down(center.0, center.1 + 30.0);
+        rt.pointer_move(center.0 + 12.0, center.1 + 34.0);
+        rt.pointer_up(center.0 + 12.0, center.1 + 34.0);
+        rt.frame(1.0 / 60.0);
+        {
+            let position = rt.state.reader.as_ref().unwrap().document_annotations[0]
+                .position
+                .clone();
+            assert_eq!(
+                position["paths"][0][0].as_f64().unwrap(),
+                100.0,
+                "off-stroke drags must not move ink"
+            );
+        }
+
+        rt.pointer_down(center.0, center.1);
+        rt.pointer_move(center.0 + 20.0, center.1 + 10.0);
+        rt.pointer_up(center.0 + 20.0, center.1 + 10.0);
+        rt.frame(1.0 / 60.0);
+        let store = Store::open(&path).unwrap();
+        let annotations = store
+            .annotations_for_attachment(attachment_item_id)
+            .unwrap();
+        assert_eq!(annotations.len(), 1);
+        let stroke = annotations[0].position["paths"][0].as_array().unwrap();
+        let moved_x = stroke[0].as_f64().unwrap();
+        let moved_y = stroke[1].as_f64().unwrap();
+        assert!(moved_x > 100.0, "x should move right, got {moved_x}");
+        assert!(moved_y > 100.0, "y should move down, got {moved_y}");
+        assert!(
+            rt.state
+                .reader
+                .as_ref()
+                .unwrap()
+                .moving_annotation
+                .is_none()
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ink_hit_testing_respects_distance_threshold() {
+        let position = serde_json::json!({ "paths": [[10.0, 10.0, 50.0, 10.0]] });
+        assert!(ink_hit_test(&position, 30.0, 12.0, 8.0));
+        assert!(!ink_hit_test(&position, 30.0, 40.0, 8.0));
+        assert!(!ink_hit_test(&position, 30.0, 12.0, 1.0));
     }
 
     #[test]
