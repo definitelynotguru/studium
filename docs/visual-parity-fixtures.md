@@ -42,6 +42,8 @@ Behavioral fixtures extending this baseline:
 - `graph-relationships` / `graph-outgoing-N` / `graph-incoming-N` / `graph-other-N`: exhaustive local relationship lists with direction, provenance and confidence
 - `local_graph_relationships_group_direction_and_navigate` verifies citation direction grouping and graph-row navigation
 - `reciprocal_local_citation_edges_keep_one_visual_neighbor` verifies reciprocal edge visual deduplication
+- `personal_notes_and_annotations_join_graph_context_as_typed_nodes` verifies derived note/annotation graph links and typed visual node models
+- `graph_edges_include_personal_notes_and_annotations` verifies store-level personal-knowledge edges shared by CLI, API and shell
 - `detail-discover` is the explicit asynchronous scholarly-discovery entry point; the details fixture verifies it mounts beside the graph context.
 - `copy-citation` / `copy-bibliography` verify native citation copy controls mount in the details pane.
 - `detail-related` / `related-item-input` / `related-item-add` verify the related-items editor mounts in the details pane.

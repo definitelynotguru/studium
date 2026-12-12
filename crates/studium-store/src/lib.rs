@@ -1769,6 +1769,93 @@ impl Store {
                 evidence,
             });
         }
+
+        let push_derived = |edges: &mut Vec<GraphEdge>, edge: GraphEdge| {
+            if edge.source != edge.target
+                && !edges.iter().any(|existing| {
+                    existing.source == edge.source
+                        && existing.target == edge.target
+                        && existing.kind == edge.kind
+                        && existing.provenance == edge.provenance
+                })
+            {
+                edges.push(edge);
+            }
+        };
+        let mut note_stmt = self.conn.prepare(
+            "SELECT item_id, parent_item_id FROM notes
+             WHERE parent_item_id = ?1 OR item_id = ?1",
+        )?;
+        let note_rows = note_stmt.query_map(params![item_id.to_string()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
+        for row in note_rows {
+            let (note_item, parent_item) = row?;
+            let Some(parent_item) = parent_item else {
+                continue;
+            };
+            push_derived(
+                &mut edges,
+                GraphEdge {
+                    source: ItemId::parse(&parent_item)?,
+                    target: ItemId::parse(&note_item)?,
+                    kind: RelationshipKind::NoteLink,
+                    provenance: Provenance::User,
+                    confidence: 1.0,
+                    evidence: Some("personal note".to_owned()),
+                },
+            );
+        }
+
+        let mut annotation_stmt = self.conn.prepare(
+            "SELECT item_id, attachment_item_id FROM annotations
+             WHERE attachment_item_id = ?1 OR item_id = ?1",
+        )?;
+        let annotation_rows = annotation_stmt.query_map(params![item_id.to_string()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in annotation_rows {
+            let (annotation_item, attachment_item) = row?;
+            push_derived(
+                &mut edges,
+                GraphEdge {
+                    source: ItemId::parse(&attachment_item)?,
+                    target: ItemId::parse(&annotation_item)?,
+                    kind: RelationshipKind::NoteLink,
+                    provenance: Provenance::User,
+                    confidence: 1.0,
+                    evidence: Some("PDF annotation".to_owned()),
+                },
+            );
+        }
+
+        let mut parent_annotation_stmt = self.conn.prepare(
+            "SELECT annotations.item_id, attachments.parent_item_id
+             FROM annotations
+             JOIN attachments ON attachments.item_id = annotations.attachment_item_id
+             WHERE attachments.parent_item_id = ?1 OR annotations.item_id = ?1",
+        )?;
+        let parent_annotation_rows = parent_annotation_stmt
+            .query_map(params![item_id.to_string()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?;
+        for row in parent_annotation_rows {
+            let (annotation_item, parent_item) = row?;
+            let Some(parent_item) = parent_item else {
+                continue;
+            };
+            push_derived(
+                &mut edges,
+                GraphEdge {
+                    source: ItemId::parse(&parent_item)?,
+                    target: ItemId::parse(&annotation_item)?,
+                    kind: RelationshipKind::NoteLink,
+                    provenance: Provenance::User,
+                    confidence: 1.0,
+                    evidence: Some("PDF annotation".to_owned()),
+                },
+            );
+        }
         Ok(edges)
     }
 }
@@ -2170,6 +2257,102 @@ mod tests {
         assert_eq!(store.graph_edges(a.id).unwrap().len(), 1);
         assert_eq!(store.graph_edges(b.id).unwrap().len(), 1);
     }
+    #[test]
+    fn graph_edges_include_personal_notes_and_annotations() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("Test").unwrap();
+        let mut parent = Item::new(library, ItemKind::JournalArticle);
+        parent.set_field("title", "Paper").unwrap();
+        let mut attachment_item = Item::new(library, ItemKind::Attachment);
+        attachment_item.set_field("title", "PDF").unwrap();
+        let attachment = Attachment {
+            id: AttachmentId::new(),
+            item_id: attachment_item.id,
+            parent_item_id: Some(parent.id),
+            link_mode: studium_core::AttachmentLinkMode::ImportedFile,
+            content_type: "application/pdf".into(),
+            path: "paper.pdf".into(),
+            content_hash: None,
+            title: "PDF".into(),
+        };
+        store
+            .create_attachment(&parent, &attachment_item, &attachment)
+            .unwrap();
+
+        let mut note_item = Item::new(library, ItemKind::Note);
+        note_item.set_field("title", "Reading note").unwrap();
+        let note = Note {
+            id: studium_core::NoteId::new(),
+            item_id: note_item.id,
+            parent_item_id: Some(parent.id),
+            title: "Reading note".into(),
+            html: "<p>Important</p>".into(),
+            plain_text: "Important".into(),
+        };
+        store.create_note(&note_item, &note).unwrap();
+
+        let mut annotation_item = Item::new(library, ItemKind::Annotation);
+        annotation_item.set_field("title", "Highlight").unwrap();
+        let annotation = Annotation {
+            id: annotation_item.id,
+            attachment_item_id: attachment_item.id,
+            kind: AnnotationKind::Highlight,
+            page_label: "1".into(),
+            sort_index: "00001".into(),
+            position: serde_json::json!({"range": [0, 4]}),
+            text: Some("Important".into()),
+            comment: None,
+            color: "#ffd400".into(),
+        };
+        store
+            .create_annotation(&annotation_item, &annotation)
+            .unwrap();
+
+        let parent_edges = store.graph_edges(parent.id).unwrap();
+        assert!(parent_edges.iter().any(|edge| {
+            edge.source == parent.id
+                && edge.target == note_item.id
+                && edge.kind == RelationshipKind::NoteLink
+                && edge.evidence.as_deref() == Some("personal note")
+        }));
+        assert!(parent_edges.iter().any(|edge| {
+            edge.source == parent.id
+                && edge.target == annotation_item.id
+                && edge.kind == RelationshipKind::NoteLink
+                && edge.evidence.as_deref() == Some("PDF annotation")
+        }));
+        let note_edges = store.graph_edges(note_item.id).unwrap();
+        assert!(
+            note_edges
+                .iter()
+                .any(|edge| edge.source == parent.id && edge.target == note_item.id)
+        );
+        let annotation_edges = store.graph_edges(annotation_item.id).unwrap();
+        assert!(
+            annotation_edges
+                .iter()
+                .any(|edge| edge.target == annotation_item.id)
+        );
+    }
+
+    #[test]
+    fn standalone_notes_do_not_derive_parent_graph_edges() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("Test").unwrap();
+        let mut note_item = Item::new(library, ItemKind::Note);
+        note_item.set_field("title", "Standalone").unwrap();
+        let note = Note {
+            id: studium_core::NoteId::new(),
+            item_id: note_item.id,
+            parent_item_id: None,
+            title: "Standalone".into(),
+            html: String::new(),
+            plain_text: "Unlinked".into(),
+        };
+        store.create_note(&note_item, &note).unwrap();
+        assert!(store.graph_edges(note_item.id).unwrap().is_empty());
+    }
+
     #[test]
     fn collection_membership_round_trips_without_owning_items() {
         let mut store = Store::in_memory().unwrap();

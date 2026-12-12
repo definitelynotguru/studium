@@ -206,6 +206,8 @@ struct GraphNodeView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GraphNodeKind {
     LocalItem,
+    Note,
+    Annotation,
     ExternalWork,
     Author,
     Topic,
@@ -572,7 +574,11 @@ impl State {
                         item_id: Some(other),
                         external_work_id: None,
                         title: other_item.title(),
-                        kind: GraphNodeKind::LocalItem,
+                        kind: match other_item.kind {
+                            ItemKind::Note => GraphNodeKind::Note,
+                            ItemKind::Annotation => GraphNodeKind::Annotation,
+                            _ => GraphNodeKind::LocalItem,
+                        },
                     });
                 }
             }
@@ -6301,6 +6307,8 @@ fn graph_node(
             GraphNodeKind::Author => Color::srgba(0x05966926),
             GraphNodeKind::Topic => Color::srgba(0xd9770626),
             GraphNodeKind::LocalItem => Color::srgba(0x2563eb26),
+            GraphNodeKind::Note => Color::srgba(0x65a30d2e),
+            GraphNodeKind::Annotation => Color::srgba(0xdb27772e),
         }
     };
     el().key(key)
@@ -6316,6 +6324,8 @@ fn graph_node(
                 GraphNodeKind::Author => format!("◦ {title}"),
                 GraphNodeKind::Topic => format!("△ {title}"),
                 GraphNodeKind::LocalItem => title,
+                GraphNodeKind::Note => format!("✎ {title}"),
+                GraphNodeKind::Annotation => format!("◆ {title}"),
             })
             .font(type_::LABEL)
             .color(text_color)
@@ -9557,6 +9567,101 @@ second"
         rt.pointer_up(at.0, at.1);
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.items[rt.state.selected].id, target_id);
+    }
+
+    #[test]
+    fn personal_notes_and_annotations_join_graph_context_as_typed_nodes() {
+        let (path, _) = isolated_test_state("personal-graph-nodes");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut parent = Item::new(library, ItemKind::JournalArticle);
+        parent.set_field("title", "Paper").unwrap();
+        let parent_id = parent.id;
+        let mut attachment_item = Item::new(library, ItemKind::Attachment);
+        attachment_item.set_field("title", "PDF").unwrap();
+        let attachment = Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: attachment_item.id,
+            parent_item_id: Some(parent.id),
+            link_mode: studium_core::AttachmentLinkMode::ImportedFile,
+            content_type: "application/pdf".into(),
+            path: "paper.pdf".into(),
+            content_hash: None,
+            title: "PDF".into(),
+        };
+        let mut note_item = Item::new(library, ItemKind::Note);
+        note_item.set_field("title", "Reading note").unwrap();
+        let note_id = note_item.id;
+        let note = Note {
+            id: studium_core::NoteId::new(),
+            item_id: note_item.id,
+            parent_item_id: Some(parent.id),
+            title: "Reading note".into(),
+            html: String::new(),
+            plain_text: "Important".into(),
+        };
+        let mut annotation_item = Item::new(library, ItemKind::Annotation);
+        annotation_item.set_field("title", "Highlight").unwrap();
+        let annotation_id = annotation_item.id;
+        let annotation = Annotation {
+            id: annotation_item.id,
+            attachment_item_id: attachment_item.id,
+            kind: AnnotationKind::Highlight,
+            page_label: "1".into(),
+            sort_index: "00001".into(),
+            position: serde_json::json!({"range": [0, 4]}),
+            text: Some("Important".into()),
+            comment: None,
+            color: "#ffd400".into(),
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store
+                .create_attachment(&parent, &attachment_item, &attachment)
+                .unwrap();
+            store.create_note(&note_item, &note).unwrap();
+            store
+                .create_annotation(&annotation_item, &annotation)
+                .unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.selected = state
+            .items
+            .iter()
+            .position(|item| item.id == parent_id)
+            .unwrap();
+        state.refresh_graph_context();
+        assert_eq!(
+            state
+                .graph_nodes
+                .iter()
+                .find(|node| node.item_id == Some(note_id))
+                .map(|node| node.kind),
+            Some(GraphNodeKind::Note)
+        );
+        assert_eq!(
+            state
+                .graph_nodes
+                .iter()
+                .find(|node| node.item_id == Some(annotation_id))
+                .map(|node| node.kind),
+            Some(GraphNodeKind::Annotation)
+        );
+        assert!(
+            state
+                .selected_graph_edges
+                .iter()
+                .any(|edge| edge.target == note_id && edge.kind == RelationshipKind::NoteLink)
+        );
+        assert!(
+            state
+                .selected_graph_edges
+                .iter()
+                .any(|edge| edge.target == annotation_id && edge.kind == RelationshipKind::NoteLink)
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
