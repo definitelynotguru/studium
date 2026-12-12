@@ -112,6 +112,9 @@ Behavioral fixtures extending this baseline:
 - `nearby_quick_ink_strokes_merge_into_one_annotation` verifies rapid neighboring ink strokes merge into multiple paths
 - `eraser_drag_splits_and_deletes_ink_annotations_atomically` verifies partial stroke splitting, empty-stroke deletion and typed transactional persistence
 - `image_tool_drag_persists_pdf_coordinate_region_annotation` verifies reverse-compatible image-region drags, the 10 pt minimum, atomic persistence and automatic tool release
+- `annotation-image-preview-N`: extracted bitmap preview for image annotations in the sidebar
+- `image_annotation_crops_scale_and_clamp_pdf_regions` / `pdfium_backed_crop_extracts_region_pixels` verify region scaling, clamping and real PDF extraction
+- `image_crop_results_populate_reader_previews` verifies asynchronous crop results enter reader state only for the open document
 - `annotation_color_change_persists_and_updates_visuals` verifies preset color persistence and overlay repainting
 - `reader-annotation-filter` / `annotation-open-N`: document-wide annotation filtering and cross-page navigation controls
 - `document_annotation_sidebar_filters_and_opens_other_pages` verifies annotation filtering and navigation beyond the current page

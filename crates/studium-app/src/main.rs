@@ -166,6 +166,7 @@ struct State {
     pdf_search_results: Latest<Result<PdfDocumentSearch, String>>,
     pdf_outline_results: Latest<Result<PdfDocumentOutline, String>>,
     pdf_thumbnail_results: Latest<Result<PdfThumbnailStrip, String>>,
+    pdf_image_crop_results: Latest<Result<PdfImageCrop, (ItemId, String)>>,
     pdf_import_results: Latest<Vec<Result<PreparedPdfImport, String>>>,
     pdf_rotation_results: Latest<Result<PdfRotationResult, String>>,
     rotating_pdf: bool,
@@ -354,6 +355,8 @@ struct ReaderState {
     active_image: Option<ActiveImageRect>,
     thumbnail_visible: (usize, usize),
     thumbnail_synced_page: Option<u32>,
+    image_previews: BTreeMap<ItemId, (u32, u32, Pixels)>,
+    image_preview_failures: BTreeSet<ItemId>,
     eraser_tool_active: bool,
     eraser_drag_active: bool,
     eraser_originals: BTreeMap<ItemId, Annotation>,
@@ -390,6 +393,8 @@ impl ReaderState {
             active_image: None,
             thumbnail_visible: (0, 0),
             thumbnail_synced_page: None,
+            image_previews: BTreeMap::new(),
+            image_preview_failures: BTreeSet::new(),
             eraser_tool_active: false,
             eraser_drag_active: false,
             eraser_originals: BTreeMap::new(),
@@ -428,6 +433,12 @@ struct PdfDocumentOutline {
 struct PdfThumbnailStrip {
     item_id: ItemId,
     images: Vec<(u32, PdfPageImage)>,
+}
+
+struct PdfImageCrop {
+    item_id: ItemId,
+    annotation_id: ItemId,
+    image: PdfPageImage,
 }
 
 struct ItemEnrichment {
@@ -645,6 +656,7 @@ impl State {
             pdf_search_results: Latest::default(),
             pdf_outline_results: Latest::default(),
             pdf_thumbnail_results: Latest::default(),
+            pdf_image_crop_results: Latest::default(),
             pdf_import_results: Latest::default(),
             pdf_rotation_results: Latest::default(),
             rotating_pdf: false,
@@ -4986,6 +4998,22 @@ fn annotation_sidebar(
                 .color(secondary),
             )
             .child(text(excerpt).font(type_::BODY).color(text_color));
+        if annotation.kind == AnnotationKind::Image {
+            if let Some((crop_width, crop_height, pixels)) =
+                reader.image_previews.get(&annotation_id)
+            {
+                let preview_width = 200.0f32;
+                let preview_height =
+                    preview_width * (*crop_height as f32) / (*crop_width as f32).max(1.0);
+                card = card.child(
+                    el().key(format!("annotation-image-preview-{index}"))
+                        .size(preview_width, preview_height.min(180.0))
+                        .fill(Color::WHITE)
+                        .pixels(pixels)
+                        .border(1.0, border),
+                );
+            }
+        }
         card = card.child(
             row()
                 .key(format!("annotation-open-{index}"))
@@ -5203,6 +5231,7 @@ fn delete_reader_annotation(s: &mut State, annotation_id: ItemId) {
         reader
             .document_annotations
             .retain(|annotation| annotation.id != annotation_id);
+        reader.image_previews.remove(&annotation_id);
     }
     s.items.retain(|item| item.id != annotation_id);
     s.child_links
@@ -9238,6 +9267,106 @@ fn request_pdf_thumbnails_range(s: &mut State, first: u32, last: u32) {
         });
 }
 
+fn crop_rendered_region(
+    image: &PdfPageImage,
+    page_width: f32,
+    page_height: f32,
+    rect: [f32; 4],
+) -> Option<PdfPageImage> {
+    let sx = image.width as f32 / page_width.max(1.0);
+    let sy = image.height as f32 / page_height.max(1.0);
+    let left = (rect[0] * sx).floor().max(0.0) as u32;
+    let top = (rect[1] * sy).floor().max(0.0) as u32;
+    let right = ((rect[0] + rect[2]) * sx).ceil().min(image.width as f32) as u32;
+    let bottom = ((rect[1] + rect[3]) * sy).ceil().min(image.height as f32) as u32;
+    let width = right.checked_sub(left)?;
+    let height = bottom.checked_sub(top)?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let stride = image.width as usize;
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for row in top..bottom {
+        let start = (row as usize * stride + left as usize) * 4;
+        let end = start + width as usize * 4;
+        rgba.extend_from_slice(&image.rgba[start..end]);
+    }
+    Some(PdfPageImage {
+        width,
+        height,
+        rgba,
+    })
+}
+
+fn request_image_annotation_crops(s: &mut State) {
+    let Some((path, item_id, annotation_id, page, rect)) = s.reader.as_ref().and_then(|reader| {
+        reader
+            .document_annotations
+            .iter()
+            .filter(|annotation| annotation.kind == AnnotationKind::Image)
+            .filter(|annotation| !reader.image_previews.contains_key(&annotation.id))
+            .filter(|annotation| !reader.image_preview_failures.contains(&annotation.id))
+            .find_map(|annotation| {
+                let rect = image_annotation_rect(&annotation.position)?;
+                let page = annotation
+                    .position
+                    .get("page")
+                    .and_then(|value| value.as_u64())? as u32;
+                Some((
+                    reader.path.clone(),
+                    reader.item_id,
+                    annotation.id,
+                    page,
+                    rect,
+                ))
+            })
+    }) else {
+        return;
+    };
+    let key = (annotation_id, rect.map(|value| value.to_bits()));
+    s.pdf_image_crop_results
+        .request_if_changed(&key, move |(annotation_id, _)| {
+            let mut engine = PdfiumEngine;
+            let size = engine
+                .page_size(&path, page)
+                .map_err(|error| (annotation_id, error.to_string()))?;
+            let image = render_page_cached(&mut engine, &path, page, PDF_RENDER_WIDTH)
+                .map_err(|error| (annotation_id, error.to_string()))?;
+            let crop = crop_rendered_region(&image, size.width, size.height, rect)
+                .ok_or_else(|| (annotation_id, "image annotation region is empty".to_owned()))?;
+            Ok(PdfImageCrop {
+                item_id,
+                annotation_id,
+                image: crop,
+            })
+        });
+}
+
+fn apply_pdf_image_crop_result(
+    s: &mut State,
+    result: Result<PdfImageCrop, (ItemId, String)>,
+) -> bool {
+    let Some(reader) = s.reader.as_mut() else {
+        return true;
+    };
+    match result {
+        Ok(result) if result.item_id == reader.item_id => {
+            let pixels = Pixels::new();
+            pixels.set(result.image.width, result.image.height, result.image.rgba);
+            reader.image_previews.insert(
+                result.annotation_id,
+                (result.image.width, result.image.height, pixels),
+            );
+        }
+        Ok(_) => return false,
+        Err((annotation_id, _)) => {
+            reader.image_preview_failures.insert(annotation_id);
+            return false;
+        }
+    }
+    true
+}
+
 fn request_pdf_outline(s: &mut State) {
     let Some((path, item_id)) = s
         .reader
@@ -10663,6 +10792,7 @@ fn setup(s: &mut State, waker: rune::Waker) {
     s.pdf_search_results.set_waker(waker.clone());
     s.pdf_outline_results.set_waker(waker.clone());
     s.pdf_thumbnail_results.set_waker(waker.clone());
+    s.pdf_image_crop_results.set_waker(waker.clone());
     s.pdf_rotation_results.set_waker(waker.clone());
     s.enrichment_results.set_waker(waker.clone());
     s.identifier_lookup_results.set_waker(waker.clone());
@@ -10712,6 +10842,11 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     if let Some(result) = thumbnails {
         changed |= apply_pdf_thumbnail_result(s, result);
     }
+    let image_crops = s.pdf_image_crop_results.take();
+    if let Some(result) = image_crops {
+        changed |= apply_pdf_image_crop_result(s, result);
+    }
+    request_image_annotation_crops(s);
     if let Some(result) = rotation {
         changed |= apply_pdf_rotation_result(s, result);
     }
@@ -10978,12 +11113,14 @@ fn apply_pdf_rotation_result(s: &mut State, result: Result<PdfRotationResult, St
         s.secondary_pdf_results.cancel();
         s.pdf_search_results.cancel();
         s.pdf_thumbnail_results.cancel();
+        s.pdf_image_crop_results.cancel();
         if let Some(reader) = s.reader.as_mut() {
             reset_pdf_pane_after_document_edit(&mut reader.primary);
             if let Some(secondary) = reader.secondary.as_deref_mut() {
                 reset_pdf_pane_after_document_edit(secondary);
             }
             reader.thumbnails.clear();
+            reader.image_previews.clear();
             reader.document_matches.clear();
             reader.document_search_query = None;
             reader.searching_document = false;
@@ -12781,6 +12918,87 @@ second"
         assert_eq!(thumbnail_keep_window(100, 106, 500), (76, 130));
         assert_eq!(thumbnail_keep_window(0, 6, 500), (0, 30));
         assert_eq!(thumbnail_keep_window(490, 500, 500), (466, 500));
+    }
+
+    #[test]
+    fn image_annotation_crops_scale_and_clamp_pdf_regions() {
+        let mut rgba = Vec::new();
+        for row in 0..100u8 {
+            for col in 0..200u8 {
+                rgba.extend_from_slice(&[col, row, 0, 255]);
+            }
+        }
+        let image = PdfPageImage {
+            width: 200,
+            height: 100,
+            rgba,
+        };
+        // Page is 100x50 pt, rendered at 2x. Region [25, 10, 50, 20] pt -> pixels [50, 20] size [100, 40].
+        let crop = crop_rendered_region(&image, 100.0, 50.0, [25.0, 10.0, 50.0, 20.0]).unwrap();
+        assert_eq!(crop.width, 100);
+        assert_eq!(crop.height, 40);
+        assert_eq!(crop.rgba[0], 50);
+        assert_eq!(crop.rgba[1], 20);
+        // Regions outside the page clamp instead of panicking.
+        let clamped = crop_rendered_region(&image, 100.0, 50.0, [90.0, 40.0, 50.0, 30.0]).unwrap();
+        assert_eq!(clamped.width, 20);
+        assert_eq!(clamped.height, 20);
+        assert!(crop_rendered_region(&image, 100.0, 50.0, [500.0, 0.0, 10.0, 10.0]).is_none());
+    }
+
+    #[test]
+    fn image_crop_results_populate_reader_previews() {
+        let item_id = ItemId::new();
+        let annotation_id = ItemId::new();
+        let mut state = State::default();
+        let reader = ReaderState::new(item_id, ItemId::new(), PathBuf::from("paper.pdf"));
+        state.reader = Some(reader);
+        assert!(apply_pdf_image_crop_result(
+            &mut state,
+            Ok(PdfImageCrop {
+                item_id,
+                annotation_id,
+                image: PdfPageImage {
+                    width: 2,
+                    height: 1,
+                    rgba: vec![1, 2, 3, 255, 4, 5, 6, 255],
+                },
+            })
+        ));
+        assert!(
+            state
+                .reader
+                .as_ref()
+                .unwrap()
+                .image_previews
+                .contains_key(&annotation_id)
+        );
+        assert!(!apply_pdf_image_crop_result(
+            &mut state,
+            Ok(PdfImageCrop {
+                item_id: ItemId::new(),
+                annotation_id,
+                image: PdfPageImage {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![0, 0, 0, 255],
+                },
+            })
+        ));
+    }
+
+    #[test]
+    fn pdfium_backed_crop_extracts_region_pixels() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-pdf/tests/fixtures/text.pdf");
+        let mut engine = PdfiumEngine;
+        let size = engine.page_size(&path, 0).unwrap();
+        let image = render_page_cached(&mut engine, &path, 0, PDF_RENDER_WIDTH).unwrap();
+        let rect = [20.0, 20.0, size.width / 2.0, size.height / 4.0];
+        let crop = crop_rendered_region(&image, size.width, size.height, rect).unwrap();
+        assert!(crop.width > 100);
+        assert!(crop.height > 50);
+        assert_eq!(crop.rgba.len(), (crop.width * crop.height * 4) as usize);
     }
 
     #[test]
