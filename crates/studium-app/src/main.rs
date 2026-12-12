@@ -345,6 +345,8 @@ struct ReaderState {
     last_ink_annotation: Option<(ItemId, std::time::Instant)>,
     image_tool_active: bool,
     active_image: Option<ActiveImageRect>,
+    thumbnail_visible: (usize, usize),
+    thumbnail_synced_page: Option<u32>,
     eraser_tool_active: bool,
     eraser_drag_active: bool,
     eraser_originals: BTreeMap<ItemId, Annotation>,
@@ -379,6 +381,8 @@ impl ReaderState {
             last_ink_annotation: None,
             image_tool_active: false,
             active_image: None,
+            thumbnail_visible: (0, 0),
+            thumbnail_synced_page: None,
             eraser_tool_active: false,
             eraser_drag_active: false,
             eraser_originals: BTreeMap::new(),
@@ -4600,6 +4604,77 @@ fn pdf_pane_view(
         )
 }
 
+const THUMBNAIL_CACHE_MARGIN: usize = 24;
+
+fn thumbnail_keep_window(first: usize, end: usize, page_count: usize) -> (usize, usize) {
+    (
+        first.saturating_sub(THUMBNAIL_CACHE_MARGIN),
+        (end + THUMBNAIL_CACHE_MARGIN).min(page_count),
+    )
+}
+
+fn thumbnail_row(
+    s: &State,
+    page: u32,
+    bitmap_width: f32,
+    bitmap_height: f32,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+    accent: Color,
+) -> El {
+    let Some(reader) = s.reader.as_ref() else {
+        return el();
+    };
+    let selected = page == reader.active().page;
+    let mut image = el()
+        .size(bitmap_width, bitmap_height)
+        .fill(Color::WHITE)
+        .border(1.0, if selected { accent } else { border });
+    if let Some(pixels) = reader.thumbnails.get(&page) {
+        image = image.pixels(pixels);
+    }
+    col()
+        .w_full()
+        .padding(4.0)
+        .gap(3.0)
+        .center()
+        .radius(radius::SM)
+        .fill(if selected {
+            accent.alpha(0.16)
+        } else {
+            Color::TRANSPARENT
+        })
+        .role("button")
+        .label(format!("Go to page {}", page + 1))
+        .on_press(move |s: &mut State| go_to_reader_page(s, page))
+        .child(image)
+        .child(
+            text(format!("{}", page + 1))
+                .font(type_::LABEL)
+                .color(if selected { text_color } else { secondary }),
+        )
+}
+
+fn thumbnail_visible_range_changed(s: &mut State, range: Range<usize>) {
+    let Some((first, end, all_present)) = s.reader.as_ref().map(|reader| {
+        let page_count = reader.active().page_count as usize;
+        let end = range.end.min(page_count);
+        let first = range.start.min(end);
+        let all_present = (first..end).all(|page| reader.thumbnails.contains_key(&(page as u32)));
+        (first, end, all_present)
+    }) else {
+        return;
+    };
+    if let Some(reader) = s.reader.as_mut() {
+        reader.thumbnail_visible = (first, end);
+    }
+    if first >= end || all_present {
+        return;
+    }
+    request_pdf_thumbnails_range(s, first as u32, end.saturating_sub(1) as u32);
+}
+
 fn thumbnail_sidebar(
     reader: &ReaderState,
     text_color: Color,
@@ -4609,6 +4684,7 @@ fn thumbnail_sidebar(
     accent: Color,
 ) -> El {
     let active = reader.active();
+    let page_count = active.page_count as usize;
     let ratio = if active.page_height > 0.0 {
         active.page_width / active.page_height
     } else {
@@ -4616,6 +4692,7 @@ fn thumbnail_sidebar(
     };
     let bitmap_width = 78.0;
     let bitmap_height = bitmap_width / ratio.max(0.1);
+    let row_height = bitmap_height + 30.0;
     let mut panel = col()
         .key("reader-thumbnails")
         .w(112.0)
@@ -4631,45 +4708,47 @@ fn thumbnail_sidebar(
                 .font(type_::TITLE)
                 .color(text_color),
         );
-    if reader.thumbnails.is_empty() {
-        panel = panel.child(
+    if page_count == 0 {
+        return panel.child(
             text("Rendering thumbnails…")
                 .font(type_::LABEL)
                 .color(secondary),
         );
     }
-    for (page, bitmap) in reader.thumbnails.iter() {
-        let page = *page;
-        let selected = page == active.page;
-        panel = panel.child(
-            col()
-                .key(format!("reader-thumbnail-{page}"))
-                .w_full()
-                .padding(4.0)
-                .gap(3.0)
-                .center()
-                .radius(radius::SM)
-                .fill(if selected {
-                    accent.alpha(0.16)
-                } else {
-                    Color::TRANSPARENT
-                })
-                .role("button")
-                .label(format!("Go to page {}", page + 1))
-                .on_press(move |s: &mut State| go_to_reader_page(s, page))
-                .child(
-                    el().size(bitmap_width, bitmap_height)
-                        .fill(Color::WHITE)
-                        .pixels(bitmap)
-                        .border(1.0, if selected { accent } else { border }),
+    let rows = col()
+        .key("reader-thumbnail-rows")
+        .w_full()
+        .gap(4.0)
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            page_count,
+            row_height,
+            move |_: &State, page| format!("reader-thumbnail-{page}").into(),
+            move |s: &State, page| {
+                thumbnail_row(
+                    s,
+                    page as u32,
+                    bitmap_width,
+                    bitmap_height,
+                    text_color,
+                    secondary,
+                    border,
+                    accent,
                 )
-                .child(
-                    text(format!("{}", page + 1))
-                        .font(type_::LABEL)
-                        .color(if selected { text_color } else { secondary }),
-                ),
-        );
-    }
+            },
+        )
+        .on_visible_rows(|s: &mut State, range| {
+            thumbnail_visible_range_changed(s, range);
+            false
+        });
+    panel = panel.child(
+        col()
+            .key("reader-thumbnails-scroll")
+            .scroll(ScrollSpec { stick_bottom: false })
+            .grow(1.0)
+            .min_h(0.0)
+            .child(rows),
+    );
     panel
 }
 
@@ -5528,7 +5607,6 @@ fn go_to_search_match(s: &mut State, direction: i32) {
         } else {
             request_continuous_fill(s);
         }
-        request_pdf_thumbnails(s);
         persist_reader_view_state(s);
     }
 }
@@ -5576,7 +5654,6 @@ fn go_to_reader_page(s: &mut State, page: u32) {
         } else {
             request_continuous_fill(s);
         }
-        request_pdf_thumbnails(s);
         persist_reader_view_state(s);
     }
 }
@@ -9042,7 +9119,6 @@ fn open_pdf_attachment_reader(s: &mut State, attachment: &Attachment, fallback_p
     s.status = "Opening PDF".to_owned();
     request_pdf_page(s, ReaderPane::Primary);
     request_pdf_outline(s);
-    request_pdf_thumbnails(s);
 }
 
 fn open_selected_reader(s: &mut State) {
@@ -9101,23 +9177,17 @@ fn reveal_attachment_row(s: &mut State, tx: &mut Tx, attachment: &Attachment) {
     }
 }
 
-fn request_pdf_thumbnails(s: &mut State) {
-    let Some((path, item_id, center, page_count)) = s.reader.as_ref().map(|reader| {
-        let active = reader.active();
-        (
-            reader.path.clone(),
-            reader.item_id,
-            active.page,
-            active.page_count,
-        )
-    }) else {
-        return;
-    };
-    if page_count <= 1 {
+fn request_pdf_thumbnails_range(s: &mut State, first: u32, last: u32) {
+    if first > last {
         return;
     }
-    let first = center.saturating_sub(2);
-    let last = (center + 2).min(page_count - 1);
+    let Some((path, item_id)) = s
+        .reader
+        .as_ref()
+        .map(|reader| (reader.path.clone(), reader.item_id))
+    else {
+        return;
+    };
     let key = (path, item_id, first, last);
     s.pdf_thumbnail_results
         .request_if_changed(&key, |(path, item_id, first, last)| {
@@ -9387,7 +9457,6 @@ fn sync_continuous_scroll(s: &mut State, tx: &mut Tx) -> bool {
     }
     if needs_persist {
         persist_reader_view_state(s);
-        request_pdf_thumbnails(s);
         request_continuous_fill(s);
     }
     changed
@@ -10535,6 +10604,22 @@ fn setup(s: &mut State, waker: rune::Waker) {
     s.pdf_import_results.set_waker(waker);
 }
 
+fn sync_thumbnail_strip(s: &mut State, tx: &mut Tx) -> bool {
+    let Some(reader) = s.reader.as_mut() else {
+        return false;
+    };
+    let page = reader.active().page;
+    if reader.active().page_count == 0 || reader.thumbnail_synced_page == Some(page) {
+        return false;
+    }
+    reader.thumbnail_synced_page = Some(page);
+    tx.scroll_center_unless_visible_in_instant(
+        "reader-thumbnails-scroll",
+        format!("reader-thumbnail-{page}"),
+    );
+    true
+}
+
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let primary = s.primary_pdf_results.take();
     let secondary = s.secondary_pdf_results.take();
@@ -10546,6 +10631,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let identifier_lookup = s.identifier_lookup_results.take();
     let pdf_import = s.pdf_import_results.take();
     let mut changed = sync_continuous_scroll(s, tx);
+    changed |= sync_thumbnail_strip(s, tx);
     if let Some(result) = primary {
         changed |= apply_pdf_result(s, result, ReaderPane::Primary);
     }
@@ -10845,7 +10931,6 @@ fn apply_pdf_rotation_result(s: &mut State, result: Result<PdfRotationResult, St
         {
             request_pdf_page(s, ReaderPane::Secondary);
         }
-        request_pdf_thumbnails(s);
         if s.reader
             .as_ref()
             .is_some_and(|reader| !reader.search.text.trim().is_empty())
@@ -10878,6 +10963,14 @@ fn apply_pdf_thumbnail_result(s: &mut State, result: Result<PdfThumbnailStrip, S
                 let pixels = Pixels::new();
                 pixels.set(image.width, image.height, image.rgba);
                 reader.thumbnails.insert(page, pixels);
+            }
+            let page_count = reader.active().page_count as usize;
+            let (first, end) = reader.thumbnail_visible;
+            if first < end {
+                let (keep_start, keep_end) = thumbnail_keep_window(first, end, page_count);
+                reader
+                    .thumbnails
+                    .retain(|page, _| (*page as usize) >= keep_start && (*page as usize) < keep_end);
             }
         }
         Ok(_) => return false,
@@ -11024,7 +11117,6 @@ fn apply_pdf_result(
             .entry(id)
             .or_insert_with(|| TextEdit::new(comment.unwrap_or_default()));
     }
-    request_pdf_thumbnails(s);
     request_continuous_fill(s);
     true
 }
@@ -12556,6 +12648,58 @@ second"
             offset += continuous_page_height_for(&pane, page, width) + CONTINUOUS_PAGE_GAP;
         }
         assert_eq!(continuous_page_at_offset(&pane, width, offset + 1.0), 100);
+    }
+
+    #[test]
+    fn thumbnail_strip_virtualizes_large_documents() {
+        let mut state = State::default();
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.primary.loading = false;
+        reader.primary.page_count = 500;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for _ in 0..8 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.find("reader-thumbnail-0").is_some());
+        assert!(rt.find("reader-thumbnail-499").is_none());
+    }
+
+    #[test]
+    fn thumbnail_strip_follows_reader_pages_to_unmounted_rows() {
+        let mut state = State::default();
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.primary.loading = false;
+        reader.primary.page_count = 500;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for _ in 0..8 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.find("reader-thumbnail-400").is_none());
+        rt.update(|s, tx| {
+            if let Some(reader) = s.reader.as_mut() {
+                reader.primary.page = 400;
+            }
+            sync_thumbnail_strip(s, tx);
+        });
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.find("reader-thumbnail-400").is_some());
+    }
+
+    #[test]
+    fn thumbnail_keep_window_bounds_cache_around_visible_rows() {
+        assert_eq!(thumbnail_keep_window(100, 106, 500), (76, 130));
+        assert_eq!(thumbnail_keep_window(0, 6, 500), (0, 30));
+        assert_eq!(thumbnail_keep_window(490, 500, 500), (466, 500));
     }
 
     #[test]

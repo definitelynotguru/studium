@@ -93,6 +93,9 @@ Required surfaces:
 - `reader-status`: loading/search/selection/status feedback
 - `reader-outline` / `reader-outline-entry-N`: hierarchical asynchronous document-outline navigation
 - `reader-thumbnails` / `reader-thumbnail-N`: lazy page-thumbnail strip and direct page navigation
+- `thumbnail_strip_virtualizes_large_documents` verifies the strip mounts only visible rows in large documents
+- `thumbnail_strip_follows_reader_pages_to_unmounted_rows` verifies strip scrolling reaches the active page
+- `thumbnail_keep_window_bounds_cache_around_visible_rows` verifies bounded thumbnail-cache eviction windows
 
 Behavioral fixtures extending this baseline:
 

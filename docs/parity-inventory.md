@@ -99,7 +99,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | PDF search | Visible matches paint byte-accurately and document-wide asynchronous search navigates matching pages forward and backward with wraparound; persistent document text indexing remains inventory | scenario |
 
 | Outline | Hierarchical document outlines load asynchronously, render with depth, navigate destinations and reflect the current page | scenario |
-| Thumbnails | Page thumbnails render asynchronously around the active page, cache through the byte-budgeted page cache and navigate on click; complete-document strip virtualization remains inventory | scenario |
+| Thumbnails | Page thumbnails render asynchronously for the visible strip window through the byte-budgeted page cache, the strip virtualizes every document page with placeholders, follows reader page navigation, evicts distant bitmaps and navigates on click | scenario |
 | Annotations | Highlight and underline render at content coordinates, ink strokes draw interactively with Chaikin-style smoothing, rapid nearby strokes merge, eraser drags split or delete strokes transactionally, click-placed text notes persist atomically, and image-region annotations drag out reference-style persistent rectangles with the 10 pt minimum; image bitmap extraction/copying, freeform text editing, annotation moving/resizing, pressure-sensitive width, cross-session ink-merge recency and multi-select editing remain inventory | scenario |
 | Annotation inspection | Text-note, highlight, underline and ink annotations list page excerpts or positions, autosave comments, appear as attachment children and delete cleanly | scenario |
 
