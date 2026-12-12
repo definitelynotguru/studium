@@ -23,6 +23,7 @@ Behavioral fixtures extending this baseline:
 - `hierarchical_rows_include_searchable_children_and_collapse` verifies parent/child row structure, child-aware search, and collapse state.
 - `item_tree_renders_child_rows_with_indentation_keys` verifies mounted child rows and expansion controls.
 - `knowledge_graph_map_renders_local_and_external_nodes` verifies the graph panel and heterogeneous local/external nodes.
+- `detail-discover` is the explicit asynchronous scholarly-discovery entry point; the details fixture verifies it mounts beside the graph context.
 - `workspace_shell_renders_research_state` verifies research workspace questions, hypotheses, and queue state.
 
 ## PDF reader fixture

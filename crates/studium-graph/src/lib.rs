@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use studium_core::{ExternalWork, GraphEdge, ItemId};
+use studium_core::{ExternalWork, GraphEdge, Item, ItemId};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct KnowledgeGraph {
@@ -61,6 +61,46 @@ pub trait WorkEnrichmentProvider {
     fn work_by_doi(&self, doi: &str) -> EnrichmentResult<Option<ExternalWork>>;
     fn search_work(&self, title: &str) -> EnrichmentResult<Option<ExternalWork>>;
     fn work(&self, openalex_id: &str) -> EnrichmentResult<Option<ExternalWork>>;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkEnrichment {
+    pub work: ExternalWork,
+    pub discovered: Vec<ExternalWork>,
+    pub discovery_failures: usize,
+}
+
+pub fn enrich_item_metadata(
+    provider: &dyn WorkEnrichmentProvider,
+    item: &Item,
+    discover: usize,
+) -> EnrichmentResult<Option<WorkEnrichment>> {
+    let doi = item
+        .fields
+        .get("doi")
+        .or_else(|| item.fields.get("DOI"))
+        .map(|value| value.as_text());
+    let work = if let Some(doi) = doi.filter(|doi| !doi.trim().is_empty()) {
+        provider.work_by_doi(&doi)?
+    } else {
+        provider.search_work(&item.title())?
+    };
+    let Some(work) = work else {
+        return Ok(None);
+    };
+    let mut discovered = Vec::new();
+    let mut discovery_failures = 0usize;
+    for external_id in work.referenced_work_ids.iter().take(discover) {
+        match provider.work(external_id) {
+            Ok(Some(referenced)) => discovered.push(referenced),
+            Ok(None) | Err(_) => discovery_failures += 1,
+        }
+    }
+    Ok(Some(WorkEnrichment {
+        work,
+        discovered,
+        discovery_failures,
+    }))
 }
 
 #[derive(Debug, Clone)]
@@ -289,5 +329,55 @@ mod tests {
             external.referenced_work_ids,
             vec!["https://openalex.org/W0"]
         );
+    }
+
+    struct MockProvider;
+
+    impl WorkEnrichmentProvider for MockProvider {
+        fn work_by_doi(&self, doi: &str) -> EnrichmentResult<Option<ExternalWork>> {
+            assert_eq!(doi, "10.1/test");
+            Ok(Some(ExternalWork {
+                id: "work".into(),
+                title: "Matched".into(),
+                doi: Some(doi.into()),
+                publication_year: Some(2024),
+                cited_by_count: 1,
+                authorships: vec![],
+                referenced_work_ids: vec!["reference".into()],
+            }))
+        }
+
+        fn search_work(&self, _title: &str) -> EnrichmentResult<Option<ExternalWork>> {
+            unreachable!()
+        }
+
+        fn work(&self, openalex_id: &str) -> EnrichmentResult<Option<ExternalWork>> {
+            assert_eq!(openalex_id, "reference");
+            Ok(Some(ExternalWork {
+                id: openalex_id.into(),
+                title: "Reference".into(),
+                doi: None,
+                publication_year: None,
+                cited_by_count: 0,
+                authorships: vec![],
+                referenced_work_ids: vec![],
+            }))
+        }
+    }
+
+    #[test]
+    fn metadata_enrichment_matches_doi_and_fetches_discovery_context() {
+        let mut item = Item::new(
+            studium_core::LibraryId::new(),
+            studium_core::ItemKind::JournalArticle,
+        );
+        item.set_field("title", "Local").unwrap();
+        item.set_field("DOI", "10.1/test").unwrap();
+        let enrichment = enrich_item_metadata(&MockProvider, &item, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(enrichment.work.id, "work");
+        assert_eq!(enrichment.discovered.len(), 1);
+        assert_eq!(enrichment.discovery_failures, 0);
     }
 }

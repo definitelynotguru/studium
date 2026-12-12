@@ -171,7 +171,8 @@ These are native improvements beyond strict parity. They still require the same 
 | Authors | Shared-author expansion distinguishes exact identifiers from name inference | inventory |
 | Topics | Topic relationships expose source and confidence | inventory |
 | Notes | Personal notes and annotations appear as connected research evidence | inventory |
-| Discovery | Unread or absent relevant work can be ranked as a gap candidate | inventory |
+| Discovery | Explicit graph-panel discovery runs off the UI thread, caches matched and referenced external works, refreshes the graph and reports failures | scenario |
+| Discovery ranking | Unread or absent relevant work can be ranked as a gap candidate | inventory |
 | Layout | Force, timeline and focused-neighborhood layouts preserve interaction state | inventory |
 | Offline | Existing graph remains fully usable offline; enrichment is resumable | inventory |
 

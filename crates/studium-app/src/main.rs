@@ -13,6 +13,7 @@ use studium_core::{
     Annotation, AnnotationKind, Attachment, ChildItemLink, Collection, Item, ItemId, ItemKind,
     MetadataValue, Note, ReaderViewState, Workspace,
 };
+use studium_graph::{OpenAlexClient, enrich_item_metadata};
 use studium_pdf::{PageImageCache, PdfEngine, PdfPageImage, PdfTextGlyph, PdfiumEngine};
 use studium_store::Store;
 
@@ -49,6 +50,8 @@ struct State {
     primary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
     secondary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
     pdf_search_results: Latest<Result<PdfDocumentSearch, String>>,
+    enrichment_results: Latest<Result<ItemEnrichment, String>>,
+    enriching_item: Option<ItemId>,
     graph_nodes: Vec<GraphNodeView>,
     selected_attachments: Vec<Attachment>,
     selected_notes: Vec<Note>,
@@ -177,6 +180,13 @@ impl ReaderState {
     }
 }
 
+struct ItemEnrichment {
+    item_id: ItemId,
+    work_title: String,
+    discovered_count: usize,
+    discovery_failures: usize,
+}
+
 struct PdfDocumentSearch {
     item_id: ItemId,
     query: String,
@@ -242,6 +252,8 @@ impl State {
             primary_pdf_results: Latest::default(),
             secondary_pdf_results: Latest::default(),
             pdf_search_results: Latest::default(),
+            enrichment_results: Latest::default(),
+            enriching_item: None,
             graph_nodes: Vec::new(),
             selected_attachments: Vec::new(),
             selected_notes: Vec::new(),
@@ -876,7 +888,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             t.card_border,
         )
     } else {
-        detail_pane(s, t.text, t.text_secondary, t.card, t.card_border)
+        detail_pane(s, t.text, t.text_secondary, t.card, t.card_border, accent)
     };
     let content = row()
         .key("library-content")
@@ -1530,6 +1542,91 @@ fn apply_pdf_selection(
     }
 }
 
+fn request_item_enrichment(s: &mut State) {
+    if s.enriching_item.is_some() {
+        return;
+    }
+    let Some(item) = s.items.get(s.selected) else {
+        return;
+    };
+    if matches!(
+        item.kind,
+        ItemKind::Attachment | ItemKind::Annotation | ItemKind::Note
+    ) {
+        s.status = "Select a bibliographic item before discovery".to_owned();
+        return;
+    }
+    let item_id = item.id;
+    s.enriching_item = Some(item_id);
+    s.status = "Discovering related research…".to_owned();
+    s.enrichment_results
+        .request((default_db_path(), item_id), |(db, item_id)| {
+            enrich_item_background(db, item_id)
+        });
+}
+
+fn enrich_item_background(db: PathBuf, item_id: ItemId) -> Result<ItemEnrichment, String> {
+    let store = Store::open(db).map_err(|error| error.to_string())?;
+    let item = store
+        .item(item_id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "item no longer exists".to_owned())?;
+    let client = OpenAlexClient::default();
+    let enrichment = enrich_item_metadata(&client, &item, 8)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("OpenAlex had no match for '{}'", item.title()))?;
+    let work = enrichment.work;
+    store
+        .upsert_external_work(&work)
+        .map_err(|error| error.to_string())?;
+    store
+        .link_external_work(item_id, &work.id)
+        .map_err(|error| error.to_string())?;
+    let discovered_count = enrichment.discovered.len();
+    for referenced in enrichment.discovered {
+        store
+            .upsert_external_work(&referenced)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(ItemEnrichment {
+        item_id,
+        work_title: work.title,
+        discovered_count,
+        discovery_failures: enrichment.discovery_failures,
+    })
+}
+
+fn apply_item_enrichment(s: &mut State, result: Result<ItemEnrichment, String>) -> bool {
+    match result {
+        Ok(result) => {
+            if s.enriching_item == Some(result.item_id) {
+                s.enriching_item = None;
+            }
+            s.status = format!(
+                "Matched '{}'; cached {} related works",
+                result.work_title, result.discovered_count
+            );
+            if result.discovery_failures > 0 {
+                s.status.push_str(&format!(
+                    " ({} discovery failures)",
+                    result.discovery_failures
+                ));
+            }
+            if s.items
+                .get(s.selected)
+                .is_some_and(|item| item.id == result.item_id)
+            {
+                s.refresh_graph_context();
+            }
+        }
+        Err(error) => {
+            s.enriching_item = None;
+            s.status = format!("Discovery failed: {error}");
+        }
+    }
+    true
+}
+
 fn request_pdf_document_search(s: &mut State) {
     let Some((path, item_id, query)) = s.reader.as_ref().map(|reader| {
         (
@@ -1958,6 +2055,7 @@ fn detail_pane(
     secondary: Color,
     card: Color,
     border: Color,
+    accent: Color,
 ) -> El {
     let item = state.items.get(state.selected);
     let graph_nodes = &state.graph_nodes;
@@ -2059,7 +2157,30 @@ fn detail_pane(
                 border,
             ));
     }
-    pane = pane.child(graph_map(&item.title(), graph_nodes, text_color, secondary));
+    let discovering = state.enriching_item == Some(item.id);
+    pane = pane
+        .child(
+            row()
+                .key("detail-discover")
+                .role("button")
+                .label("Discover related research")
+                .h(30.0)
+                .px(10.0)
+                .center()
+                .radius(radius::SM)
+                .fill(accent.alpha(if discovering { 0.34 } else { 0.18 }))
+                .on_press(|s: &mut State| request_item_enrichment(s))
+                .child(
+                    text(if discovering {
+                        "Discovering…"
+                    } else {
+                        "Discover related"
+                    })
+                    .font(type_::LABEL)
+                    .color(text_color),
+                ),
+        )
+        .child(graph_map(&item.title(), graph_nodes, text_color, secondary));
     if !attachments.is_empty() {
         pane = pane.child(detail_section(
             "Attachments",
@@ -2601,13 +2722,15 @@ fn positioned_from_glyphs(
 fn setup(s: &mut State, waker: rune::Waker) {
     s.primary_pdf_results.set_waker(waker.clone());
     s.secondary_pdf_results.set_waker(waker.clone());
-    s.pdf_search_results.set_waker(waker);
+    s.pdf_search_results.set_waker(waker.clone());
+    s.enrichment_results.set_waker(waker);
 }
 
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let primary = s.primary_pdf_results.take();
     let secondary = s.secondary_pdf_results.take();
     let search = s.pdf_search_results.take();
+    let enrichment = s.enrichment_results.take();
     let mut changed = false;
     if let Some(result) = primary {
         changed |= apply_pdf_result(s, result, ReaderPane::Primary);
@@ -2617,6 +2740,9 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     if let Some(result) = search {
         changed |= apply_pdf_search_result(s, result);
+    }
+    if let Some(result) = enrichment {
+        changed |= apply_item_enrichment(s, result);
     }
     if changed {
         tx.instant();
@@ -2851,6 +2977,7 @@ mod tests {
         assert!(rt.find("metadata-title").is_some());
         assert!(rt.find("metadata-date").is_some());
         assert!(rt.find("metadata-DOI").is_some());
+        assert!(rt.find("detail-discover").is_some());
     }
 
     #[test]

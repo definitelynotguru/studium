@@ -12,7 +12,7 @@ use studium_core::{
     ReadingQueueEntry, ReadingStatus, ResearchQuestion, Workspace, WorkspaceId,
 };
 use studium_formats::{export_bibtex, item_from_bibtex_entry, parse_bibtex};
-use studium_graph::{KnowledgeGraph, OpenAlexClient, WorkEnrichmentProvider};
+use studium_graph::{KnowledgeGraph, OpenAlexClient, enrich_item_metadata};
 use studium_pdf::{PdfEngine, PdfiumEngine};
 use studium_store::Store;
 use walkdir::WalkDir;
@@ -681,31 +681,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } => {
             let item = load_item(&store, &item_id)?;
             let client = OpenAlexClient::default();
-            let doi = item
-                .fields
-                .get("doi")
-                .or_else(|| item.fields.get("DOI"))
-                .map(|value| value.as_text());
-            let work = if let Some(doi) = doi.filter(|doi| !doi.trim().is_empty()) {
-                client.work_by_doi(&doi)?
-            } else {
-                client.search_work(&item.title())?
-            }
-            .ok_or_else(|| format!("OpenAlex had no match for '{}'", item.title()))?;
+            let enrichment = enrich_item_metadata(&client, &item, discover)?
+                .ok_or_else(|| format!("OpenAlex had no match for '{}'", item.title()))?;
+            let work = enrichment.work;
             store.upsert_external_work(&work)?;
             store.link_external_work(item.id, &work.id)?;
             let mut discovered = Vec::new();
-            let mut discovery_failures = 0usize;
-            for external_id in work.referenced_work_ids.iter().take(discover) {
-                match client.work(external_id) {
-                    Ok(Some(referenced)) => {
-                        store.upsert_external_work(&referenced)?;
-                        discovered.push(referenced);
-                    }
-                    Ok(None) => discovery_failures += 1,
-                    Err(_) => discovery_failures += 1,
-                }
+            for referenced in enrichment.discovered {
+                store.upsert_external_work(&referenced)?;
+                discovered.push(referenced);
             }
+            let discovery_failures = enrichment.discovery_failures;
             if json {
                 println!(
                     "{}",
