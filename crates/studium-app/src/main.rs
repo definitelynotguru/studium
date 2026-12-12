@@ -3035,6 +3035,62 @@ fn drop_item_on_collection(s: &mut State, item_id: ItemId, collection_index: usi
     }
 }
 
+fn drop_child_on_item(s: &mut State, dragged_id: ItemId, target_index: usize) {
+    let Some(target) = s.items.get(target_index) else {
+        return;
+    };
+    if matches!(
+        target.kind,
+        ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+    ) {
+        s.status = "Only bibliographic items can adopt children".to_owned();
+        return;
+    }
+    let target_id = target.id;
+    if dragged_id == target_id {
+        return;
+    }
+    let Some(dragged) = s.items.iter().find(|item| item.id == dragged_id) else {
+        return;
+    };
+    if !matches!(dragged.kind, ItemKind::Attachment | ItemKind::Note) {
+        s.status = "Only attachments and notes can move between items".to_owned();
+        return;
+    }
+    let Some(link_index) = s
+        .child_links
+        .iter()
+        .position(|link| link.child_item_id == dragged_id)
+    else {
+        s.status = "Only child items can move between parents".to_owned();
+        return;
+    };
+    if s.child_links[link_index].parent_item_id == target_id {
+        s.status = "Already attached to this item".to_owned();
+        return;
+    }
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
+        if apply_undoable(
+            s,
+            &mut store,
+            studium_core::LibraryCommand::ReparentItem {
+                item_id: dragged_id,
+                parent_item_id: Some(target_id),
+            },
+            "move child item",
+        ) {
+            let kind = s.child_links[link_index].kind.clone();
+            s.child_links[link_index].parent_item_id = target_id;
+            let _ = kind;
+            s.expanded_items.insert(target_id);
+            persist_expanded_items(s);
+            s.status = "Moved item to its new parent".to_owned();
+        } else {
+            s.status = "Could not move the item".to_owned();
+        }
+    }
+}
+
 fn toggle_selected_collection_membership(s: &mut State) {
     let Some(collection_index) = s.selected_collection else {
         return;
@@ -3916,7 +3972,23 @@ fn library_row_view(
                 y: press.y,
             });
         })
-        .drag_payload(item_id);
+        .drag_payload(item_id)
+        .accepts_payload(move |s: &State, payload| {
+            if !payload.is::<ItemId>() {
+                return false;
+            }
+            s.items.get(item_index).is_some_and(|item| {
+                !matches!(
+                    item.kind,
+                    ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+                )
+            })
+        })
+        .on_payload_drop(move |s: &mut State, payload, _point, _| {
+            if let Some(dragged) = payload.downcast_ref::<ItemId>() {
+                drop_child_on_item(s, *dragged, item_index);
+            }
+        });
     if library_row.has_children {
         row_content = row_content.child(
             row()
@@ -15271,6 +15343,10 @@ enum InverseCommand {
         item_id: ItemId,
         collection_id: CollectionId,
     },
+    ReparentItem {
+        item_id: ItemId,
+        parent_item_id: Option<ItemId>,
+    },
     RenameCollection {
         collection_id: CollectionId,
         name: String,
@@ -15287,7 +15363,8 @@ impl InverseCommand {
             | Self::AddTag { item_id, .. }
             | Self::RemoveTag { item_id, .. }
             | Self::MoveItemToCollection { item_id, .. }
-            | Self::RemoveItemFromCollection { item_id, .. } => Some(*item_id),
+            | Self::RemoveItemFromCollection { item_id, .. }
+            | Self::ReparentItem { item_id, .. } => Some(*item_id),
             Self::RenameCollection { .. } => None,
         }
     }
@@ -15332,6 +15409,13 @@ impl InverseCommand {
             } => LibraryCommand::RenameCollection {
                 collection_id: *collection_id,
                 name: name.clone(),
+            },
+            Self::ReparentItem {
+                item_id,
+                parent_item_id,
+            } => LibraryCommand::ReparentItem {
+                item_id: *item_id,
+                parent_item_id: *parent_item_id,
             },
         }
     }
@@ -15392,6 +15476,13 @@ fn invert_command(store: &Store, command: &LibraryCommand) -> Option<Vec<Inverse
         }
         LibraryCommand::CreateNote { item, .. } | LibraryCommand::CreateAnnotation { item, .. } => {
             Some(vec![InverseCommand::TrashItem { item_id: item.id }])
+        }
+        LibraryCommand::ReparentItem { item_id, .. } => {
+            let current = store.child_parent(*item_id).ok()?;
+            Some(vec![InverseCommand::ReparentItem {
+                item_id: *item_id,
+                parent_item_id: current,
+            }])
         }
         LibraryCommand::MoveItemToCollection {
             item_id,
@@ -21430,6 +21521,72 @@ second"
         });
         rt.frame(0.1);
         assert!(rt.find_by_role("button", "Move 2 items to trash").is_ok());
+    }
+
+    #[test]
+    fn reparenting_children_moves_links_and_undoes() {
+        let (path, mut state) = isolated_test_state("reparent");
+        let library = studium_core::LibraryId::new();
+        let mut parent_a = Item::new(library, ItemKind::JournalArticle);
+        parent_a.set_field("title", "Paper A").unwrap();
+        let mut parent_b = Item::new(library, ItemKind::JournalArticle);
+        parent_b.set_field("title", "Paper B").unwrap();
+        let mut attachment_item = Item::new(library, ItemKind::Attachment);
+        attachment_item.set_field("title", "paper.pdf").unwrap();
+        let attachment_id = attachment_item.id;
+        let parent_a_id = parent_a.id;
+        let parent_b_id = parent_b.id;
+        let attachment = studium_core::Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: attachment_id,
+            parent_item_id: Some(parent_a_id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "application/pdf".to_owned(),
+            path: "/tmp/paper.pdf".to_owned(),
+            content_hash: None,
+            title: "paper.pdf".to_owned(),
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store
+                .create_attachment(&parent_a, &attachment_item, &attachment)
+                .unwrap();
+            store.upsert_item(&parent_b).unwrap();
+        }
+        state.items = vec![parent_a, parent_b, attachment_item];
+        state.child_links = vec![studium_core::ChildItemLink {
+            child_item_id: attachment_id,
+            parent_item_id: parent_a_id,
+            kind: studium_core::ChildItemKind::Attachment,
+        }];
+        // drop the attachment onto parent B (index 1)
+        drop_child_on_item(&mut state, attachment_id, 1);
+        assert_eq!(state.status, "Moved item to its new parent");
+        assert_eq!(
+            state.child_links[0].parent_item_id, parent_b_id,
+            "link re-points at the new parent"
+        );
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.child_parent(attachment_id).unwrap(),
+            Some(parent_b_id),
+            "store reparents persistently"
+        );
+        // undo restores the original parent
+        undo_last(&mut state);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.child_parent(attachment_id).unwrap(),
+            Some(parent_a_id),
+            "undo restores the original parent"
+        );
+        // dropping a bibliographic item is rejected with guidance
+        drop_child_on_item(&mut state, parent_a_id, 1);
+        assert_eq!(
+            state.status,
+            "Only attachments and notes can move between items"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

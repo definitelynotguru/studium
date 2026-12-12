@@ -41,6 +41,10 @@ pub enum LibraryCommand {
     CreateCollection {
         collection: Collection,
     },
+    ReparentItem {
+        item_id: ItemId,
+        parent_item_id: Option<ItemId>,
+    },
     MoveItemToCollection {
         item_id: ItemId,
         collection_id: CollectionId,

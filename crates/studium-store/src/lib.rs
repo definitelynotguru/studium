@@ -445,6 +445,61 @@ impl Store {
                     collection_id: collection.id,
                 })
             }
+            LibraryCommand::ReparentItem {
+                item_id,
+                parent_item_id,
+            } => {
+                let Some(item) = self.item(item_id)? else {
+                    return Err(StoreError::MissingItem(item_id.to_string()));
+                };
+                if !matches!(item.kind, ItemKind::Attachment | ItemKind::Note) {
+                    return Err(studium_core::Error::invalid(
+                        "reparent",
+                        "only attachment and note items can be re-parented",
+                    )
+                    .into());
+                }
+                if let Some(parent) = parent_item_id {
+                    let Some(parent_item) = self.item(parent)? else {
+                        return Err(StoreError::MissingItem(parent.to_string()));
+                    };
+                    if matches!(
+                        parent_item.kind,
+                        ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+                    ) {
+                        return Err(studium_core::Error::invalid(
+                            "reparent",
+                            "child items cannot become parents",
+                        )
+                        .into());
+                    }
+                    if parent == item_id {
+                        return Err(studium_core::Error::invalid(
+                            "reparent",
+                            "an item cannot parent itself",
+                        )
+                        .into());
+                    }
+                }
+                let changed = if item.kind == ItemKind::Attachment {
+                    self.conn.execute(
+                        "UPDATE attachments SET parent_item_id = ?1 WHERE item_id = ?2",
+                        params![parent_item_id.map(|id| id.to_string()), item_id.to_string()],
+                    )?
+                } else {
+                    self.conn.execute(
+                        "UPDATE notes SET parent_item_id = ?1 WHERE item_id = ?2",
+                        params![parent_item_id.map(|id| id.to_string()), item_id.to_string()],
+                    )?
+                };
+                if changed == 0 {
+                    return Err(StoreError::MissingItem(item_id.to_string()));
+                }
+                let mut item = item;
+                item.modified_at = studium_core::time::now_iso8601();
+                self.upsert_item(&item)?;
+                Ok(LibraryEvent::ItemUpdated { item_id })
+            }
             LibraryCommand::MoveItemToCollection {
                 item_id,
                 collection_id,
@@ -2139,6 +2194,24 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// The current parent of an attachment or note child item, if any.
+    pub fn child_parent(&self, item_id: ItemId) -> Result<Option<ItemId>> {
+        for table in ["attachments", "notes"] {
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT parent_item_id FROM {table} WHERE item_id = ?1"
+            ))?;
+            let mut rows = stmt.query_map(params![item_id.to_string()], |row| {
+                row.get::<_, Option<String>>(0)
+            })?;
+            if let Some(row) = rows.next() {
+                return Ok(row?
+                    .and_then(|raw| uuid::Uuid::parse_str(&raw).ok())
+                    .map(ItemId::from_uuid));
+            }
+        }
+        Ok(None)
     }
 
     pub fn annotations_for_attachment(
