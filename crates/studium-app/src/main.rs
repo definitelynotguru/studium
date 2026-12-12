@@ -3718,6 +3718,32 @@ fn item_sort_button(
     }
 }
 
+fn kind_badge(kind: &ItemKind) -> (&'static str, &'static str) {
+    // Muted palette indexed by kind so types read at a glance, mirroring
+    // the reference item table's type-specific icons.
+    const PALETTE: [(&str, &str); 8] = [
+        ("#3a6ea5", "A"), // blue — articles
+        ("#7a4e2d", "B"), // brown — books
+        ("#5d4e8c", "S"), // purple — sections
+        ("#2e7d5b", "C"), // green — conference
+        ("#a53a5e", "P"), // red — attachments/PDF
+        ("#8c6d1f", "N"), // amber — notes
+        ("#4a5560", "W"), // slate — web/other media
+        ("#555555", "D"), // gray — documents/other
+    ];
+    let index = match kind {
+        ItemKind::JournalArticle | ItemKind::MagazineArticle | ItemKind::NewspaperArticle => 0,
+        ItemKind::Book | ItemKind::Manuscript | ItemKind::Thesis => 1,
+        ItemKind::BookSection | ItemKind::DictionaryEntry | ItemKind::EncyclopediaArticle => 2,
+        ItemKind::ConferencePaper | ItemKind::Preprint | ItemKind::Report => 3,
+        ItemKind::Attachment => 4,
+        ItemKind::Note | ItemKind::Annotation => 5,
+        ItemKind::BlogPost | ItemKind::ForumPost | ItemKind::Webpage => 6,
+        _ => 7,
+    };
+    (PALETTE[index].0, PALETTE[index].1)
+}
+
 fn library_row_view(
     s: &State,
     library_row: LibraryRow,
@@ -3761,16 +3787,7 @@ fn library_row_view(
     };
     let expanded = s.expanded_items.contains(&item.id);
     let item_id = item.id;
-    let kind_marker = match item.kind {
-        ItemKind::Attachment => "PDF",
-        ItemKind::Note => "Note",
-        _ => "",
-    };
-    let title = if kind_marker.is_empty() {
-        item.title()
-    } else {
-        format!("[{kind_marker}] {}", item.title())
-    };
+    let title = item.title();
     let mut row_content = row()
         .key(format!("item-{item_index}"))
         .role("row")
@@ -3827,7 +3844,19 @@ fn library_row_view(
                 .h(20.0),
         );
     }
+    let (badge_color_hex, badge_letter) = kind_badge(&item.kind);
+    let badge_color = parse_hex_color(badge_color_hex).unwrap_or(t.text_secondary);
     let mut row_content = row_content
+        .child(
+            row()
+                .key(format!("item-kind-badge-{item_index}"))
+                .w(16.0)
+                .h(16.0)
+                .center()
+                .radius(radius::SM)
+                .fill(badge_color.alpha(0.85))
+                .child(text(badge_letter).font(type_::LABEL).color(Color::WHITE)),
+        )
         .child(
             text(title)
                 .font(type_::BODY)
@@ -4065,11 +4094,11 @@ fn item_context_menu_overlay(s: &State, dark: bool) -> El {
         ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
     );
 
-    let entry = |key: String, label: &'static str| {
+    let entry = |key: String, label: String| {
         row()
             .key(key)
             .role("button")
-            .label(label)
+            .label(label.clone())
             .w_full()
             .h(28.0)
             .px(10.0)
@@ -4078,14 +4107,14 @@ fn item_context_menu_overlay(s: &State, dark: bool) -> El {
     };
     let mut entries: Vec<El> = Vec::new();
     entries.push(
-        entry("context-open".into(), "Open PDF").on_press(|s: &mut State| {
+        entry("context-open".into(), "Open PDF".to_owned()).on_press(|s: &mut State| {
             s.context_menu = None;
             open_selected_reader(s);
         }),
     );
     if bibliographic {
         entries.push(
-            entry("context-copy-citation".into(), "Copy citation").on_press(
+            entry("context-copy-citation".into(), "Copy citation".to_owned()).on_press(
                 |s: &mut State, tx: &mut Tx| {
                     s.context_menu = None;
                     copy_selected_citation(s, tx, false);
@@ -4093,47 +4122,65 @@ fn item_context_menu_overlay(s: &State, dark: bool) -> El {
             ),
         );
         entries.push(
-            entry("context-copy-bibliography".into(), "Copy bibliography").on_press(
-                |s: &mut State, tx: &mut Tx| {
-                    s.context_menu = None;
-                    copy_selected_citation(s, tx, true);
-                },
-            ),
+            entry(
+                "context-copy-bibliography".into(),
+                "Copy bibliography".to_owned(),
+            )
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.context_menu = None;
+                copy_selected_citation(s, tx, true);
+            }),
         );
     }
     if bibliographic {
         entries.push(
-            entry("context-duplicate".into(), "Duplicate item").on_press(|s: &mut State| {
-                s.context_menu = None;
-                duplicate_selected_item(s);
-            }),
+            entry("context-duplicate".into(), "Duplicate item".to_owned()).on_press(
+                |s: &mut State| {
+                    s.context_menu = None;
+                    duplicate_selected_item(s);
+                },
+            ),
         );
     }
     if is_attachment {
-        entries.push(entry("context-reveal".into(), "Reveal file").on_press(
-            |s: &mut State, tx: &mut Tx| {
-                s.context_menu = None;
-                let attachment = s.items.get(s.selected).map(|item| item.id).and_then(|id| {
-                    Store::open(s.db_path.clone())
-                        .ok()
-                        .and_then(|store| store.attachment_by_item_id(id).ok().flatten())
-                });
-                if let Some(attachment) = attachment {
-                    reveal_attachment_row(s, tx, &attachment);
-                }
-            },
-        ));
+        entries.push(
+            entry("context-reveal".into(), "Reveal file".to_owned()).on_press(
+                |s: &mut State, tx: &mut Tx| {
+                    s.context_menu = None;
+                    let attachment = s.items.get(s.selected).map(|item| item.id).and_then(|id| {
+                        Store::open(s.db_path.clone())
+                            .ok()
+                            .and_then(|store| store.attachment_by_item_id(id).ok().flatten())
+                    });
+                    if let Some(attachment) = attachment {
+                        reveal_attachment_row(s, tx, &attachment);
+                    }
+                },
+            ),
+        );
     }
     if in_trash {
+        let target_count = effective_selection(s).len().max(1);
+        let restore_label = if target_count > 1 {
+            format!("Restore {target_count} items to library")
+        } else {
+            "Restore to library".to_owned()
+        };
         entries.push(
-            entry("context-restore".into(), "Restore to library").on_press(|s: &mut State| {
+            entry("context-restore".into(), restore_label).on_press(|s: &mut State| {
                 s.context_menu = None;
                 restore_selected_item(s);
             }),
         );
     } else {
+        let target_count = effective_selection(s).len().max(1);
+        let trash_label = if target_count > 1 {
+            format!("Move {target_count} items to trash")
+        } else {
+            "Move to trash".to_owned()
+        };
         entries.push(
-            entry("context-trash".into(), "Move to trash").on_press(|s: &mut State| {
+            entry("context-trash".into(), trash_label).on_press(|s: &mut State| {
                 s.context_menu = None;
                 trash_selected_item(s);
             }),
@@ -21014,6 +21061,47 @@ second"
             state.status
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn context_menu_labels_adapt_to_selection_count() {
+        let library = studium_core::LibraryId::new();
+        let mut state = State::default();
+        state.items = (0..3)
+            .map(|index| {
+                let mut item = Item::new(library, ItemKind::JournalArticle);
+                item.set_field("title", format!("Paper {index}")).unwrap();
+                item
+            })
+            .collect();
+        let plain = rune::Mods::default();
+        // single selection: plain label
+        handle_item_row_press(&mut state, 0, plain);
+        state.context_menu = Some(ItemContextMenu {
+            item_index: 0,
+            x: 20.0,
+            y: 20.0,
+        });
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find_by_role("button", "Move to trash").is_ok());
+        assert!(rt.find_by_role("button", "Move 2 items to trash").is_err());
+        // multi selection: count-adapted label
+        let cmd = rune::Mods {
+            cmd: true,
+            ..Default::default()
+        };
+        rt.update(|s: &mut State, _| {
+            handle_item_row_press(s, 0, plain);
+            handle_item_row_press(s, 1, cmd);
+            s.context_menu = Some(ItemContextMenu {
+                item_index: 1,
+                x: 20.0,
+                y: 20.0,
+            });
+        });
+        rt.frame(0.1);
+        assert!(rt.find_by_role("button", "Move 2 items to trash").is_ok());
     }
 
     #[test]
