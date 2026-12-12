@@ -33,7 +33,8 @@ Required surfaces:
 - `pdf-page`: bitmap page surface
 - `pdf-text-layer-primary` / `pdf-text-layer-secondary`: selectable positioned-text layers aligned with each bitmap pane
 - `pdf-pane-primary` / `pdf-pane-secondary`: independently focused split-screen page panes
-- `reader-status`: loading/selection/status feedback
+- `reader-search`: visible-page text search input
+- `reader-status`: loading/search/selection/status feedback
 
 Behavioral fixtures extending this baseline:
 
@@ -41,6 +42,7 @@ Behavioral fixtures extending this baseline:
 - byte-range-to-rectangle annotation mapping tests in `crates/studium-app/src/main.rs`
 - byte-budgeted page cache tests in `crates/studium-pdf/tests/pdfium.rs`
 - `out_of_range_pdf_result_restores_last_valid_page` verifies restored positions clamp to the last valid page
+- `pdf_search_ranges_are_case_insensitive_and_byte_accurate` verifies visible-page search highlighting ranges
 
 ## Golden-image policy
 

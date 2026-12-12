@@ -107,6 +107,7 @@ struct ReaderState {
     primary: PdfPaneState,
     secondary: Option<Box<PdfPaneState>>,
     active_pane: ReaderPane,
+    search: TextEdit,
 }
 
 impl ReaderState {
@@ -118,6 +119,7 @@ impl ReaderState {
             primary: PdfPaneState::default(),
             secondary: None,
             active_pane: ReaderPane::Primary,
+            search: TextEdit::default(),
         }
     }
 
@@ -813,6 +815,51 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(status)
 }
 
+fn pdf_search_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
+    let query = query
+        .chars()
+        .flat_map(char::to_lowercase)
+        .collect::<Vec<_>>();
+    if query.is_empty() || text.is_empty() {
+        return Vec::new();
+    }
+    let mut expanded = Vec::new();
+    for (start, ch) in text.char_indices() {
+        let end = start + ch.len_utf8();
+        for lower in ch.to_lowercase() {
+            expanded.push((start, lower, end));
+        }
+    }
+    let mut ranges = Vec::new();
+    for index in 0..expanded.len() {
+        if expanded[index].1 != query[0] {
+            continue;
+        }
+        let mut matched = true;
+        for offset in 1..query.len() {
+            if expanded.get(index + offset).map(|entry| entry.1) != Some(query[offset]) {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            let start = expanded[index].0;
+            let end = expanded[index + query.len() - 1].2;
+            if ranges
+                .last()
+                .is_none_or(|last: &Range<usize>| start >= last.end)
+            {
+                ranges.push(start..end);
+            }
+        }
+    }
+    ranges
+}
+
+fn search_highlight_color() -> Color {
+    Color::srgba(0xff8a003d)
+}
+
 fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
@@ -908,6 +955,27 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         format!("Page {} of {}", active.page + 1, active.page_count)
     };
 
+    let search_field = text_input(&reader.search, type_::BODY)
+        .key("reader-search")
+        .label("Search visible PDF page")
+        .placeholder("Search page", t.text_secondary)
+        .single_line()
+        .color(t.text)
+        .w(150.0)
+        .h(30.0)
+        .px(8.0)
+        .radius(radius::SM)
+        .fill(t.bg)
+        .border(1.0, t.card_border)
+        .focus_border(accent)
+        .on_edit(|s: &mut State| {
+            let reader = s
+                .reader
+                .as_mut()
+                .expect("reader search input only exists while a reader is open");
+            &mut reader.search
+        });
+
     let mut toolbar = row()
         .key("reader-toolbar")
         .w_full()
@@ -947,6 +1015,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             );
     }
     toolbar = toolbar
+        .child(search_field)
         .child(previous)
         .child(text(page_label).font(type_::LABEL).color(t.text_secondary))
         .child(next)
@@ -960,8 +1029,11 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         )
         .child(zoom_in);
 
+    let search_match_count = pdf_search_ranges(&active.page_text, &reader.search.text).len();
     let status = if let Some(error) = &active.error {
         error.clone()
+    } else if !reader.search.text.trim().is_empty() {
+        format!("{search_match_count} matches on the visible page")
     } else if active.loading {
         "Rendering page…".to_owned()
     } else if active.selected_text.is_empty() {
@@ -1078,6 +1150,9 @@ fn pdf_pane_view(
                 .selection_color(accent.alpha(0.3));
             for highlight in &pane.highlights {
                 layer = layer.text_highlight(highlight.clone());
+            }
+            for range in pdf_search_ranges(&pane.page_text, &reader.search.text) {
+                layer = layer.text_highlight(TextHighlight::new(range, search_highlight_color()));
             }
             layer
         });
@@ -2253,6 +2328,15 @@ mod tests {
     }
 
     #[test]
+    fn pdf_search_ranges_are_case_insensitive_and_byte_accurate() {
+        let ranges = pdf_search_ranges("Memory safety and memory", "memory");
+        assert_eq!(ranges, vec![0..6, 18..24]);
+        let unicode = pdf_search_ranges("A Émile read", "émile");
+        assert_eq!(unicode, vec![2..8]);
+        assert_eq!(&"A Émile read"[2..8], "Émile");
+    }
+
+    #[test]
     fn out_of_range_pdf_result_restores_last_valid_page() {
         let item_id = ItemId::new();
         let mut state = State::default();
@@ -2330,6 +2414,7 @@ mod tests {
         });
         rt.frame(0.0);
         assert!(rt.find("reader-toolbar").is_some());
+        assert!(rt.find("reader-search").is_some());
         assert!(rt.find("pdf-page-primary").is_some());
         assert!(rt.find("pdf-text-layer-primary").is_some());
         assert!(rt.find("pdf-pane-primary").is_some());
