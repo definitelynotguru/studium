@@ -51,6 +51,13 @@ shown=$($BIN --db "$DB" item show "$item_id")
 need "$shown" "Memory safety in systems research" "item title round trip"
 need "$shown" "Lovelace" "creator round trip"
 need "$shown" "rust" "tag round trip"
+$BIN --db "$DB" item type "$item_id" book >/dev/null
+shown=$($BIN --db "$DB" item show "$item_id")
+need "$shown" "book" "item type change round trip"
+if $BIN --db "$DB" item type "$item_id" note >/dev/null 2>&1; then
+  echo "[parity] FAIL bibliographic item could become note backing item" >&2
+  exit 1
+fi
 search=$($BIN --db "$DB" search memory)
 need "$search" "Memory safety" "full-text metadata search"
 

@@ -1,6 +1,6 @@
 use crate::{
-    Annotation, Attachment, Collection, CollectionId, Creator, GraphEdge, Item, ItemId, LibraryId,
-    MetadataValue, Note, SavedSearch, Workspace,
+    Annotation, Attachment, Collection, CollectionId, Creator, GraphEdge, Item, ItemId, ItemKind,
+    LibraryId, MetadataValue, Note, SavedSearch, Workspace,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -19,6 +19,10 @@ pub enum LibraryCommand {
     UpdateItemCreators {
         item_id: ItemId,
         creators: Vec<Creator>,
+    },
+    ChangeItemKind {
+        item_id: ItemId,
+        kind: ItemKind,
     },
     AddTag {
         item_id: ItemId,

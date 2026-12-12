@@ -50,6 +50,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Area | Behavior | Status |
 | --- | --- | --- |
 | Inline metadata editing | Title, date, publication, DOI and abstract edit in-place and autosave through the shared command executor | scenario |
+| Item type editing | Bibliographic item types can change through CLI, typed commands and a native scrollable type picker while attachment/note/annotation backing kinds remain protected; type-specific field migration remains inventory | scenario |
 | Metadata editor | Type-aware field list updates on item-kind changes and validates input | inventory |
 | Creator editing | Add/remove creators and edit person names, organization names and roles in-place through the shared command executor | scenario |
 | Creator ordering/modes | Reorder creators and switch person/organization modes without manual field rewriting | inventory |

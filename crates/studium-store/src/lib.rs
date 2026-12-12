@@ -128,6 +128,28 @@ impl Store {
                 self.upsert_item(&item)?;
                 Ok(LibraryEvent::ItemUpdated { item_id })
             }
+            LibraryCommand::ChangeItemKind { item_id, kind } => {
+                let Some(mut item) = self.item(item_id)? else {
+                    return Err(StoreError::MissingItem(item_id.to_string()));
+                };
+                let child_kind = |kind: ItemKind| {
+                    matches!(
+                        kind,
+                        ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+                    )
+                };
+                if child_kind(item.kind) || child_kind(kind) {
+                    return Err(studium_core::Error::invalid(
+                        "item kind",
+                        "attachment, note, and annotation item kinds cannot be reassigned",
+                    )
+                    .into());
+                }
+                item.kind = kind;
+                item.modified_at = studium_core::time::now_iso8601();
+                self.upsert_item(&item)?;
+                Ok(LibraryEvent::ItemUpdated { item_id })
+            }
             LibraryCommand::AddTag { item_id, tag } => {
                 let Some(mut item) = self.item(item_id)? else {
                     return Err(StoreError::MissingItem(item_id.to_string()));
@@ -2147,6 +2169,39 @@ mod tests {
         assert!(store.item(parent.id).unwrap().is_none());
         assert!(store.item(note_item.id).unwrap().is_none());
         assert!(store.search("Purgeable", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn item_kind_changes_only_for_bibliographic_items() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("test").unwrap();
+        let item = Item::new(library, ItemKind::JournalArticle);
+        store.upsert_item(&item).unwrap();
+        store
+            .apply(LibraryCommand::ChangeItemKind {
+                item_id: item.id,
+                kind: ItemKind::Book,
+            })
+            .unwrap();
+        assert_eq!(store.item(item.id).unwrap().unwrap().kind, ItemKind::Book);
+        assert!(
+            store
+                .apply(LibraryCommand::ChangeItemKind {
+                    item_id: item.id,
+                    kind: ItemKind::Note,
+                })
+                .is_err()
+        );
+        let note = Item::new(library, ItemKind::Note);
+        store.upsert_item(&note).unwrap();
+        assert!(
+            store
+                .apply(LibraryCommand::ChangeItemKind {
+                    item_id: note.id,
+                    kind: ItemKind::Book,
+                })
+                .is_err()
+        );
     }
 
     #[test]

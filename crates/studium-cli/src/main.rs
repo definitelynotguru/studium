@@ -198,6 +198,13 @@ enum ItemCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Change a bibliographic item type
+    Type {
+        /// Item ID
+        item_id: String,
+        /// Reference-compatible item kind, such as journalArticle or book
+        kind: String,
+    },
     /// Set a metadata field; an empty value removes it
     Set {
         /// Item ID
@@ -618,6 +625,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     print_item(&item);
                 }
+            }
+            ItemCommands::Type { item_id, kind } => {
+                let item_id = ItemId::parse(&item_id)?;
+                let kind = ItemKind::parse(&kind)?;
+                store.apply(LibraryCommand::ChangeItemKind { item_id, kind })?;
+                println!("updated\t{}\t{}", item_id, kind.as_str());
             }
             ItemCommands::Set {
                 item_id,

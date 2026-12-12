@@ -5213,6 +5213,130 @@ fn copy_selected_citation(s: &mut State, tx: &mut Tx, bibliography: bool) {
     });
 }
 
+const BIBLIOGRAPHIC_ITEM_KINDS: [ItemKind; 37] = [
+    ItemKind::Artwork,
+    ItemKind::AudioRecording,
+    ItemKind::Bill,
+    ItemKind::BlogPost,
+    ItemKind::Book,
+    ItemKind::BookSection,
+    ItemKind::Case,
+    ItemKind::ComputerProgram,
+    ItemKind::ConferencePaper,
+    ItemKind::Dataset,
+    ItemKind::DictionaryEntry,
+    ItemKind::Document,
+    ItemKind::Email,
+    ItemKind::EncyclopediaArticle,
+    ItemKind::Film,
+    ItemKind::ForumPost,
+    ItemKind::Hearing,
+    ItemKind::InstantMessage,
+    ItemKind::Interview,
+    ItemKind::JournalArticle,
+    ItemKind::Letter,
+    ItemKind::MagazineArticle,
+    ItemKind::Manuscript,
+    ItemKind::Map,
+    ItemKind::NewspaperArticle,
+    ItemKind::Patent,
+    ItemKind::Podcast,
+    ItemKind::Preprint,
+    ItemKind::Presentation,
+    ItemKind::RadioBroadcast,
+    ItemKind::Report,
+    ItemKind::Standard,
+    ItemKind::Statute,
+    ItemKind::Thesis,
+    ItemKind::TvBroadcast,
+    ItemKind::VideoRecording,
+    ItemKind::Webpage,
+];
+
+fn change_selected_item_kind(s: &mut State, kind: ItemKind) {
+    let Some(item) = s.items.get(s.selected).cloned() else {
+        return;
+    };
+    if matches!(
+        item.kind,
+        ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+    ) {
+        s.status = "Child item types cannot be changed".to_owned();
+        return;
+    }
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library".to_owned();
+        return;
+    };
+    if store
+        .apply(studium_core::LibraryCommand::ChangeItemKind {
+            item_id: item.id,
+            kind,
+        })
+        .is_err()
+    {
+        s.status = "Could not change item type".to_owned();
+        return;
+    }
+    if let Some(item) = s.items.get_mut(s.selected) {
+        item.kind = kind;
+        item.modified_at = studium_core::time::now_iso8601();
+    }
+    s.status = format!("Changed item type to {}", kind.as_str());
+}
+
+fn item_type_section(
+    item: &Item,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+    accent: Color,
+) -> El {
+    let mut options = col().key("item-type-options").w_full().gap(1.0);
+    for kind in BIBLIOGRAPHIC_ITEM_KINDS {
+        let selected = kind == item.kind;
+        options = options.child(
+            row()
+                .key(format!("item-type-{}", kind.as_str()))
+                .role("button")
+                .label(format!("Change item type to {}", kind.as_str()))
+                .w_full()
+                .h(24.0)
+                .px(7.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(if selected {
+                    accent.alpha(0.18)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |s: &mut State| change_selected_item_kind(s, kind))
+                .child(text(kind.as_str()).font(type_::LABEL).color(if selected {
+                    text_color
+                } else {
+                    secondary
+                })),
+        );
+    }
+    col()
+        .key("item-type-editor")
+        .w_full()
+        .gap(4.0)
+        .child(text("Item Type").font(type_::LABEL).color(secondary))
+        .child(
+            options
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .w_full()
+                .h(128.0)
+                .px(2.0)
+                .py(2.0)
+                .radius(radius::SM)
+                .border(1.0, border),
+        )
+}
+
 fn detail_pane(
     state: &State,
     text_color: Color,
@@ -5268,11 +5392,20 @@ fn detail_pane(
                 border,
             ));
     }
-    pane = pane.child(
-        text(format!("Type: {}", item.kind.as_str()))
-            .font(type_::BODY)
-            .color(secondary),
-    );
+    if matches!(
+        item.kind,
+        ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+    ) {
+        pane = pane.child(
+            text(format!("Type: {}", item.kind.as_str()))
+                .font(type_::BODY)
+                .color(secondary),
+        );
+    } else {
+        pane = pane.child(item_type_section(
+            item, text_color, secondary, border, accent,
+        ));
+    }
     pane = pane.child(
         row()
             .key("detail-citation-actions")
@@ -7836,5 +7969,43 @@ second"
         assert!(rt.find("advanced-operator-0").is_some());
         assert!(rt.find("advanced-value-0").is_some());
         assert!(rt.find("advanced-add-clause").is_some());
+    }
+    #[test]
+    fn item_type_editor_changes_bibliographic_kind_through_command() {
+        let (path, _) = isolated_test_state("item-type");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let item = Item::new(library, ItemKind::JournalArticle);
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.selected = state
+            .items
+            .iter()
+            .position(|candidate| candidate.id == item.id)
+            .unwrap();
+        change_selected_item_kind(&mut state, ItemKind::Book);
+        assert_eq!(state.items[state.selected].kind, ItemKind::Book);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.item(item.id).unwrap().unwrap().kind, ItemKind::Book);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn item_type_controls_are_structurally_present() {
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let mut state = State::default();
+        state.items = vec![item];
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("item-type-editor").is_some());
+        assert!(rt.find("item-type-journalArticle").is_some());
+        assert!(rt.find("item-type-book").is_some());
     }
 }
