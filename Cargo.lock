@@ -4112,6 +4112,7 @@ dependencies = [
  "sha2",
  "studium-cite",
  "studium-core",
+ "studium-formats",
  "studium-graph",
  "studium-pdf",
  "studium-store",
@@ -4130,6 +4131,14 @@ dependencies = [
  "time",
  "unicode-normalization",
  "uuid",
+]
+
+[[package]]
+name = "studium-formats"
+version = "0.1.0"
+dependencies = [
+ "studium-core",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

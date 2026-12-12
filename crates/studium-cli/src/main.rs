@@ -11,6 +11,7 @@ use studium_core::{
     Item, ItemId, ItemKind, LibraryCommand, LibraryId, MetadataValue, Note, NoteId,
     ReadingQueueEntry, ReadingStatus, ResearchQuestion, Workspace, WorkspaceId,
 };
+use studium_formats::{export_bibtex, item_from_bibtex_entry, parse_bibtex};
 use studium_graph::{KnowledgeGraph, OpenAlexClient, WorkEnrichmentProvider};
 use studium_pdf::{PdfEngine, PdfiumEngine};
 use studium_store::Store;
@@ -806,6 +807,12 @@ fn import_path(
             skipped += 1;
             continue;
         };
+        if matches!(extension.as_str(), "bib" | "bibtex") {
+            let (bibtex_imported, bibtex_duplicates) = import_bibtex_file(store, library, &file)?;
+            imported += bibtex_imported;
+            duplicates += bibtex_duplicates;
+            continue;
+        }
         let content_type = match extension.as_str() {
             "pdf" => "application/pdf",
             "epub" => "application/epub+zip",
@@ -846,6 +853,32 @@ fn import_path(
     }
     println!("imported={imported} duplicates={duplicates} skipped={skipped}");
     Ok(())
+}
+
+fn import_bibtex_file(
+    store: &mut Store,
+    library: LibraryId,
+    path: &Path,
+) -> Result<(usize, usize), Box<dyn std::error::Error>> {
+    let input = std::fs::read_to_string(path)?;
+    let entries = parse_bibtex(&input)?;
+    let mut seen_keys = store
+        .list_items(100_000)?
+        .iter()
+        .filter_map(|item| item.fields.get("_bibtexKey").map(|value| value.as_text()))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut imported = 0usize;
+    let mut duplicates = 0usize;
+    for entry in &entries {
+        if !seen_keys.insert(entry.key.clone()) {
+            duplicates += 1;
+            continue;
+        }
+        let item = item_from_bibtex_entry(library, entry)?;
+        store.apply(LibraryCommand::CreateItem { item })?;
+        imported += 1;
+    }
+    Ok((imported, duplicates))
 }
 
 fn candidate_files(path: &Path) -> Vec<PathBuf> {
@@ -927,106 +960,6 @@ fn load_items(
         items.push(item);
     }
     Ok(items)
-}
-
-fn export_bibtex(items: &[Item]) -> String {
-    let mut output = String::new();
-    for item in items {
-        if matches!(
-            item.kind,
-            ItemKind::Attachment | ItemKind::Annotation | ItemKind::Note
-        ) {
-            continue;
-        }
-        let entry_type = match item.kind {
-            ItemKind::JournalArticle => "article",
-            ItemKind::Book => "book",
-            ItemKind::BookSection => "incollection",
-            ItemKind::ConferencePaper => "inproceedings",
-            ItemKind::Thesis => "phdthesis",
-            ItemKind::Report => "techreport",
-            ItemKind::Webpage => "misc",
-            _ => "misc",
-        };
-        output.push_str(&format!("@{}{{{},\n", entry_type, bibtex_key(item)));
-        push_bibtex_field(&mut output, "title", &item.title());
-        if !item.creators.is_empty() {
-            let authors = item
-                .creators
-                .iter()
-                .map(|creator| creator.name.display())
-                .collect::<Vec<_>>()
-                .join(" and ");
-            push_bibtex_field(&mut output, "author", &authors);
-        }
-        for (target, key) in [
-            ("year", "date"),
-            ("journal", "publicationTitle"),
-            ("booktitle", "bookTitle"),
-            ("publisher", "publisher"),
-            ("doi", "DOI"),
-            ("url", "url"),
-            ("pages", "pages"),
-            ("volume", "volume"),
-            ("number", "issue"),
-            ("abstract", "abstractNote"),
-        ] {
-            if let Some(value) = item.fields.get(key) {
-                let value = value.as_text();
-                let value = if target == "year" {
-                    value.chars().take(4).collect()
-                } else {
-                    value
-                };
-                push_bibtex_field(&mut output, target, &value);
-            }
-        }
-        output.push_str("}\n\n");
-    }
-    output
-}
-
-fn push_bibtex_field(output: &mut String, key: &str, value: &str) {
-    if value.trim().is_empty() {
-        return;
-    }
-    let escaped = value
-        .replace('\\', "\\textbackslash{}")
-        .replace('{', "\\{")
-        .replace('}', "\\}");
-    output.push_str(&format!("  {key} = {{{escaped}}},\n"));
-}
-
-fn bibtex_key(item: &Item) -> String {
-    let family = item
-        .creators
-        .first()
-        .map(|creator| match &creator.name {
-            studium_core::CreatorName::Person { last, .. } => last.clone(),
-            studium_core::CreatorName::Organization { name } => name.clone(),
-        })
-        .unwrap_or_else(|| "item".to_owned());
-    let year = item
-        .fields
-        .get("date")
-        .map(|value| value.as_text().chars().take(4).collect::<String>())
-        .unwrap_or_default();
-    let word = item
-        .title()
-        .split_whitespace()
-        .next()
-        .unwrap_or("untitled")
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect::<String>()
-        .to_lowercase();
-    let mut key = format!("{}{}{}", family.replace(' ', ""), year, word);
-    key.retain(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'));
-    if key.is_empty() {
-        item.id.to_string().replace('-', "")
-    } else {
-        key
-    }
 }
 
 fn load_item(store: &Store, item_id: &str) -> Result<Item, Box<dyn std::error::Error>> {

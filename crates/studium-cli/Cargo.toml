@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 studium-core.workspace = true
+studium-formats.workspace = true
 studium-store.workspace = true
 clap.workspace = true
 serde.workspace = true

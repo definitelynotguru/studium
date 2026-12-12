@@ -37,6 +37,7 @@ The CLI and UI are intentionally thin adapters over the same core commands and q
 | --- | --- |
 | `studium-core` | Typed domain model, commands, queries, events, graph and workspace vocabulary |
 | `studium-store` | SQLite persistence, migrations, invariants, normalized metadata and FTS5 indexing |
+| `studium-formats` | Import/export format parsing and serialization, starting with BibTeX |
 | `studium-cite` | Citation and bibliography formatting through a dedicated citation seam |
 | `studium-pdf` | PDF engine seam, PDFium integration, extraction and asynchronous rendering policy |
 | `studium-graph` | Knowledge graph construction, neighborhood queries and discovery logic |
@@ -51,6 +52,7 @@ The CLI and UI are intentionally thin adapters over the same core commands and q
 - [Rune gap log](docs/rune-gap-log.md)
 - [Technology decisions](docs/technology-decisions.md)
 - [Local API](docs/local-api.md)
+- [Import/export formats](docs/import-export-formats.md)
 - [Domain glossary](GLOSSARY.md)
 
 ## Development

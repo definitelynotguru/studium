@@ -103,6 +103,27 @@ else
 fi
 
 
+
+step "BibTeX import, duplicate detection, search, and export"
+cat >/tmp/studium-parity.bib <<'BIB'
+@article{doe2020memory,
+  author = {Doe, Jane and John Smith},
+  title = {Memory {Safety} in Systems},
+  journal = {Journal of Rust},
+  year = {2020},
+  doi = {10.1000/test}
+}
+BIB
+bib_import=$($BIN --db "$DB" import /tmp/studium-parity.bib)
+need "$bib_import" "imported=1" "BibTeX import"
+bib_reimport=$($BIN --db "$DB" import /tmp/studium-parity.bib)
+need "$bib_reimport" "duplicates=1" "BibTeX duplicate detection"
+bib_search=$($BIN --db "$DB" search "Memory Safety")
+need "$bib_search" "Doe, Jane" "BibTeX author metadata"
+bib_export=$($BIN --db "$DB" export --format bibtex)
+need "$bib_export" "@article{doe2020memory" "BibTeX key-preserving export"
+need "$bib_export" "journal = {Journal of Rust}" "BibTeX journal export"
+
 if command -v curl >/dev/null 2>&1; then
   step "local HTTP API health, search, and typed commands"
   $BIN --db "$DB" serve --addr 127.0.0.1:18645 >/tmp/studium-parity-api.log 2>&1 &
