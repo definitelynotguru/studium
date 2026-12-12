@@ -56,6 +56,7 @@ The CLI and UI are intentionally thin adapters over the same core commands and q
 ```sh
 cargo check
 cargo test
+scripts/parity-check.sh
 cargo run -p studium-cli -- --help
 cargo run -p studium-app
 ```

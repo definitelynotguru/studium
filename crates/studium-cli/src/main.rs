@@ -498,7 +498,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             WorkspaceCommands::Show { workspace } => {
                 let workspace = resolve_workspace(&store, library, &workspace)?;
-                print_workspace(&workspace);
+                print_workspace(&store, &workspace);
             }
             WorkspaceCommands::Question { workspace, text } => {
                 let mut workspace = resolve_workspace(&store, library, &workspace)?;
@@ -1074,23 +1074,41 @@ fn resolve_workspace(
         .ok_or_else(|| format!("workspace not found: {value}").into())
 }
 
-fn print_workspace(workspace: &Workspace) {
+fn print_workspace(store: &Store, workspace: &Workspace) {
     println!("{}\t{}", workspace.id, workspace.name);
+    let title = |item_id: ItemId| {
+        store
+            .item(item_id)
+            .ok()
+            .flatten()
+            .map(|item| item.title())
+            .unwrap_or_else(|| "Missing item".to_owned())
+    };
     for (index, question) in workspace.questions.iter().enumerate() {
         println!("question[{index}]\t{}", question.text);
     }
     for (index, hypothesis) in workspace.hypotheses.iter().enumerate() {
+        let evidence = hypothesis
+            .evidence_item_ids
+            .iter()
+            .map(|item_id| title(*item_id))
+            .collect::<Vec<_>>()
+            .join("; ");
         println!(
-            "hypothesis[{index}]\t{}%\t{}\tevidence={}",
+            "hypothesis[{index}]\t{}%\t{}\tevidence={}\t{}",
             hypothesis.confidence,
             hypothesis.statement,
-            hypothesis.evidence_item_ids.len()
+            hypothesis.evidence_item_ids.len(),
+            evidence
         );
     }
     for entry in &workspace.reading_queue {
         println!(
-            "queue\t{}\t{:?}\tpriority={}",
-            entry.item_id, entry.status, entry.priority
+            "queue\t{}\t{}\t{:?}\tpriority={}",
+            entry.item_id,
+            title(entry.item_id),
+            entry.status,
+            entry.priority
         );
     }
 }

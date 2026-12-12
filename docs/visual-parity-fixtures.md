@@ -1,0 +1,51 @@
+# Visual parity fixtures
+
+These fixtures are the executable structural baselines for the native shell. They are intentionally represented as Rune headless UI tests first: they verify real layout, accessibility keys, selection surfaces, and interaction state without depending on GPU availability or host font rasterization. Golden bitmap comparisons should be added only after the layout is stable enough that host-independent rendering noise can be controlled.
+
+## Library shell fixture
+
+Implemented by `library_shell_renders_three_panes` in `crates/studium-app/src/main.rs`.
+
+Required surfaces:
+
+- `collections`: library/collection/workspace navigation pane
+- `item-table`: central item table
+- `details`: metadata/details pane
+- `search`: library search field
+- `read-selected`: reader entry point
+
+Behavioral fixtures extending this baseline:
+
+- `collections_filter_item_rows` verifies collection membership filtering.
+- `detail_pane_renders_attachment_and_note_sections` verifies attachment and note visibility.
+- `knowledge_graph_map_renders_local_and_external_nodes` verifies the graph panel and heterogeneous local/external nodes.
+- `workspace_shell_renders_research_state` verifies research workspace questions, hypotheses, and queue state.
+
+## PDF reader fixture
+
+Implemented by `reader_shell_has_navigation_and_positioned_text_layer` in `crates/studium-app/src/main.rs`.
+
+Required surfaces:
+
+- `reader-toolbar`: navigation and annotation toolbar
+- `pdf-page`: bitmap page surface
+- `pdf-text-layer`: selectable positioned-text layer aligned with the bitmap
+- `reader-status`: loading/selection/status feedback
+
+Behavioral fixtures extending this baseline:
+
+- positioned glyph extraction tests in `crates/studium-pdf/tests/pdfium.rs`
+- byte-range-to-rectangle annotation mapping tests in `crates/studium-app/src/main.rs`
+- byte-budgeted page cache tests in `crates/studium-pdf/tests/pdfium.rs`
+
+## Golden-image policy
+
+When added, golden images must record:
+
+1. light and dark mode,
+2. scale factors 1.0 and 2.0,
+3. empty, populated, selected, and error states,
+4. PDF text selection and annotation states,
+5. deterministic fixture data, fonts, window size, and platform metadata.
+
+A golden image is evidence, not the specification. The structural keys and behavior assertions above remain the executable specification when cosmetic pixels shift intentionally.
