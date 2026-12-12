@@ -963,6 +963,7 @@ pub enum BibliographicFormat {
     Ris,
     Bibtex,
     CslJson,
+    Csv,
 }
 
 /// Detect and import bibliographic text (RIS, BibTeX or CSL JSON), returning the
@@ -998,5 +999,173 @@ TY  -",
             return Ok(Some((BibliographicFormat::Bibtex, imported, duplicates)));
         }
     }
+    if trimmed.lines().next().is_some_and(|line| {
+        line.split(',')
+            .any(|cell| cell.trim().eq_ignore_ascii_case("title"))
+    }) {
+        let (imported, duplicates) = import_csv_text(store, library, input)?;
+        if imported > 0 || duplicates > 0 {
+            return Ok(Some((BibliographicFormat::Csv, imported, duplicates)));
+        }
+    }
     Ok(None)
+}
+
+/// Minimal RFC-4180-style CSV parsing: quoted fields, escaped quotes, commas.
+fn parse_csv_rows(input: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut chars = input.chars().peekable();
+    let mut in_quotes = false;
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    field.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(ch);
+            }
+        } else {
+            match ch {
+                '"' => in_quotes = true,
+                ',' => {
+                    row.push(field.trim().to_owned());
+                    field.clear();
+                }
+                '\n' => {
+                    row.push(field.trim().to_owned());
+                    field.clear();
+                    rows.push(row);
+                    row = Vec::new();
+                }
+                '\r' => {}
+                _ => field.push(ch),
+            }
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field.trim().to_owned());
+        rows.push(row);
+    }
+    rows
+}
+
+fn csv_header_index(header: &[String], names: &[&str]) -> Option<usize> {
+    header.iter().position(|column| {
+        let normalized = column.trim().to_lowercase().replace([' ', '_', '-'], "");
+        names.iter().any(|name| normalized == *name)
+    })
+}
+
+/// Import CSV rows with a header line as bibliographic items. Recognized columns:
+/// title, author/creator, date/year, doi, publication/journal, url, abstract, tags
+/// (semicolon-separated) and type/itemtype. Returns (imported, duplicates), or
+/// `Ok((0, 0))` when the text has no usable header.
+pub fn import_csv_text(
+    store: &mut Store,
+    library: LibraryId,
+    input: &str,
+) -> Result<(usize, usize), ImportError> {
+    let rows = parse_csv_rows(input);
+    let Some(header) = rows.first() else {
+        return Ok((0, 0));
+    };
+    let Some(title_col) = csv_header_index(header, &["title"]) else {
+        return Ok((0, 0));
+    };
+    let creator_col = csv_header_index(header, &["author", "authors", "creator", "creators"]);
+    let date_col = csv_header_index(header, &["date", "year", "publicationyear"]);
+    let doi_col = csv_header_index(header, &["doi"]);
+    let publication_col = csv_header_index(header, &["publication", "journal", "publisher"]);
+    let url_col = csv_header_index(header, &["url", "link"]);
+    let abstract_col = csv_header_index(header, &["abstract", "abstractnote", "summary"]);
+    let tags_col = csv_header_index(header, &["tags", "keywords"]);
+    let type_col = csv_header_index(header, &["type", "itemtype", "kind"]);
+
+    let cell = |row: &[String], col: Option<usize>| -> Option<String> {
+        col.and_then(|index| row.get(index))
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+
+    let existing = store.list_items(100_000)?;
+    let mut seen_fallbacks = existing
+        .iter()
+        .map(item_identity_fallback)
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut imported = 0usize;
+    let mut duplicates = 0usize;
+    for row in rows.iter().skip(1) {
+        let Some(title) = cell(row, Some(title_col)) else {
+            continue;
+        };
+        let kind = match cell(row, type_col)
+            .as_deref()
+            .map(|value| value.to_lowercase())
+        {
+            Some(value) if value.contains("book") => ItemKind::Book,
+            Some(value) if value.contains("report") => ItemKind::Report,
+            Some(value) if value.contains("thesis") => ItemKind::Thesis,
+            Some(value) if value.contains("conference") => ItemKind::ConferencePaper,
+            Some(value) if value.contains("preprint") => ItemKind::Preprint,
+            _ => ItemKind::JournalArticle,
+        };
+        let mut item = Item::new(library, kind);
+        item.set_field("title", title.as_str())?;
+        if let Some(date) = cell(row, date_col) {
+            item.set_field("date", date.as_str())?;
+        }
+        if let Some(doi) = cell(row, doi_col) {
+            item.set_field("DOI", doi.as_str())?;
+        }
+        if let Some(publication) = cell(row, publication_col) {
+            item.set_field("publication", publication.as_str())?;
+        }
+        if let Some(url) = cell(row, url_col) {
+            item.set_field("url", url.as_str())?;
+        }
+        if let Some(abstract_text) = cell(row, abstract_col) {
+            item.set_field("abstract", abstract_text.as_str())?;
+        }
+        if let Some(creators) = cell(row, creator_col) {
+            let mut order = 0u32;
+            for name in creators
+                .split(';')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+            {
+                let (first, last) = if let Some((last, first)) = name.split_once(',') {
+                    (first.trim().to_owned(), last.trim().to_owned())
+                } else {
+                    let mut parts = name.rsplitn(2, ' ');
+                    let last = parts.next().unwrap_or_default().to_owned();
+                    let first = parts.next().unwrap_or_default().to_owned();
+                    (first, last)
+                };
+                item.creators
+                    .push(studium_core::Creator::person(first, last, order));
+                order += 1;
+            }
+        }
+        if let Some(tags) = cell(row, tags_col) {
+            item.tags = tags
+                .split(';')
+                .map(str::trim)
+                .filter(|tag| !tag.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
+        if !seen_fallbacks.insert(item_identity_fallback(&item)) {
+            duplicates += 1;
+            continue;
+        }
+        store.apply(LibraryCommand::CreateItem { item })?;
+        imported += 1;
+    }
+    Ok((imported, duplicates))
 }

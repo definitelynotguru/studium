@@ -1635,6 +1635,18 @@ fn import_path(
             duplicates += ris_duplicates;
             continue;
         }
+        if extension == "csv" {
+            let input = std::fs::read_to_string(&file)?;
+            let (csv_imported, csv_duplicates) =
+                studium_import::import_csv_text(store, library, &input)?;
+            if csv_imported == 0 && csv_duplicates == 0 {
+                skipped += 1;
+            } else {
+                imported += csv_imported;
+                duplicates += csv_duplicates;
+            }
+            continue;
+        }
         if extension == "json" {
             let (csl_imported, csl_duplicates) = import_csl_json_file(store, library, &file)?;
             if csl_imported == 0 && csl_duplicates == 0 {

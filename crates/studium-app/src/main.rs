@@ -1855,6 +1855,7 @@ fn import_clipboard_bibliographic(s: &mut State, text: &str) {
                 studium_import::BibliographicFormat::Ris => "RIS",
                 studium_import::BibliographicFormat::Bibtex => "BibTeX",
                 studium_import::BibliographicFormat::CslJson => "CSL JSON",
+                studium_import::BibliographicFormat::Csv => "CSV",
             };
             s.status = if duplicates > 0 {
                 format!(
@@ -21660,6 +21661,50 @@ second"
         });
         rt.frame(0.1);
         assert!(rt.find_by_role("button", "Move 2 items to trash").is_ok());
+    }
+
+    #[test]
+    fn csv_text_imports_rows_with_creators_tags_and_types() {
+        let (path, mut state) = isolated_test_state("csv-import");
+        let csv = "title,authors,year,doi,publication,tags,type\n\
+Paper One,\"Doe, Jane; Roe, John\",2023,10.1/abc,Journal of Tests,alpha; beta,article\n\
+Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
+        import_clipboard_bibliographic(&mut state, csv);
+        assert!(
+            state.status.contains("Imported 2"),
+            "both rows import: {}",
+            state.status
+        );
+        let paper = state
+            .items
+            .iter()
+            .find(|item| item.title() == "Paper One")
+            .expect("paper row exists");
+        assert_eq!(paper.creators.len(), 2, "semicolon-split creators");
+        assert_eq!(paper.creators[0].name.display(), "Doe, Jane");
+        assert!(paper.tags.contains("alpha") && paper.tags.contains("beta"));
+        assert_eq!(
+            paper
+                .fields
+                .get("publication")
+                .map(|value| value.as_text())
+                .as_deref(),
+            Some("Journal of Tests")
+        );
+        let book = state
+            .items
+            .iter()
+            .find(|item| item.title() == "Book One")
+            .expect("book row exists");
+        assert_eq!(book.kind, ItemKind::Book, "type column maps kinds");
+        // duplicates collapse on reimport
+        import_clipboard_bibliographic(&mut state, csv);
+        assert!(
+            state.status.contains("Imported 0") && state.status.contains("2 duplicates"),
+            "reimport deduplicates: {}",
+            state.status
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

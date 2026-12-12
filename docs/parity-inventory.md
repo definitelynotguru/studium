@@ -125,7 +125,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 
 | Area | Behavior | Status |
 | --- | --- | --- |
-| File import | BibTeX, CSL JSON and RIS round-trip core metadata with duplicate detection; native PDF picking imports atomically through the same store path; RDF, MODS, CSV and library archives remain inventory | scenario |
+| File import | BibTeX, CSL JSON and RIS round-trip core metadata with duplicate detection; native PDF picking imports atomically through the same store path; CSV imports through file and clipboard paths with header mapping, creators/tags/type detection and duplicate detection; RDF, MODS and library archives remain inventory | scenario |
 | Folder import | CLI folder import creates parent/child PDF structures, indexes extracted text and avoids duplicates; native multi-file picking and PDF drag-and-drop import batches atomically per file; metadata extraction and folder picking remain inventory | scenario |
 | Clipboard import | RIS, BibTeX and CSL JSON text on the clipboard imports through File > Import from Clipboard with format auto-detection, duplicate detection and item reload, sharing the studium-import bibliographic pipeline with the CLI | scenario |
 | Identifier lookup | DOI, PMID and arXiv identifiers fetch OpenAlex metadata asynchronously in the shell and through the CLI with duplicate detection; ISBN and general URL identifiers remain inventory | scenario |
