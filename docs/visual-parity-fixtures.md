@@ -33,6 +33,7 @@ Behavioral fixtures extending this baseline:
 - `library_rows_exclude_deleted_items` verifies trashed rows leave the visible library model.
 - `knowledge_graph_map_renders_local_and_external_nodes` verifies the graph panel and heterogeneous local/external nodes.
 - `detail-discover` is the explicit asynchronous scholarly-discovery entry point; the details fixture verifies it mounts beside the graph context.
+- `copy-citation` / `copy-bibliography` verify native citation copy controls mount in the details pane.
 - `workspace_shell_renders_research_state` verifies research workspace questions, hypotheses, evidence cards, source-opening controls, removal controls, question/hypothesis creation inputs, enqueue controls, and queue state.
 - `workspace_editors_add_question_hypothesis_and_queue_entry` verifies shell-driven workspace editing and queue idempotence.
 - `workspace-new-name`/`workspace-create` verify native workspace creation controls.

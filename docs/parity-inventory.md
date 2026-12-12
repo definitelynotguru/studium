@@ -147,7 +147,8 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 
 | Area | Behavior | Status |
 | --- | --- | --- |
-| Styles | CSL styles load, validate, update and render citations/bibliographies | inventory |
+| Styles | Embedded CSL styles render citations and bibliographies through the shared citation crate; style update management remains inventory | scenario |
+| Quick copy | Native details pane copies APA in-text citations and bibliography entries to the clipboard with plaintext fallback | scenario |
 | Locales | Terms, punctuation, dates and names localize correctly | inventory |
 | Style editor | Style selection and preview update deterministically | inventory |
 | Word integration | Future adapter seam for document processors; core citation state remains local | inventory |

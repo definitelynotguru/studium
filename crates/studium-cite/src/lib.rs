@@ -3,7 +3,7 @@
 use citationberg::LocaleCode;
 use hayagriva::{
     BibliographyDriver, BibliographyRequest, BufWriteFormat, CitationItem, CitationRequest,
-    CitePurpose, archive, citationberg, io,
+    archive, citationberg, io,
 };
 use studium_core::{CreatorName, Item, ItemKind};
 use thiserror::Error;
@@ -24,6 +24,37 @@ pub enum CitationError {
 
 /// Format one or more items as bibliography entries with an embedded CSL style.
 pub fn format_bibliography(items: &[&Item], style_name: &str) -> Result<Vec<String>> {
+    let rendered = render_items(items, style_name)?;
+    let Some(bibliography) = rendered.bibliography else {
+        return Ok(Vec::new());
+    };
+    let mut output = Vec::new();
+    for item in bibliography.items {
+        let mut text = String::new();
+        item.content
+            .write_buf(&mut text, BufWriteFormat::Plain)
+            .map_err(|error| CitationError::Format(error.to_string()))?;
+        output.push(text);
+    }
+    Ok(output)
+}
+
+/// Format in-text citations with an embedded CSL style.
+pub fn format_citations(items: &[&Item], style_name: &str) -> Result<Vec<String>> {
+    let rendered = render_items(items, style_name)?;
+    let mut output = Vec::new();
+    for citation in rendered.citations {
+        let mut text = String::new();
+        citation
+            .citation
+            .write_buf(&mut text, BufWriteFormat::Plain)
+            .map_err(|error| CitationError::Format(error.to_string()))?;
+        output.push(text);
+    }
+    Ok(output)
+}
+
+fn render_items(items: &[&Item], style_name: &str) -> Result<hayagriva::Rendered> {
     let archived = archive::ArchivedStyle::by_name(style_name)
         .ok_or_else(|| CitationError::UnknownStyle(style_name.to_owned()))?;
     let style = archived.get();
@@ -43,7 +74,7 @@ pub fn format_bibliography(items: &[&Item], style_name: &str) -> Result<Vec<Stri
                 None,
                 Some(LocaleCode::en_us()),
                 false,
-                Some(CitePurpose::Prose),
+                None,
             )],
             &style,
             Some(LocaleCode::en_us()),
@@ -51,23 +82,11 @@ pub fn format_bibliography(items: &[&Item], style_name: &str) -> Result<Vec<Stri
             None,
         ));
     }
-    let rendered = driver.finish(BibliographyRequest {
+    Ok(driver.finish(BibliographyRequest {
         style: &style,
         locale: Some(LocaleCode::en_us()),
         locale_files: &locales,
-    });
-    let Some(bibliography) = rendered.bibliography else {
-        return Ok(Vec::new());
-    };
-    let mut output = Vec::new();
-    for item in bibliography.items {
-        let mut text = String::new();
-        item.content
-            .write_buf(&mut text, BufWriteFormat::Plain)
-            .map_err(|error| CitationError::Format(error.to_string()))?;
-        output.push(text);
-    }
-    Ok(output)
+    }))
 }
 
 /// Format compact fallback references without requiring a CSL style load.
@@ -215,5 +234,10 @@ mod tests {
         );
         assert!(output[0].contains("Lovelace"), "{}", output[0]);
         assert!(output[0].contains("2024"), "{}", output[0]);
+
+        let citations = format_citations(&[&item], "apa").unwrap();
+        assert_eq!(citations.len(), 1);
+        assert!(citations[0].contains("Lovelace"), "{}", citations[0]);
+        assert!(citations[0].contains("2024"), "{}", citations[0]);
     }
 }

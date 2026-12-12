@@ -4087,6 +4087,7 @@ version = "0.1.0"
 dependencies = [
  "rune",
  "serde_json",
+ "studium-cite",
  "studium-core",
  "studium-graph",
  "studium-import",

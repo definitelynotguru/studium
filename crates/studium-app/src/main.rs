@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
+use studium_cite::{fallback_reference, format_bibliography, format_citations};
 use studium_core::{
     AdvancedSearchQuery, Annotation, AnnotationKind, Attachment, ChildItemLink, Collection,
     EvidenceId, ExternalWork, Item, ItemId, ItemKind, MetadataValue, Note, ReaderViewState,
@@ -4571,6 +4572,38 @@ fn tag_editor_section(
     )
 }
 
+fn copy_selected_citation(s: &mut State, tx: &mut Tx, bibliography: bool) {
+    let Some(item) = s.items.get(s.selected) else {
+        s.status = "Select an item before copying citation text".to_owned();
+        return;
+    };
+    let formatted = if bibliography {
+        format_bibliography(&[item], "apa").map(|entries| entries.join("\n"))
+    } else {
+        format_citations(&[item], "apa").map(|citations| citations.join("; "))
+    };
+    let (text, fallback) = match formatted {
+        Ok(text) if !text.trim().is_empty() => (text, false),
+        _ => (fallback_reference(item), true),
+    };
+    let label = if bibliography {
+        "bibliography entry"
+    } else {
+        "citation"
+    };
+    tx.copy_then(text, move |s: &mut State, result, _| {
+        s.status = if result.is_ok() {
+            if fallback {
+                format!("Copied fallback {label}")
+            } else {
+                format!("Copied APA {label}")
+            }
+        } else {
+            format!("Could not copy {label}")
+        };
+    });
+}
+
 fn detail_pane(
     state: &State,
     text_color: Color,
@@ -4630,6 +4663,42 @@ fn detail_pane(
         text(format!("Type: {}", item.kind.as_str()))
             .font(type_::BODY)
             .color(secondary),
+    );
+    pane = pane.child(
+        row()
+            .key("detail-citation-actions")
+            .w_full()
+            .gap(6.0)
+            .child(
+                row()
+                    .key("copy-citation")
+                    .role("button")
+                    .label("Copy citation")
+                    .h(28.0)
+                    .px(8.0)
+                    .center()
+                    .radius(radius::SM)
+                    .fill(secondary.alpha(0.14))
+                    .on_press(|s: &mut State, tx: &mut Tx| copy_selected_citation(s, tx, false))
+                    .child(text("Copy citation").font(type_::LABEL).color(text_color)),
+            )
+            .child(
+                row()
+                    .key("copy-bibliography")
+                    .role("button")
+                    .label("Copy bibliography entry")
+                    .h(28.0)
+                    .px(8.0)
+                    .center()
+                    .radius(radius::SM)
+                    .fill(secondary.alpha(0.14))
+                    .on_press(|s: &mut State, tx: &mut Tx| copy_selected_citation(s, tx, true))
+                    .child(
+                        text("Copy bibliography")
+                            .font(type_::LABEL)
+                            .color(text_color),
+                    ),
+            ),
     );
     if let Some(collection_index) = state.selected_collection {
         if let Some(collection) = state.collections.get(collection_index) {
@@ -6835,5 +6904,17 @@ second"
         assert!(rt.find("tag-selector-header").is_some());
         assert!(rt.find("tag-filter-0").is_some());
         assert!(rt.find("tag-filter-clear").is_some());
+    }
+    #[test]
+    fn citation_copy_controls_are_structurally_present() {
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let mut state = State::default();
+        state.items = vec![item];
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("copy-citation").is_some());
+        assert!(rt.find("copy-bibliography").is_some());
     }
 }
