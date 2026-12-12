@@ -88,6 +88,7 @@ Required surfaces:
 - `reader-search-go` / `reader-search-next`: document-wide search execution and hit navigation
 - `reader-text-note`: click-to-place text annotation mode
 - `reader-ink` / `ink-target-primary` / `ink-overlay-primary`: interactive ink drawing mode, stroke capture surface and rendered ink layer
+- `reader-image` / `image-target-primary` / `image-annotation-primary-N`: interactive image-region capture mode, drag surface and persistent rectangle overlay
 - `reader-eraser` / `eraser-target-primary`: interactive ink eraser mode and stroke capture surface
 - `reader-status`: loading/search/selection/status feedback
 - `reader-outline` / `reader-outline-entry-N`: hierarchical asynchronous document-outline navigation
@@ -107,6 +108,7 @@ Behavioral fixtures extending this baseline:
 - `clockwise_rotation_transforms_ink_paths` verifies intrinsic page rotation transforms ink geometry
 - `nearby_quick_ink_strokes_merge_into_one_annotation` verifies rapid neighboring ink strokes merge into multiple paths
 - `eraser_drag_splits_and_deletes_ink_annotations_atomically` verifies partial stroke splitting, empty-stroke deletion and typed transactional persistence
+- `image_tool_drag_persists_pdf_coordinate_region_annotation` verifies reverse-compatible image-region drags, the 10 pt minimum, atomic persistence and automatic tool release
 - `annotation_color_change_persists_and_updates_visuals` verifies preset color persistence and overlay repainting
 - `reader-annotation-filter` / `annotation-open-N`: document-wide annotation filtering and cross-page navigation controls
 - `document_annotation_sidebar_filters_and_opens_other_pages` verifies annotation filtering and navigation beyond the current page

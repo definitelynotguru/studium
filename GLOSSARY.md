@@ -103,3 +103,7 @@ An executable comparison against the reference behavior or appearance. It includ
 ## Capability flag
 
 An explicit switch enabling an incomplete subsystem during development. Capability flags prevent partial implementations from silently becoming trusted behavior.
+
+## Image annotation
+
+A rectangular PDF page region marked for capture and reuse. Its geometry belongs to the document content and must persist, scale and rotate in PDF coordinates independently of the rendered bitmap.

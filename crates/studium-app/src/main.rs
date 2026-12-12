@@ -311,6 +311,14 @@ struct ActiveInkStroke {
     points: Vec<[f32; 2]>,
 }
 
+#[derive(Debug, Clone)]
+struct ActiveImageRect {
+    pane: ReaderPane,
+    page: u32,
+    start: [f32; 2],
+    current: [f32; 2],
+}
+
 struct ReaderState {
     item_id: ItemId,
     attachment_item_id: ItemId,
@@ -335,6 +343,8 @@ struct ReaderState {
     ink_tool_active: bool,
     active_ink: Option<ActiveInkStroke>,
     last_ink_annotation: Option<(ItemId, std::time::Instant)>,
+    image_tool_active: bool,
+    active_image: Option<ActiveImageRect>,
     eraser_tool_active: bool,
     eraser_drag_active: bool,
     eraser_originals: BTreeMap<ItemId, Annotation>,
@@ -367,6 +377,8 @@ impl ReaderState {
             ink_tool_active: false,
             active_ink: None,
             last_ink_annotation: None,
+            image_tool_active: false,
+            active_image: None,
             eraser_tool_active: false,
             eraser_drag_active: false,
             eraser_originals: BTreeMap::new(),
@@ -3540,6 +3552,8 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                 if reader.placing_text_annotation {
                     reader.ink_tool_active = false;
                     reader.active_ink = None;
+                    reader.image_tool_active = false;
+                    reader.active_image = None;
                     reader.eraser_tool_active = false;
                     reader.eraser_drag_active = false;
                 }
@@ -3569,10 +3583,44 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             reader.ink_tool_active = !reader.ink_tool_active;
             if reader.ink_tool_active {
                 reader.placing_text_annotation = false;
+                reader.image_tool_active = false;
+                reader.active_image = None;
                 reader.eraser_tool_active = false;
                 reader.eraser_drag_active = false;
             } else {
                 reader.active_ink = None;
+            }
+        }
+    });
+    let image = reader_button(
+        "reader-image",
+        if reader.image_tool_active {
+            "Image on"
+        } else {
+            "Image"
+        },
+        if reader.image_tool_active {
+            accent
+        } else {
+            t.control_off
+        },
+        if reader.image_tool_active {
+            Color::WHITE
+        } else {
+            t.text
+        },
+    )
+    .on_press(|s: &mut State| {
+        if let Some(reader) = s.reader.as_mut() {
+            reader.image_tool_active = !reader.image_tool_active;
+            if reader.image_tool_active {
+                reader.placing_text_annotation = false;
+                reader.ink_tool_active = false;
+                reader.active_ink = None;
+                reader.eraser_tool_active = false;
+                reader.eraser_drag_active = false;
+            } else {
+                reader.active_image = None;
             }
         }
     });
@@ -3601,6 +3649,8 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                 reader.placing_text_annotation = false;
                 reader.ink_tool_active = false;
                 reader.active_ink = None;
+                reader.image_tool_active = false;
+                reader.active_image = None;
             } else {
                 reader.eraser_drag_active = false;
             }
@@ -3745,6 +3795,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(underline)
         .child(text_note)
         .child(ink)
+        .child(image)
         .child(eraser)
         .child(zoom_out)
         .child(
@@ -3777,6 +3828,8 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         "Click the PDF page to place a text annotation".to_owned()
     } else if reader.ink_tool_active {
         "Drag on the PDF page to draw an ink annotation".to_owned()
+    } else if reader.image_tool_active {
+        "Drag on the PDF page to mark an image region".to_owned()
     } else if reader.eraser_tool_active {
         "Drag across ink strokes to erase them".to_owned()
     } else if active.loading {
@@ -3973,9 +4026,16 @@ fn continuous_pdf_page_view(
                         layer.text_highlight(TextHighlight::new(range, search_highlight_color()));
                 }
             }
-            if reader.ink_tool_active || reader.eraser_tool_active {
+            if reader.ink_tool_active || reader.eraser_tool_active || reader.image_tool_active {
                 let eraser_active = reader.eraser_tool_active;
-                let tool = if eraser_active { "eraser" } else { "ink" };
+                let image_active = reader.image_tool_active;
+                let tool = if eraser_active {
+                    "eraser"
+                } else if image_active {
+                    "image"
+                } else {
+                    "ink"
+                };
                 let target_key = if is_current {
                     format!("{tool}-target-{suffix}")
                 } else {
@@ -3989,6 +4049,17 @@ fn continuous_pdf_page_view(
                     .on_drag(move |s: &mut State, drag, _| {
                         if eraser_active {
                             handle_eraser_drag(
+                                s,
+                                pane_kind,
+                                page_number,
+                                page_width,
+                                page_height,
+                                width,
+                                height,
+                                drag,
+                            );
+                        } else if image_active {
+                            handle_image_drag(
                                 s,
                                 pane_kind,
                                 page_number,
@@ -4113,6 +4184,55 @@ fn continuous_pdf_page_view(
                 .fill(*color),
             );
         }
+    }
+    for (annotation_index, annotation) in page_annotations
+        .iter()
+        .enumerate()
+        .filter(|(_, annotation)| annotation.kind == AnnotationKind::Image)
+    {
+        let Some(rect) = image_annotation_rect(&annotation.position) else {
+            continue;
+        };
+        let [x, y, rect_width, rect_height] =
+            image_rect_display(rect, page_width, page_height, width, height);
+        let key = if is_current {
+            format!("image-annotation-{suffix}-{annotation_index}")
+        } else {
+            format!("image-annotation-{suffix}-{page_number}-{annotation_index}")
+        };
+        page = page.child(
+            el().key(key)
+                .absolute(x, y)
+                .size(rect_width, rect_height)
+                .border(
+                    (3.0 / page_width.max(1.0) * width).max(1.0),
+                    annotation_color(annotation, 0xff),
+                ),
+        );
+    }
+    if let Some(active_image) = reader
+        .active_image
+        .as_ref()
+        .filter(|image| image.pane == pane_kind && image.page == page_number)
+    {
+        let bounds = normalized_image_rect(active_image.start, active_image.current);
+        let rect = [
+            bounds[0],
+            bounds[1],
+            bounds[2] - bounds[0],
+            bounds[3] - bounds[1],
+        ];
+        let [x, y, rect_width, rect_height] =
+            image_rect_display(rect, page_width, page_height, width, height);
+        page = page.child(
+            el().key(format!("active-image-annotation-{suffix}"))
+                .absolute(x, y)
+                .size(rect_width, rect_height)
+                .border(
+                    (3.0 / page_width.max(1.0) * width).max(1.0),
+                    Color::srgba(0xffd400ff),
+                ),
+        );
     }
     let frame_key = if is_current {
         format!("pdf-page-frame-{suffix}")
@@ -4250,9 +4370,16 @@ fn pdf_pane_view(
             for range in pdf_search_ranges(&pane.page_text, &reader.search.text) {
                 layer = layer.text_highlight(TextHighlight::new(range, search_highlight_color()));
             }
-            if reader.ink_tool_active || reader.eraser_tool_active {
+            if reader.ink_tool_active || reader.eraser_tool_active || reader.image_tool_active {
                 let eraser_active = reader.eraser_tool_active;
-                let tool = if eraser_active { "eraser" } else { "ink" };
+                let image_active = reader.image_tool_active;
+                let tool = if eraser_active {
+                    "eraser"
+                } else if image_active {
+                    "image"
+                } else {
+                    "ink"
+                };
                 el().key(format!("{tool}-target-{suffix}"))
                     .w_full()
                     .h_full()
@@ -4261,6 +4388,17 @@ fn pdf_pane_view(
                     .on_drag(move |s: &mut State, drag, _| {
                         if eraser_active {
                             handle_eraser_drag(
+                                s,
+                                pane_kind,
+                                current_page_number,
+                                current_page_width,
+                                current_page_height,
+                                width,
+                                height,
+                                drag,
+                            );
+                        } else if image_active {
+                            handle_image_drag(
                                 s,
                                 pane_kind,
                                 current_page_number,
@@ -4369,6 +4507,51 @@ fn pdf_pane_view(
                 .fill(*color),
             );
         }
+    }
+    for (annotation_index, annotation) in pane
+        .annotations
+        .iter()
+        .enumerate()
+        .filter(|(_, annotation)| annotation.kind == AnnotationKind::Image)
+    {
+        let Some(rect) = image_annotation_rect(&annotation.position) else {
+            continue;
+        };
+        let [x, y, rect_width, rect_height] =
+            image_rect_display(rect, pane.page_width, pane.page_height, width, height);
+        page = page.child(
+            el().key(format!("image-annotation-{suffix}-{annotation_index}"))
+                .absolute(x, y)
+                .size(rect_width, rect_height)
+                .border(
+                    (3.0 / pane.page_width.max(1.0) * width).max(1.0),
+                    annotation_color(annotation, 0xff),
+                ),
+        );
+    }
+    if let Some(active_image) = reader
+        .active_image
+        .as_ref()
+        .filter(|image| image.pane == pane_kind && image.page == pane.page)
+    {
+        let bounds = normalized_image_rect(active_image.start, active_image.current);
+        let rect = [
+            bounds[0],
+            bounds[1],
+            bounds[2] - bounds[0],
+            bounds[3] - bounds[1],
+        ];
+        let [x, y, rect_width, rect_height] =
+            image_rect_display(rect, pane.page_width, pane.page_height, width, height);
+        page = page.child(
+            el().key(format!("active-image-annotation-{suffix}"))
+                .absolute(x, y)
+                .size(rect_width, rect_height)
+                .border(
+                    (3.0 / pane.page_width.max(1.0) * width).max(1.0),
+                    Color::srgba(0xffd400ff),
+                ),
+        );
     }
 
     col()
@@ -9283,6 +9466,35 @@ fn annotation_color(annotation: &Annotation, alpha: u32) -> Color {
     Color::srgba((rgb << 8) | alpha)
 }
 
+fn image_annotation_rect(position: &serde_json::Value) -> Option<[f32; 4]> {
+    let rect = position.get("rects")?.as_array()?.first()?.as_array()?;
+    Some([
+        rect.first()?.as_f64()? as f32,
+        rect.get(1)?.as_f64()? as f32,
+        rect.get(2)?.as_f64()? as f32,
+        rect.get(3)?.as_f64()? as f32,
+    ])
+}
+
+fn image_rect_display(
+    rect: [f32; 4],
+    page_width: f32,
+    page_height: f32,
+    width: f32,
+    height: f32,
+) -> [f32; 4] {
+    let x = rect[0] / page_width.max(1.0) * width;
+    let y = rect[1] / page_height.max(1.0) * height;
+    let rect_width = rect[2] / page_width.max(1.0) * width;
+    let rect_height = rect[3] / page_height.max(1.0) * height;
+    [
+        x.max(0.0),
+        y.max(0.0),
+        rect_width.max(1.0),
+        rect_height.max(1.0),
+    ]
+}
+
 fn load_page_annotation_models(
     db: PathBuf,
     attachment_item_id: ItemId,
@@ -9603,6 +9815,141 @@ fn finish_ink_annotation(s: &mut State, pane_kind: ReaderPane, page: u32, points
         .entry(annotation_id)
         .or_insert_with(|| TextEdit::new(""));
     s.status = "Ink annotation saved; edit its comment in the sidebar".to_owned();
+}
+
+const MIN_IMAGE_ANNOTATION_SIZE: f32 = 10.0;
+
+fn normalized_image_rect(start: [f32; 2], current: [f32; 2]) -> [f32; 4] {
+    [
+        start[0].min(current[0]),
+        start[1].min(current[1]),
+        start[0].max(current[0]),
+        start[1].max(current[1]),
+    ]
+}
+
+fn finish_image_annotation(
+    s: &mut State,
+    pane_kind: ReaderPane,
+    page: u32,
+    start: [f32; 2],
+    current: [f32; 2],
+) {
+    let rect = normalized_image_rect(start, current);
+    let rect_width = rect[2] - rect[0];
+    let rect_height = rect[3] - rect[1];
+    if rect_width < MIN_IMAGE_ANNOTATION_SIZE || rect_height < MIN_IMAGE_ANNOTATION_SIZE {
+        s.status = "Image regions must be at least 10 pt in both dimensions".to_owned();
+        return;
+    }
+    let Some((library_id, attachment_item_id)) = ({
+        let Some(reader) = s.reader.as_ref() else {
+            return;
+        };
+        let Some(item) = s.items.iter().find(|item| item.id == reader.item_id) else {
+            return;
+        };
+        Some((item.library_id, reader.attachment_item_id))
+    }) else {
+        return;
+    };
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        return;
+    };
+    let mut annotation_item = Item::new(library_id, ItemKind::Annotation);
+    if annotation_item
+        .set_field("title", "Image annotation")
+        .is_err()
+    {
+        return;
+    }
+    let annotation = Annotation {
+        id: annotation_item.id,
+        attachment_item_id,
+        kind: AnnotationKind::Image,
+        page_label: (page + 1).to_string(),
+        sort_index: format!("{:05}|{:08.2}|{:08.2}", page + 1, rect[1], rect[0]),
+        position: serde_json::json!({ "page": page, "rects": [[rect[0], rect[1], rect_width, rect_height]] }),
+        text: None,
+        comment: None,
+        color: "#ffd400".to_owned(),
+    };
+    let annotation_id = annotation.id;
+    let backing_item = annotation_item.clone();
+    if store
+        .apply(studium_core::LibraryCommand::CreateAnnotation {
+            item: annotation_item,
+            annotation: annotation.clone(),
+        })
+        .is_err()
+    {
+        return;
+    }
+    if let Some(reader) = s.reader.as_mut() {
+        reader.image_tool_active = false;
+        upsert_document_annotation(reader, &annotation);
+        upsert_pane_annotation(reader.pane_mut(pane_kind), &annotation);
+    }
+    s.items.push(backing_item);
+    s.child_links.push(studium_core::ChildItemLink {
+        child_item_id: annotation_id,
+        parent_item_id: attachment_item_id,
+        kind: studium_core::ChildItemKind::Annotation,
+    });
+    s.annotation_comments
+        .entry(annotation_id)
+        .or_insert_with(|| TextEdit::new(""));
+    s.status = "Image annotation saved".to_owned();
+}
+
+fn handle_image_drag(
+    s: &mut State,
+    pane_kind: ReaderPane,
+    page: u32,
+    page_width: f32,
+    page_height: f32,
+    width: f32,
+    height: f32,
+    drag: &mut Drag,
+) {
+    let point = pdf_point_from_display(drag.x, drag.y, width, height, page_width, page_height);
+    let mut finished = None;
+    if let Some(reader) = s.reader.as_mut() {
+        match drag.phase {
+            Phase::Down => {
+                activate_reader_pane(reader, pane_kind);
+                reader.active_image = Some(ActiveImageRect {
+                    pane: pane_kind,
+                    page,
+                    start: point,
+                    current: point,
+                });
+            }
+            Phase::Move => {
+                if let Some(image) = reader
+                    .active_image
+                    .as_mut()
+                    .filter(|image| image.pane == pane_kind && image.page == page)
+                {
+                    image.current = point;
+                }
+            }
+            Phase::Up => {
+                let active_matches = reader
+                    .active_image
+                    .as_ref()
+                    .is_some_and(|image| image.pane == pane_kind && image.page == page);
+                if drag.cancelled() {
+                    reader.active_image = None;
+                } else if active_matches {
+                    finished = reader.active_image.take().map(|image| (image.start, point));
+                }
+            }
+        }
+    }
+    if let Some((start, current)) = finished {
+        finish_image_annotation(s, pane_kind, page, start, current);
+    }
 }
 
 fn handle_ink_drag(
@@ -10725,12 +11072,16 @@ fn handle_reader_key(s: &mut State, key: &Key) -> bool {
                     reader.placing_text_annotation = false;
                 } else if reader.active_ink.is_some() {
                     reader.active_ink = None;
+                } else if reader.active_image.is_some() {
+                    reader.active_image = None;
                 } else if reader.eraser_drag_active {
                     finish_eraser_drag(s, true);
                 } else if reader.eraser_tool_active {
                     reader.eraser_tool_active = false;
                 } else if reader.ink_tool_active {
                     reader.ink_tool_active = false;
+                } else if reader.image_tool_active {
+                    reader.image_tool_active = false;
                 } else {
                     return false;
                 }
@@ -12565,6 +12916,78 @@ second"
         assert!(stroke_path[1].as_f64().unwrap() < stroke_path[3].as_f64().unwrap());
         assert_eq!(annotations[0].position["width"].as_f64().unwrap(), 2.0);
         assert!(rt.state.status.contains("Ink"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn image_rectangles_normalize_reverse_drags() {
+        assert_eq!(
+            normalized_image_rect([30.0, 40.0], [10.0, 20.0]),
+            [10.0, 20.0, 30.0, 40.0]
+        );
+    }
+
+    #[test]
+    fn image_tool_drag_persists_pdf_coordinate_region_annotation() {
+        let (path, mut state) = isolated_test_state("image-drag");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let item_id = item.id;
+        let attachment_item_id = ItemId::new();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+            let mut attachment = Item::new(library, ItemKind::Attachment);
+            attachment.id = attachment_item_id;
+            store.upsert_item(&attachment).unwrap();
+        }
+        state.items = vec![item];
+        let mut reader = ReaderState::new(item_id, attachment_item_id, PathBuf::from("paper.pdf"));
+        reader.primary.page_count = 1;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        reader.primary.loading = false;
+        reader.image_tool_active = true;
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("reader-image").is_some());
+        let target = rt.find("image-target-primary").expect("image target");
+        rt.pointer_down(target.0, target.1);
+        rt.pointer_move(target.0 + 3.0, target.1 + 3.0);
+        rt.pointer_up(target.0 + 3.0, target.1 + 3.0);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            Store::open(&path)
+                .unwrap()
+                .annotations_for_attachment(attachment_item_id)
+                .unwrap()
+                .is_empty()
+        );
+
+        let target = rt.find("image-target-primary").expect("image target");
+        rt.pointer_down(target.0 + 36.0, target.1 + 24.0);
+        rt.pointer_move(target.0, target.1);
+        rt.pointer_up(target.0, target.1);
+        rt.frame(1.0 / 60.0);
+
+        assert!(rt.find("image-annotation-primary-0").is_some());
+        let store = Store::open(&path).unwrap();
+        let annotations = store
+            .annotations_for_attachment(attachment_item_id)
+            .unwrap();
+        assert_eq!(annotations.len(), 1);
+        assert_eq!(annotations[0].kind, AnnotationKind::Image);
+        let rect = annotations[0].position["rects"][0].as_array().unwrap();
+        assert!(rect[2].as_f64().unwrap() >= 10.0);
+        assert!(rect[3].as_f64().unwrap() >= 10.0);
+        assert_eq!(annotations[0].color, "#ffd400");
+        assert!(!rt.state.reader.as_ref().unwrap().image_tool_active);
+        assert!(rt.state.status.contains("Image"));
         let _ = std::fs::remove_file(&path);
     }
 
