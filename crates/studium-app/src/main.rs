@@ -734,6 +734,38 @@ impl State {
             advanced_clauses: vec![AdvancedClauseEditor::default()],
             duplicate_field_choices: BTreeMap::new(),
         };
+        if let Ok(store) = Store::open(db) {
+            if let Ok(Some(json)) = store.ui_state("reader.tabs") {
+                if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&json) {
+                    state.reader_tabs = payload
+                        .get("tabs")
+                        .and_then(|tabs| tabs.as_array())
+                        .map(|tabs| {
+                            tabs.iter()
+                                .filter_map(|tab| tab.as_str())
+                                .filter_map(|tab| ItemId::parse(tab).ok())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let active = payload
+                        .get("active")
+                        .and_then(|active| active.as_str())
+                        .and_then(|active| ItemId::parse(active).ok());
+                    if let Some(active) = active {
+                        if state.reader_tabs.contains(&active) {
+                            let attachment =
+                                store.attachment_by_item_id(active).ok().flatten().filter(
+                                    |attachment| attachment.content_type == "application/pdf",
+                                );
+                            if let Some(attachment) = attachment {
+                                let fallback = attachment.parent_item_id.unwrap_or(active);
+                                open_pdf_attachment_reader(&mut state, &attachment, fallback);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         state.sync_workspace_editors();
         state.sync_evidence_editors();
         state.refresh_graph_context();
@@ -2470,6 +2502,16 @@ fn persist_expanded_items(s: &State) {
         if let Ok(store) = Store::open(s.db_path.clone()) {
             let _ = store.set_ui_state("library.expanded", &json);
         }
+    }
+}
+
+fn persist_reader_tabs(s: &State) {
+    let payload = serde_json::json!({
+        "tabs": s.reader_tabs.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+        "active": s.reader.as_ref().map(|reader| reader.attachment_item_id.to_string()),
+    });
+    if let Ok(store) = Store::open(s.db_path.clone()) {
+        let _ = store.set_ui_state("reader.tabs", &payload.to_string());
     }
 }
 
@@ -6265,6 +6307,7 @@ fn park_active_reader(s: &mut State) {
     if let Some(reader) = s.reader.take() {
         s.parked_readers.insert(reader.attachment_item_id, reader);
     }
+    persist_reader_tabs(s);
 }
 
 fn close_reader_tab(s: &mut State, attachment_id: ItemId) {
@@ -6278,6 +6321,7 @@ fn close_reader_tab(s: &mut State, attachment_id: ItemId) {
         cancel_reader_channels(s);
         s.reader = None;
     }
+    persist_reader_tabs(s);
 }
 
 fn activate_reader_tab(s: &mut State, attachment_id: ItemId) {
@@ -6295,6 +6339,7 @@ fn activate_reader_tab(s: &mut State, attachment_id: ItemId) {
         s.reader = Some(parked);
         request_pdf_page(s, ReaderPane::Primary);
         request_pdf_outline(s);
+        persist_reader_tabs(s);
     } else {
         let fallback = s
             .items
@@ -9740,6 +9785,7 @@ fn open_pdf_attachment_reader(s: &mut State, attachment: &Attachment, fallback_p
         s.status = "Opening PDF".to_owned();
         request_pdf_page(s, ReaderPane::Primary);
         request_pdf_outline(s);
+        persist_reader_tabs(s);
         return;
     }
     let mut reader = ReaderState::new(
@@ -9793,6 +9839,7 @@ fn open_pdf_attachment_reader(s: &mut State, attachment: &Attachment, fallback_p
     s.status = "Opening PDF".to_owned();
     request_pdf_page(s, ReaderPane::Primary);
     request_pdf_outline(s);
+    persist_reader_tabs(s);
 }
 
 fn open_selected_reader(s: &mut State) {
@@ -17153,6 +17200,81 @@ second"
             "closing the active tab returns to the library"
         );
         assert!(!state.parked_readers.contains_key(&attachments[1].1));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reader_tabs_restore_across_state_reloads() {
+        let (path, mut state) = isolated_test_state("tab-restore");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let parent_id = item.id;
+        let mut backing = Item::new(library, ItemKind::Attachment);
+        backing.set_field("title", "Paper pdf").unwrap();
+        let attachment_item_id = backing.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+            store.upsert_item(&backing).unwrap();
+            store
+                .add_attachment(&Attachment {
+                    id: studium_core::AttachmentId::new(),
+                    item_id: attachment_item_id,
+                    parent_item_id: Some(parent_id),
+                    link_mode: studium_core::AttachmentLinkMode::ImportedFile,
+                    content_type: "application/pdf".into(),
+                    path: "paper.pdf".into(),
+                    content_hash: None,
+                    title: "Paper pdf".into(),
+                })
+                .unwrap();
+        }
+        state.items = vec![item, backing];
+        let attachment = Store::open(&path)
+            .unwrap()
+            .attachment_by_item_id(attachment_item_id)
+            .unwrap()
+            .unwrap();
+        open_pdf_attachment_reader(&mut state, &attachment, parent_id);
+        assert_eq!(state.reader_tabs, vec![attachment_item_id]);
+        park_active_reader(&mut state);
+
+        let reloaded = State::with_db(&path);
+        assert_eq!(
+            reloaded.reader_tabs,
+            vec![attachment_item_id],
+            "open tabs survive reload"
+        );
+        assert!(
+            reloaded.reader.is_none(),
+            "library tab active when the reader was parked"
+        );
+
+        let mut reloaded = reloaded;
+        activate_reader_tab(&mut reloaded, attachment_item_id);
+        assert!(reloaded.reader.is_some());
+        drop(reloaded);
+
+        let reloaded = State::with_db(&path);
+        assert!(
+            reloaded.reader.is_some(),
+            "active document tab reopens directly after reload"
+        );
+        assert_eq!(
+            reloaded.reader.as_ref().unwrap().attachment_item_id,
+            attachment_item_id
+        );
+
+        let mut reloaded = reloaded;
+        close_reader_tab(&mut reloaded, attachment_item_id);
+        drop(reloaded);
+        let reloaded = State::with_db(&path);
+        assert!(reloaded.reader_tabs.is_empty(), "closed tabs stay closed");
+        assert!(reloaded.reader.is_none());
         let _ = std::fs::remove_file(&path);
     }
 
