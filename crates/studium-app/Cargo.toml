@@ -19,3 +19,4 @@ studium-graph.workspace = true
 studium-pdf.workspace = true
 rune.workspace = true
 serde_json.workspace = true
+png = "0.17"

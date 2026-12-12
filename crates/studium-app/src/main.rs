@@ -5062,6 +5062,21 @@ fn annotation_sidebar(
                         .pixels(pixels)
                         .border(1.0, border),
                 );
+                card = card.child(
+                    row()
+                        .key(format!("annotation-image-to-note-{index}"))
+                        .role("button")
+                        .label("Add image to extracted-images note")
+                        .h(24.0)
+                        .px(7.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(secondary.alpha(0.12))
+                        .on_press(move |s: &mut State| {
+                            add_image_annotation_to_note(s, annotation_id)
+                        })
+                        .child(text("Add to note").font(type_::LABEL).color(text_color)),
+                );
             }
         }
         card = card.child(
@@ -10249,6 +10264,158 @@ fn movable_annotation_tool_active(reader: &ReaderState) -> bool {
         || reader.placing_text_annotation
 }
 
+fn encode_crop_png(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(rgba).ok()?;
+    }
+    Some(bytes)
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHABET[(n >> 18 & 63) as usize] as char);
+        out.push(ALPHABET[(n >> 12 & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(n >> 6 & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+const EXTRACTED_IMAGES_NOTE_TITLE: &str = "Extracted images";
+
+fn image_crop_html_fragment(width: u32, height: u32, png_base64: &str) -> String {
+    format!(
+        "<p><img src=\"data:image/png;base64,{png_base64}\" width=\"{width}\" height=\"{height}\"></p>"
+    )
+}
+
+fn add_image_annotation_to_note(s: &mut State, annotation_id: ItemId) {
+    let Some(reader) = s.reader.as_ref() else {
+        return;
+    };
+    let parent_item_id = reader.item_id;
+    let Some((crop_width, crop_height, pixels)) = reader.image_previews.get(&annotation_id) else {
+        s.status = "Image preview is still rendering; try again in a moment".to_owned();
+        return;
+    };
+    let (crop_width, crop_height) = (*crop_width, *crop_height);
+    let Some((width, height, rgba)) = pixels.to_rgba() else {
+        s.status = "Could not read image preview pixels".to_owned();
+        return;
+    };
+    let Some(png_bytes) = encode_crop_png(width, height, &rgba) else {
+        s.status = "Could not encode image annotation".to_owned();
+        return;
+    };
+    let _ = (crop_width, crop_height);
+    let fragment = image_crop_html_fragment(width, height, &base64_encode(&png_bytes));
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library".to_owned();
+        return;
+    };
+    let existing = store
+        .notes_for_item(parent_item_id)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|note| {
+            note.parent_item_id == Some(parent_item_id) && note.title == EXTRACTED_IMAGES_NOTE_TITLE
+        });
+    let (mut note, created) = match existing {
+        Some(note) => (note, false),
+        None => {
+            let Some(parent) = s
+                .items
+                .iter()
+                .find(|item| item.id == parent_item_id)
+                .cloned()
+            else {
+                s.status = "Could not find the annotation's item".to_owned();
+                return;
+            };
+            let mut note_item = Item::new(parent.library_id, ItemKind::Note);
+            if note_item
+                .set_field("title", EXTRACTED_IMAGES_NOTE_TITLE)
+                .is_err()
+            {
+                return;
+            }
+            let note = Note {
+                id: studium_core::NoteId::new(),
+                item_id: note_item.id,
+                parent_item_id: Some(parent_item_id),
+                title: EXTRACTED_IMAGES_NOTE_TITLE.into(),
+                html: plaintext_to_html(""),
+                plain_text: String::new(),
+            };
+            if store
+                .apply(studium_core::LibraryCommand::CreateNote {
+                    item: note_item.clone(),
+                    note: note.clone(),
+                })
+                .is_err()
+            {
+                s.status = "Could not create note".to_owned();
+                return;
+            }
+            s.child_links.push(ChildItemLink {
+                child_item_id: note_item.id,
+                parent_item_id,
+                kind: studium_core::ChildItemKind::Note,
+            });
+            s.expanded_items.insert(parent_item_id);
+            s.items.push(note_item);
+            (note, true)
+        }
+    };
+    note.html.push_str(&fragment);
+    if !note.plain_text.is_empty() {
+        note.plain_text.push('\n');
+    }
+    note.plain_text.push_str("[Image annotation]");
+    if store
+        .apply(studium_core::LibraryCommand::UpsertNote { note: note.clone() })
+        .is_err()
+    {
+        s.status = "Could not update note".to_owned();
+        return;
+    }
+    if let Some(existing) = s
+        .selected_notes
+        .iter_mut()
+        .find(|selected| selected.item_id == note.item_id)
+    {
+        *existing = note.clone();
+    }
+    s.note_texts.insert(note.item_id, note.plain_text.clone());
+    if s.note_editor.note_item_id == Some(note.item_id) {
+        s.note_editor.body = TextEdit::from_html(&note.html);
+    }
+    s.status = if created {
+        format!("Added image to new note \"{EXTRACTED_IMAGES_NOTE_TITLE}\"")
+    } else {
+        format!("Added image to note \"{EXTRACTED_IMAGES_NOTE_TITLE}\"")
+    };
+}
+
 fn movable_overlay(
     element: El,
     movable: bool,
@@ -13221,6 +13388,82 @@ second"
         let point = moved["paths"][0][1].as_array().unwrap();
         assert_eq!(point[0].as_f64().unwrap(), 8.0);
         assert_eq!(point[1].as_f64().unwrap(), 2.0);
+    }
+
+    #[test]
+    fn png_encoding_round_trips_rgba_pixels() {
+        let rgba = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128,
+        ];
+        let png_bytes = encode_crop_png(2, 2, &rgba).expect("png encoding");
+        let decoder = png::Decoder::new(png_bytes.as_slice());
+        let mut reader = decoder.read_info().unwrap();
+        let mut buffer = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut buffer).unwrap();
+        assert_eq!(info.width, 2);
+        assert_eq!(info.height, 2);
+        assert_eq!(&buffer[..info.buffer_size()], rgba.as_slice());
+    }
+
+    #[test]
+    fn base64_encoding_matches_known_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"Hello"), "SGVsbG8=");
+    }
+
+    #[test]
+    fn adding_crop_to_note_creates_and_appends_extracted_images_note() {
+        let (path, mut state) = isolated_test_state("crop-note");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let item_id = item.id;
+        let attachment_item_id = ItemId::new();
+        let annotation_id = ItemId::new();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+            let mut attachment = Item::new(library, ItemKind::Attachment);
+            attachment.id = attachment_item_id;
+            store.upsert_item(&attachment).unwrap();
+        }
+        state.items = vec![item];
+        let mut reader = ReaderState::new(item_id, attachment_item_id, PathBuf::from("paper.pdf"));
+        reader.image_previews.insert(
+            annotation_id,
+            (2, 2, Pixels::from_rgba(2, 2, vec![128; 16])),
+        );
+        state.reader = Some(reader);
+
+        add_image_annotation_to_note(&mut state, annotation_id);
+        add_image_annotation_to_note(&mut state, annotation_id);
+
+        let store = Store::open(&path).unwrap();
+        let notes = store.notes_for_item(item_id).unwrap();
+        assert_eq!(notes.len(), 1, "one extracted-images note should exist");
+        let note = &notes[0];
+        assert_eq!(note.title, "Extracted images");
+        assert_eq!(
+            note.html.matches("data:image/png;base64,").count(),
+            2,
+            "both crops embed as base64 PNG images"
+        );
+        assert_eq!(note.plain_text.matches("[Image annotation]").count(), 2);
+        assert_eq!(
+            state
+                .child_links
+                .iter()
+                .filter(|link| link.child_item_id == note.item_id)
+                .count(),
+            1
+        );
+        assert!(state.status.contains("Added image"));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
