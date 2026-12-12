@@ -143,7 +143,7 @@ struct State {
     pdf_search_results: Latest<Result<PdfDocumentSearch, String>>,
     pdf_outline_results: Latest<Result<PdfDocumentOutline, String>>,
     pdf_thumbnail_results: Latest<Result<PdfThumbnailStrip, String>>,
-    pdf_import_results: Latest<Result<PreparedPdfImport, String>>,
+    pdf_import_results: Latest<Vec<Result<PreparedPdfImport, String>>>,
     enrichment_results: Latest<Result<ItemEnrichment, String>>,
     identifier_lookup_results: Latest<Result<ExternalWork, String>>,
     enriching_item: Option<ItemId>,
@@ -2002,25 +2002,22 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     let import_pdf_button = row()
         .key("import-pdf")
         .role("button")
-        .label("Import PDF file")
+        .label("Import PDF files")
         .h(32.0)
         .px(10.0)
         .center()
         .radius(radius::SM)
         .fill(t.control_off)
-        .child(text("Import PDF").font(type_::LABEL).color(t.text))
+        .child(text("Import PDFs").font(type_::LABEL).color(t.text))
         .on_press(|_s: &mut State, tx: &mut Tx| {
             let options = rune::FileDialogOptions {
                 title: "Import PDF".into(),
                 ..Default::default()
             }
             .filter("PDF", &["pdf"]);
-            tx.open_file(options, |s: &mut State, result, _| match result {
-                Ok(Some(path)) => {
-                    s.status = format!("Importing {}…", path.display());
-                    s.pdf_import_results.request(path, |path| {
-                        prepare_pdf_import(&path).map_err(|error| error.to_string())
-                    });
+            tx.open_files(options, |s: &mut State, result, _| match result {
+                Ok(Some(paths)) => {
+                    request_pdf_imports(s, paths);
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -2923,9 +2920,29 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         );
 
     col()
+        .key("library-root")
         .w_full()
         .h_full()
         .fill(t.bg)
+        .accepts_drag(|_: &State, paths| {
+            paths.iter().any(|path| {
+                path.extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+            })
+        })
+        .on_drop_files(|s: &mut State, paths, _| {
+            let paths = paths
+                .iter()
+                .filter(|path| {
+                    path.extension()
+                        .and_then(|extension| extension.to_str())
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            request_pdf_imports(s, paths);
+        })
         .child(toolbar)
         .child(content)
         .child(status)
@@ -3848,6 +3865,38 @@ fn lookup_identifier_background(identifier: String) -> Result<ExternalWork, Stri
     work_by_identifier(&client, &identifier)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("no scholarly work matched '{identifier}'"))
+}
+
+fn request_pdf_imports(s: &mut State, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    s.status = if paths.len() == 1 {
+        format!("Importing {}…", paths[0].display())
+    } else {
+        format!("Importing {} PDFs…", paths.len())
+    };
+    s.pdf_import_results.request(paths, |paths| {
+        paths
+            .into_iter()
+            .map(|path| prepare_pdf_import(&path).map_err(|error| error.to_string()))
+            .collect()
+    });
+}
+
+fn apply_pdf_import_results(
+    s: &mut State,
+    results: Vec<Result<PreparedPdfImport, String>>,
+) -> bool {
+    let count = results.len();
+    let mut changed = false;
+    for result in results {
+        changed |= apply_pdf_import(s, result);
+    }
+    if count > 1 {
+        s.status = format!("Processed {count} PDF imports; latest: {}", s.status);
+    }
+    changed
 }
 
 fn apply_pdf_import(s: &mut State, result: Result<PreparedPdfImport, String>) -> bool {
@@ -6877,7 +6926,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         changed |= apply_identifier_lookup(s, result);
     }
     if let Some(result) = pdf_import {
-        changed |= apply_pdf_import(s, result);
+        changed |= apply_pdf_import_results(s, result);
     }
     if changed {
         tx.instant();
@@ -8459,6 +8508,51 @@ second"
         ));
         assert!(state.status.contains("duplicate"));
         assert_eq!(state.items.len(), 2);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn dropping_pdf_files_on_library_starts_batch_import() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-pdf/tests/fixtures/text.pdf");
+        let state = State::default();
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let target = rt.find("library-content").expect("library content");
+        rt.drop_files(vec![fixture], Some(target));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.status.contains("Importing"));
+        rt.state.pdf_import_results.cancel();
+    }
+
+    #[test]
+    fn batch_pdf_import_results_create_all_hierarchical_items() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-pdf/tests/fixtures/text.pdf");
+        let outline_fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-pdf/tests/fixtures/outline.pdf");
+        if !fixture.exists() || std::env::var("STUDIUM_PDFIUM_LIBRARY").is_err() {
+            return;
+        }
+        let (path, _) = isolated_test_state("batch-pdf-import");
+        let mut state = State::with_db(&path);
+        assert!(apply_pdf_import_results(
+            &mut state,
+            vec![
+                Ok(prepare_pdf_import(&fixture).unwrap()),
+                Ok(prepare_pdf_import(&outline_fixture).unwrap()),
+            ]
+        ));
+        assert_eq!(state.items.len(), 4);
+        assert_eq!(
+            state
+                .child_links
+                .iter()
+                .filter(|link| link.kind == studium_core::ChildItemKind::Attachment)
+                .count(),
+            2
+        );
+        assert!(state.status.contains("Processed 2 PDF imports"));
         let _ = std::fs::remove_file(&path);
     }
 

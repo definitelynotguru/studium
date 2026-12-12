@@ -126,7 +126,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Area | Behavior | Status |
 | --- | --- | --- |
 | File import | BibTeX, CSL JSON and RIS round-trip core metadata with duplicate detection; native PDF picking imports atomically through the same store path; RDF, MODS, CSV and library archives remain inventory | scenario |
-| Folder import | CLI folder import creates parent/child PDF structures, indexes extracted text and avoids duplicates; metadata extraction and native multi-file/folder picking remain inventory | inventory |
+| Folder import | CLI folder import creates parent/child PDF structures, indexes extracted text and avoids duplicates; native multi-file picking and PDF drag-and-drop import batches atomically per file; metadata extraction and folder picking remain inventory | scenario |
 | Clipboard import | Supported bibliographic text imports from clipboard | inventory |
 | Identifier lookup | DOI, PMID and arXiv identifiers fetch OpenAlex metadata asynchronously in the shell and through the CLI with duplicate detection; ISBN and general URL identifiers remain inventory | scenario |
 | Web translation | Browser/page metadata import preserves translator extensibility concept without relying on legacy runtime | inventory |

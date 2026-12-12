@@ -88,6 +88,8 @@ Behavioral fixtures extending this baseline:
 - the same reader model test verifies asynchronous thumbnail bitmaps enter state and navigate pages
 - `reader_keyboard_navigation_and_zoom_shortcuts_update_active_pane` verifies keyboard page navigation, zoom shortcuts, actual-size reset and annotation-placement cancellation
 - `local_attachment_rows_queue_open_and_reveal_system_path_requests` verifies native open/reveal path requests
+- `dropping_pdf_files_on_library_starts_batch_import` verifies drag-and-drop PDF import starts from the library surface
+- `batch_pdf_import_results_create_all_hierarchical_items` verifies multi-file import results all persist as parent/attachment hierarchies
 
 ## Golden-image policy
 
