@@ -272,6 +272,38 @@ impl Store {
         Ok(()).map(|()| out)
     }
 
+    /// Local deletions not yet pushed to the sync server.
+    pub fn pending_sync_deletions(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT object_type, object_id FROM sync_pending_deletions")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Clear pending deletions after the server acknowledges them.
+    pub fn clear_pending_sync_deletions(
+        &mut self,
+        object_type: &str,
+        ids: &[String],
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for id in ids {
+            tx.execute(
+                "DELETE FROM sync_pending_deletions WHERE object_type = ?1 AND object_id = ?2",
+                params![object_type, id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     fn ensure_column(&self, table: &str, column: &str, migration: &str) -> Result<()> {
         let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({table})"))?;
         let columns = stmt
@@ -994,6 +1026,16 @@ impl Store {
     /// place because imported paths may refer to user-owned source documents rather than
     /// library-managed storage copies.
     pub fn delete_item_permanently(&mut self, item_id: ItemId) -> Result<()> {
+        self.purge_item(item_id, true)
+    }
+
+    /// Permanently delete an item as the application of a remote sync deletion:
+    /// no local tombstone is recorded because the server already knows.
+    pub fn delete_item_permanently_from_sync(&mut self, item_id: ItemId) -> Result<()> {
+        self.purge_item(item_id, false)
+    }
+
+    fn purge_item(&mut self, item_id: ItemId, record_tombstone: bool) -> Result<()> {
         let Some(item) = self.item(item_id)? else {
             return Err(studium_core::Error::invalid("item", "item does not exist").into());
         };
@@ -1026,6 +1068,12 @@ impl Store {
             }
         }
         let tx = self.conn.transaction()?;
+        if record_tombstone {
+            tx.execute(
+                "INSERT OR IGNORE INTO sync_pending_deletions (object_type, object_id) VALUES ('item', ?1)",
+                params![item_id.to_string()],
+            )?;
+        }
         for id in &descendants {
             tx.execute(
                 "DELETE FROM item_search WHERE item_id = ?1",
@@ -1193,7 +1241,27 @@ impl Store {
         collection_id: CollectionId,
         trash_items: bool,
     ) -> Result<()> {
+        self.purge_collection(collection_id, trash_items, true)
+    }
+
+    /// Delete a collection as the application of a remote sync deletion.
+    pub fn delete_collection_from_sync(&mut self, collection_id: CollectionId) -> Result<()> {
+        self.purge_collection(collection_id, false, false)
+    }
+
+    fn purge_collection(
+        &mut self,
+        collection_id: CollectionId,
+        trash_items: bool,
+        record_tombstone: bool,
+    ) -> Result<()> {
         let tx = self.conn.transaction()?;
+        if record_tombstone {
+            tx.execute(
+                "INSERT OR IGNORE INTO sync_pending_deletions (object_type, object_id) VALUES ('collection', ?1)",
+                params![collection_id.to_string()],
+            )?;
+        }
         let mut descendants = vec![collection_id];
         let mut cursor = 0usize;
         while cursor < descendants.len() {
@@ -2646,6 +2714,12 @@ CREATE TABLE IF NOT EXISTS feed_entries (
 CREATE TABLE IF NOT EXISTS sync_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sync_pending_deletions (
+    object_type TEXT NOT NULL,
+    object_id TEXT NOT NULL,
+    PRIMARY KEY (object_type, object_id)
 );
 
 CREATE TABLE IF NOT EXISTS sync_deletions (

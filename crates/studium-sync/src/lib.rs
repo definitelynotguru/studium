@@ -45,6 +45,13 @@ pub trait SyncTransport {
         if_unmodified_since: u64,
     ) -> Result<PostResponse, SyncError>;
     fn get_deletions(&mut self, since: u64) -> Result<Vec<(String, String)>, SyncError>;
+    /// Push local deletions to the server; returns the acknowledged keys.
+    fn delete_objects(
+        &mut self,
+        object_type: &str,
+        keys: Vec<String>,
+        if_unmodified_since: u64,
+    ) -> Result<Vec<String>, SyncError>;
 }
 
 fn kind_to_api(kind: ItemKind) -> &'static str {
@@ -387,7 +394,7 @@ pub fn sync_cycle(
                             let _ =
                                 store.apply(studium_core::LibraryCommand::TrashItem { item_id });
                         }
-                        if store.delete_item_permanently(item_id).is_ok() {
+                        if store.delete_item_permanently_from_sync(item_id).is_ok() {
                             outcome.deletions_applied += 1;
                         }
                     }
@@ -395,8 +402,9 @@ pub fn sync_cycle(
             }
             "collection" => {
                 if let Ok(collection_id) = studium_core::CollectionId::parse(&key) {
-                    let _ = store.delete_collection(collection_id, false);
-                    outcome.deletions_applied += 1;
+                    if store.delete_collection_from_sync(collection_id).is_ok() {
+                        outcome.deletions_applied += 1;
+                    }
                 }
             }
             _ => {}
@@ -462,6 +470,21 @@ pub fn sync_cycle(
         outcome.pushed_collections = versions.len();
         store.mark_objects_synced("collection", &versions)?;
         newest = newest.max(posted.last_version);
+    }
+
+    // push pending deletions
+    let pending = store.pending_sync_deletions()?;
+    for object_type in ["item", "collection"] {
+        let keys: Vec<String> = pending
+            .iter()
+            .filter(|(kind, _)| kind == object_type)
+            .map(|(_, key)| key.clone())
+            .collect();
+        if keys.is_empty() {
+            continue;
+        }
+        let acknowledged = transport.delete_objects(object_type, keys.clone(), newest)?;
+        store.clear_pending_sync_deletions(object_type, &acknowledged)?;
     }
 
     outcome.last_version = newest;
@@ -584,6 +607,37 @@ impl SyncTransport for HttpTransport {
         })
     }
 
+    fn delete_objects(
+        &mut self,
+        object_type: &str,
+        keys: Vec<String>,
+        if_unmodified_since: u64,
+    ) -> Result<Vec<String>, SyncError> {
+        let param = match object_type {
+            "collection" => "collectionKey",
+            _ => "itemKey",
+        };
+        let url = format!(
+            "{}?{}={}",
+            self.endpoint(object_type),
+            param,
+            keys.join(",")
+        );
+        let mut request = ureq::delete(&url)
+            .header("Authorization", &format!("Bearer {}", self.api_key))
+            .header(
+                "If-Unmodified-Since-Version",
+                &if_unmodified_since.to_string(),
+            );
+        for (name, value) in &self.extra_headers {
+            request = request.header(name, value);
+        }
+        request
+            .call()
+            .map_err(|error| SyncError::Transport(error.to_string()))?;
+        Ok(keys)
+    }
+
     fn get_deletions(&mut self, since: u64) -> Result<Vec<(String, String)>, SyncError> {
         let url = format!(
             "{}/users/{}/deleted?since={since}",
@@ -698,6 +752,32 @@ impl SyncTransport for std::cell::RefCell<MockServer> {
             .map(|(object_type, key, _)| (object_type.clone(), key.clone()))
             .collect())
     }
+
+    fn delete_objects(
+        &mut self,
+        object_type: &str,
+        keys: Vec<String>,
+        _if_unmodified_since: u64,
+    ) -> Result<Vec<String>, SyncError> {
+        let server = self.get_mut();
+        for key in &keys {
+            server.version += 1;
+            let version = server.version;
+            match object_type {
+                "item" => {
+                    server.items.remove(key);
+                }
+                "collection" => {
+                    server.collections.remove(key);
+                }
+                _ => {}
+            }
+            server
+                .deletions
+                .push((object_type.to_string(), key.clone(), version));
+        }
+        Ok(keys)
+    }
 }
 
 #[cfg(test)]
@@ -758,6 +838,54 @@ mod tests {
         let back = collection_from_json(library, &json).unwrap();
         assert_eq!(back.name, "Synced collection");
         assert!(back.item_ids.contains(&member));
+    }
+
+    #[test]
+    fn local_deletions_push_and_propagate() {
+        let library_a = LibraryId::new();
+        let library_b = LibraryId::new();
+        let mut transport = std::cell::RefCell::new(MockServer::default());
+
+        // A pushes an item; B pulls it
+        let mut store_a = Store::in_memory().unwrap();
+        let item = paper(library_a, "Doomed paper");
+        let item_id = item.id;
+        store_a.upsert_item(&item).unwrap();
+        sync_cycle(&mut store_a, &mut transport, library_a).unwrap();
+        let mut store_b = Store::in_memory().unwrap();
+        sync_cycle(&mut store_b, &mut transport, library_b).unwrap();
+        assert!(store_b.item(item_id).unwrap().is_some(), "item on B");
+
+        // A trashes + permanently deletes locally: tombstone recorded
+        store_a
+            .apply(studium_core::LibraryCommand::TrashItem { item_id })
+            .unwrap();
+        store_a.delete_item_permanently(item_id).unwrap();
+        assert_eq!(
+            store_a.pending_sync_deletions().unwrap(),
+            vec![("item".to_owned(), item_id.to_string())],
+            "local deletion queued"
+        );
+
+        // A's next sync pushes the deletion to the server
+        sync_cycle(&mut store_a, &mut transport, library_a).unwrap();
+        assert!(
+            store_a.pending_sync_deletions().unwrap().is_empty(),
+            "acknowledged tombstones clear"
+        );
+        assert!(
+            !transport.get_mut().items.contains_key(&item_id.to_string()),
+            "server object removed"
+        );
+
+        // B pulls the tombstone and purges its copy without re-queuing
+        let outcome = sync_cycle(&mut store_b, &mut transport, library_b).unwrap();
+        assert_eq!(outcome.deletions_applied, 1);
+        assert!(store_b.item(item_id).unwrap().is_none(), "item purged on B");
+        assert!(
+            store_b.pending_sync_deletions().unwrap().is_empty(),
+            "pull-applied deletions do not requeue"
+        );
     }
 
     #[test]
