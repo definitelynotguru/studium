@@ -21,7 +21,9 @@ use studium_graph::{
     OpenAlexClient, enrich_item_metadata, item_from_external_work, work_by_identifier,
 };
 use studium_import::{PdfImportOutcome, PreparedPdfImport, persist_pdf_import, prepare_pdf_import};
-use studium_pdf::{PageImageCache, PdfEngine, PdfPageImage, PdfTextGlyph, PdfiumEngine};
+use studium_pdf::{
+    PageImageCache, PdfEngine, PdfOutlineEntry, PdfPageImage, PdfTextGlyph, PdfiumEngine,
+};
 use studium_store::Store;
 
 const PDF_RENDER_WIDTH: u32 = 1400;
@@ -138,6 +140,7 @@ struct State {
     primary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
     secondary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
     pdf_search_results: Latest<Result<PdfDocumentSearch, String>>,
+    pdf_outline_results: Latest<Result<PdfDocumentOutline, String>>,
     pdf_import_results: Latest<Result<PreparedPdfImport, String>>,
     enrichment_results: Latest<Result<ItemEnrichment, String>>,
     identifier_lookup_results: Latest<Result<ExternalWork, String>>,
@@ -251,6 +254,8 @@ struct ReaderState {
     primary: PdfPaneState,
     secondary: Option<Box<PdfPaneState>>,
     active_pane: ReaderPane,
+    outline: Vec<PdfOutlineEntry>,
+    outline_error: Option<String>,
     search: TextEdit,
     searching_document: bool,
     document_search_query: Option<String>,
@@ -268,6 +273,8 @@ impl ReaderState {
             primary: PdfPaneState::default(),
             secondary: None,
             active_pane: ReaderPane::Primary,
+            outline: Vec::new(),
+            outline_error: None,
             search: TextEdit::default(),
             searching_document: false,
             document_search_query: None,
@@ -298,6 +305,11 @@ impl ReaderState {
     fn active_mut(&mut self) -> &mut PdfPaneState {
         self.pane_mut(self.active_pane)
     }
+}
+
+struct PdfDocumentOutline {
+    item_id: ItemId,
+    entries: Vec<PdfOutlineEntry>,
 }
 
 struct ItemEnrichment {
@@ -390,6 +402,7 @@ impl State {
             primary_pdf_results: Latest::default(),
             secondary_pdf_results: Latest::default(),
             pdf_search_results: Latest::default(),
+            pdf_outline_results: Latest::default(),
             pdf_import_results: Latest::default(),
             enrichment_results: Latest::default(),
             identifier_lookup_results: Latest::default(),
@@ -2969,6 +2982,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             s.primary_pdf_results.cancel();
             s.secondary_pdf_results.cancel();
             s.pdf_search_results.cancel();
+            s.pdf_outline_results.cancel();
             s.reader = None;
         });
     let previous = reader_button("reader-previous", "Previous", t.control_off, t.text)
@@ -3174,6 +3188,16 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
 
     let width = if split { 510.0 } else { PDF_DISPLAY_WIDTH };
     let mut pages = row().key("reader-pages").w_full().gap(16.0).center();
+    if !reader.outline.is_empty() {
+        pages = pages.child(outline_sidebar(
+            reader,
+            t.text,
+            t.text_secondary,
+            t.card,
+            t.card_border,
+            accent,
+        ));
+    }
     pages = pages.child(pdf_pane_view(
         reader,
         ReaderPane::Primary,
@@ -3395,6 +3419,62 @@ fn pdf_pane_view(
                 )
                 .child(page),
         )
+}
+
+fn outline_sidebar(
+    reader: &ReaderState,
+    text_color: Color,
+    secondary: Color,
+    card: Color,
+    border: Color,
+    accent: Color,
+) -> El {
+    let mut panel = col()
+        .key("reader-outline")
+        .w(190.0)
+        .h(620.0)
+        .padding(10.0)
+        .gap(4.0)
+        .fill(card)
+        .border(1.0, border)
+        .child(
+            text("Outline")
+                .role("heading")
+                .level(2)
+                .font(type_::TITLE)
+                .color(text_color),
+        );
+    for (index, entry) in reader.outline.iter().enumerate() {
+        let page = entry.page;
+        let selected = page == Some(reader.active().page);
+        let mut entry_row = row()
+            .key(format!("reader-outline-entry-{index}"))
+            .w_full()
+            .min_h(25.0)
+            .pl((6.0 + entry.depth as f32 * 12.0).min(54.0))
+            .pr(5.0)
+            .center_y()
+            .radius(radius::SM)
+            .fill(if selected {
+                accent.alpha(0.16)
+            } else {
+                Color::TRANSPARENT
+            })
+            .child(
+                text(entry.title.clone())
+                    .font(type_::LABEL)
+                    .color(if selected { text_color } else { secondary })
+                    .truncate(),
+            );
+        if let Some(page) = page {
+            entry_row = entry_row
+                .role("button")
+                .label(format!("Go to {} on page {}", entry.title, page + 1))
+                .on_press(move |s: &mut State| go_to_reader_page(s, page));
+        }
+        panel = panel.child(entry_row);
+    }
+    panel
 }
 
 fn annotation_sidebar(
@@ -4008,6 +4088,28 @@ fn change_reader_page(s: &mut State, delta: i32) {
         let pane = reader.pane_mut(pane_kind);
         if pane.page != next_page && pane.page_count > 0 && next_page < pane.page_count {
             pane.page = next_page;
+            pane.loading = true;
+            pane.error = None;
+            pane.selection_range = None;
+            pane.selected_text.clear();
+            should_request = true;
+        }
+    }
+    if should_request {
+        request_pdf_page(s, pane_kind);
+        persist_reader_view_state(s);
+    }
+}
+
+fn go_to_reader_page(s: &mut State, page: u32) {
+    let Some(pane_kind) = s.reader.as_ref().map(|reader| reader.active_pane) else {
+        return;
+    };
+    let mut should_request = false;
+    if let Some(reader) = s.reader.as_mut() {
+        let pane = reader.pane_mut(pane_kind);
+        if pane.page_count > 0 && page < pane.page_count && pane.page != page {
+            pane.page = page;
             pane.loading = true;
             pane.error = None;
             pane.selection_range = None;
@@ -6125,6 +6227,7 @@ fn open_pdf_attachment_reader(s: &mut State, attachment: &Attachment, fallback_p
     s.reader = Some(reader);
     s.status = "Opening PDF".to_owned();
     request_pdf_page(s, ReaderPane::Primary);
+    request_pdf_outline(s);
 }
 
 fn open_selected_reader(s: &mut State) {
@@ -6169,6 +6272,24 @@ fn open_attachment_row(s: &mut State, tx: &mut Tx, attachment: Attachment) {
     } else {
         s.status = "Only PDF and web-link attachments open natively for now".to_owned();
     }
+}
+
+fn request_pdf_outline(s: &mut State) {
+    let Some((path, item_id)) = s
+        .reader
+        .as_ref()
+        .map(|reader| (reader.path.clone(), reader.item_id))
+    else {
+        return;
+    };
+    s.pdf_outline_results
+        .request((path, item_id), |(path, item_id)| {
+            let mut engine = PdfiumEngine;
+            engine
+                .outline(&path)
+                .map(|entries| PdfDocumentOutline { item_id, entries })
+                .map_err(|error| error.to_string())
+        });
 }
 
 fn request_pdf_page(s: &mut State, pane: ReaderPane) {
@@ -6544,6 +6665,7 @@ fn setup(s: &mut State, waker: rune::Waker) {
     s.primary_pdf_results.set_waker(waker.clone());
     s.secondary_pdf_results.set_waker(waker.clone());
     s.pdf_search_results.set_waker(waker.clone());
+    s.pdf_outline_results.set_waker(waker.clone());
     s.enrichment_results.set_waker(waker.clone());
     s.identifier_lookup_results.set_waker(waker.clone());
     s.pdf_import_results.set_waker(waker);
@@ -6553,6 +6675,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let primary = s.primary_pdf_results.take();
     let secondary = s.secondary_pdf_results.take();
     let search = s.pdf_search_results.take();
+    let outline = s.pdf_outline_results.take();
     let enrichment = s.enrichment_results.take();
     let identifier_lookup = s.identifier_lookup_results.take();
     let pdf_import = s.pdf_import_results.take();
@@ -6565,6 +6688,9 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     if let Some(result) = search {
         changed |= apply_pdf_search_result(s, result);
+    }
+    if let Some(result) = outline {
+        changed |= apply_pdf_outline_result(s, result);
     }
     if let Some(result) = enrichment {
         changed |= apply_item_enrichment(s, result);
@@ -6579,6 +6705,23 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         tx.instant();
     }
     changed
+}
+
+fn apply_pdf_outline_result(s: &mut State, result: Result<PdfDocumentOutline, String>) -> bool {
+    let Some(reader) = s.reader.as_mut() else {
+        return true;
+    };
+    match result {
+        Ok(result) if result.item_id == reader.item_id => {
+            reader.outline = result.entries;
+            reader.outline_error = None;
+        }
+        Ok(_) => return false,
+        Err(error) => {
+            reader.outline_error = Some(error);
+        }
+    }
+    true
 }
 
 fn apply_pdf_search_result(s: &mut State, result: Result<PdfDocumentSearch, String>) -> bool {
@@ -7579,6 +7722,31 @@ second"
     }
 
     #[test]
+    fn pdf_outline_results_populate_sidebar_model_and_navigate_active_pane() {
+        let item_id = ItemId::new();
+        let mut state = State::default();
+        let mut reader = ReaderState::new(item_id, ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.primary.page_count = 3;
+        state.reader = Some(reader);
+        assert!(apply_pdf_outline_result(
+            &mut state,
+            Ok(PdfDocumentOutline {
+                item_id,
+                entries: vec![PdfOutlineEntry {
+                    title: "Chapter 2".into(),
+                    page: Some(1),
+                    depth: 0,
+                }],
+            })
+        ));
+        assert_eq!(state.reader.as_ref().unwrap().outline.len(), 1);
+        go_to_reader_page(&mut state, 1);
+        let reader = state.reader.as_ref().unwrap();
+        assert_eq!(reader.primary.page, 1);
+        assert!(reader.primary.loading);
+    }
+
+    #[test]
     fn primary_pdf_selection_survives_when_split_pane_is_absent() {
         let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
         apply_pdf_selection(
@@ -7614,6 +7782,18 @@ second"
                 ],
             )
             .view_box(612.0, 792.0);
+            reader.outline = vec![
+                PdfOutlineEntry {
+                    title: "Chapter 1".into(),
+                    page: Some(0),
+                    depth: 0,
+                },
+                PdfOutlineEntry {
+                    title: "Section 1.1".into(),
+                    page: Some(1),
+                    depth: 1,
+                },
+            ];
             let mut secondary = PdfPaneState::default();
             secondary.loading = false;
             secondary.page_count = 3;
@@ -7629,6 +7809,8 @@ second"
         assert!(rt.find("pdf-page-primary").is_some());
         assert!(rt.find("pdf-text-layer-primary").is_some());
         assert!(rt.find("pdf-pane-primary").is_some());
+        assert!(rt.find("reader-outline").is_some());
+        assert!(rt.find("reader-outline-entry-1").is_some());
         assert!(rt.find("pdf-pane-secondary").is_some());
         assert!(rt.find("pdf-text-layer-secondary").is_some());
         assert!(rt.find("reader-focus-primary").is_some());

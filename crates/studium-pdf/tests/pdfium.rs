@@ -7,6 +7,12 @@ fn fixture() -> &'static Path {
         .leak()
 }
 
+fn outline_fixture() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/outline.pdf")
+        .leak()
+}
+
 fn engine_or_skip() -> Option<PdfiumEngine> {
     PdfiumEngine::availability().ok()?;
     Some(PdfiumEngine)
@@ -88,6 +94,35 @@ fn page_cache_evicts_by_memory_budget_and_recency() {
         "least recently used page was evicted"
     );
     assert!(cache.bytes() <= 32);
+}
+
+#[test]
+fn pdfium_extracts_hierarchical_outline_destinations() {
+    let Some(mut engine) = engine_or_skip() else {
+        eprintln!("skipping: PDFium is not available");
+        return;
+    };
+    let outline = engine.outline(outline_fixture()).unwrap();
+    assert_eq!(
+        outline,
+        vec![
+            studium_pdf::PdfOutlineEntry {
+                title: "Chapter 1".into(),
+                page: Some(0),
+                depth: 0,
+            },
+            studium_pdf::PdfOutlineEntry {
+                title: "Chapter 2".into(),
+                page: Some(1),
+                depth: 0,
+            },
+            studium_pdf::PdfOutlineEntry {
+                title: "Section 2.1".into(),
+                page: Some(1),
+                depth: 1,
+            },
+        ]
+    );
 }
 
 #[test]

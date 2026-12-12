@@ -65,12 +65,20 @@ pub struct PdfPageSize {
     pub height: f32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PdfOutlineEntry {
+    pub title: String,
+    pub page: Option<u32>,
+    pub depth: u32,
+}
+
 pub trait PdfEngine {
     fn page_count(&mut self, path: &Path) -> Result<u32>;
     fn page_size(&mut self, path: &Path, page: u32) -> Result<PdfPageSize>;
     fn extract_text(&mut self, path: &Path, page: u32) -> Result<String>;
     fn extract_text_positions(&mut self, path: &Path, page: u32) -> Result<Vec<PdfTextGlyph>>;
     fn render_page(&mut self, path: &Path, page: u32, target_width: u32) -> Result<PdfPageImage>;
+    fn outline(&mut self, path: &Path) -> Result<Vec<PdfOutlineEntry>>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -335,6 +343,37 @@ fn shared_pdfium() -> Result<&'static Pdfium> {
         .map_err(PdfError::Unavailable)
 }
 
+fn append_outline_node(bookmark: &PdfBookmark<'_>, depth: u32, entries: &mut Vec<PdfOutlineEntry>) {
+    if depth > 32 {
+        return;
+    }
+    if let Some(title) = bookmark.title().filter(|title| !title.trim().is_empty()) {
+        entries.push(PdfOutlineEntry {
+            title,
+            page: bookmark
+                .destination()
+                .and_then(|destination| destination.page_index().ok())
+                .and_then(|page| u32::try_from(page).ok()),
+            depth,
+        });
+    }
+    if let Some(child) = bookmark.first_child() {
+        append_outline_siblings(Some(child), depth + 1, entries);
+    }
+}
+
+fn append_outline_siblings(
+    mut current: Option<PdfBookmark<'_>>,
+    depth: u32,
+    entries: &mut Vec<PdfOutlineEntry>,
+) {
+    while let Some(bookmark) = current {
+        let next = bookmark.next_sibling();
+        append_outline_node(&bookmark, depth, entries);
+        current = next;
+    }
+}
+
 impl PdfEngine for PdfiumEngine {
     fn page_count(&mut self, path: &Path) -> Result<u32> {
         let document = Self::pdfium()?.load_pdf_from_file(path, None)?;
@@ -420,6 +459,13 @@ impl PdfEngine for PdfiumEngine {
             height: bitmap.height() as u32,
             rgba: bitmap.as_rgba_bytes(),
         })
+    }
+
+    fn outline(&mut self, path: &Path) -> Result<Vec<PdfOutlineEntry>> {
+        let document = Self::pdfium()?.load_pdf_from_file(path, None)?;
+        let mut entries = Vec::new();
+        append_outline_siblings(document.bookmarks().root(), 0, &mut entries);
+        Ok(entries)
     }
 }
 

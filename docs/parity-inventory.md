@@ -92,13 +92,13 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 
 | Area | Behavior | Status |
 | --- | --- | --- |
-| Rendering | Pages render asynchronously without blocking library or metadata interaction | inventory |
+| Rendering | Pages render asynchronously through latest-wins background work without blocking library or metadata interaction; incremental/continuous rendering remains inventory | scenario |
 | Zoom | Zoom in/out, fit width, fit page, actual size and smooth trackpad zoom preserve focal point | inventory |
 | Scrolling | Continuous scroll, page scroll, keyboard navigation and split panes behave consistently | inventory |
 | Text layer | Selection, copying and search align with rendered glyphs | inventory |
 | PDF search | Visible matches paint byte-accurately and document-wide asynchronous search navigates matching pages | scenario |
 
-| Outline | Document outline navigates and reflects current page | inventory |
+| Outline | Hierarchical document outlines load asynchronously, render with depth, navigate destinations and reflect the current page | scenario |
 | Thumbnails | Page thumbnails render lazily and cache independently | inventory |
 | Annotations | Highlight, underline, ink, text, image and note annotations render and edit at content coordinates | inventory |
 | Annotation inspection | Text-note, highlight and underline annotations list page excerpts or positions, autosave comments, appear as attachment children and delete cleanly | scenario |

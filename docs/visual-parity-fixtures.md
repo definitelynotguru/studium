@@ -67,6 +67,7 @@ Required surfaces:
 - `reader-search-go` / `reader-search-next`: document-wide search execution and hit navigation
 - `reader-text-note`: click-to-place text annotation mode
 - `reader-status`: loading/search/selection/status feedback
+- `reader-outline` / `reader-outline-entry-N`: hierarchical asynchronous document-outline navigation
 
 Behavioral fixtures extending this baseline:
 
@@ -80,6 +81,8 @@ Behavioral fixtures extending this baseline:
 - `text_annotation_creation_persists_position_and_child_link` verifies coordinate conversion, atomic persistence and hierarchy linking
 - `annotation_color_change_persists_and_updates_visuals` verifies preset color persistence and overlay repainting
 - `deleting_annotation_rebuilds_page_visuals` verifies annotation deletion updates highlight/underline overlays
+- `pdfium_extracts_hierarchical_outline_destinations` verifies real outline titles, nesting and page destinations
+- `pdf_outline_results_populate_sidebar_model_and_navigate_active_pane` verifies outline application and destination navigation
 
 ## Golden-image policy
 
