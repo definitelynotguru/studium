@@ -29,7 +29,8 @@ Behavioral fixtures extending this baseline:
 - `collection-new-name`/`collection-create` verify native collection creation controls.
 - `collection_membership_targets_parent_for_child_rows` verifies membership operations target bibliographic parents rather than child notes/attachments.
 - `detail_pane_renders_attachment_and_note_sections` verifies attachment and note visibility plus mounted metadata, creator and tag editors.
-- `creator_editor_syncs_and_persists_people_and_organizations` verifies person/organization creator editing and removal state transitions.
+- `creator-mode-N` / `creator-up-N` / `creator-down-N`: creator mode and ordering controls
+- `creator_editor_syncs_and_persists_people_and_organizations` verifies person/organization creator editing, ordering, mode conversion and removal state transitions.
 - `tag_editor_adds_deduplicates_and_removes_tags` verifies tag editing behavior.
 - `new-item`, `new-child-note`, `import-pdf` and `trash-selected` verify native library mutation controls mount in the main toolbar.
 - `metadata_editor_syncs_when_selection_changes` verifies editor state is per selected item.

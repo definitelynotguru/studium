@@ -53,7 +53,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Item type editing | Bibliographic item types can change through CLI, typed commands and a native scrollable type picker while attachment/note/annotation backing kinds remain protected; type-specific field migration remains inventory | scenario |
 | Metadata editor | Type-aware field list updates on item-kind changes and validates input | inventory |
 | Creator editing | Add/remove creators and edit person names, organization names and roles in-place through the shared command executor | scenario |
-| Creator ordering/modes | Reorder creators and switch person/organization modes without manual field rewriting | inventory |
+| Creator ordering/modes | Creators reorder through native up/down controls and switch person/organization modes with name-carrying conversion; drag reordering and complete role-picker ergonomics remain inventory | scenario |
 | Tag editing | Add, deduplicate and remove tags in-place through the shared command executor | scenario |
 | Tag selector/filter | Tags in the current view list with counts, toggle cumulatively with AND semantics, clear and compose with collection/search filters; autocomplete, color assignment, automatic-tag controls and context actions remain inventory | scenario |
 | Notes list | Child notes display with previews and open into the backing note editor from clickable detail rows; manual ordering remains inventory | scenario |

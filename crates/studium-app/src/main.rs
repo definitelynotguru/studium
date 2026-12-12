@@ -47,28 +47,42 @@ struct NoteEditorState {
     body: TextEdit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CreatorNameMode {
+    Person,
+    Organization,
+}
+
 struct CreatorRowEditor {
     first: TextEdit,
     last: TextEdit,
     organization: TextEdit,
     role: TextEdit,
+    mode: CreatorNameMode,
 }
 
 impl CreatorRowEditor {
     fn from_creator(creator: &studium_core::Creator) -> Self {
-        let (first, last, organization) = match &creator.name {
-            studium_core::CreatorName::Person { first, last } => {
-                (first.clone(), last.clone(), String::new())
-            }
-            studium_core::CreatorName::Organization { name } => {
-                (String::new(), String::new(), name.clone())
-            }
+        let (first, last, organization, mode) = match &creator.name {
+            studium_core::CreatorName::Person { first, last } => (
+                first.clone(),
+                last.clone(),
+                String::new(),
+                CreatorNameMode::Person,
+            ),
+            studium_core::CreatorName::Organization { name } => (
+                String::new(),
+                String::new(),
+                name.clone(),
+                CreatorNameMode::Organization,
+            ),
         };
         Self {
             first: TextEdit::new(first),
             last: TextEdit::new(last),
             organization: TextEdit::new(organization),
             role: TextEdit::new(creator.role.as_str()),
+            mode,
         }
     }
 
@@ -78,6 +92,7 @@ impl CreatorRowEditor {
             last: TextEdit::default(),
             organization: TextEdit::default(),
             role: TextEdit::new("author"),
+            mode: CreatorNameMode::Person,
         }
     }
 }
@@ -5457,18 +5472,21 @@ fn editor_creators(s: &State) -> Result<Vec<studium_core::Creator>, String> {
         let organization = row.organization.text.trim();
         let first = row.first.text.trim();
         let last = row.last.text.trim();
-        if organization.is_empty() && first.is_empty() && last.is_empty() {
+        let empty = match row.mode {
+            CreatorNameMode::Organization => organization.is_empty(),
+            CreatorNameMode::Person => first.is_empty() && last.is_empty(),
+        };
+        if empty {
             continue;
         }
-        let name = if !organization.is_empty() {
-            studium_core::CreatorName::Organization {
+        let name = match row.mode {
+            CreatorNameMode::Organization => studium_core::CreatorName::Organization {
                 name: organization.to_owned(),
-            }
-        } else {
-            studium_core::CreatorName::Person {
+            },
+            CreatorNameMode::Person => studium_core::CreatorName::Person {
                 first: first.to_owned(),
                 last: last.to_owned(),
-            }
+            },
         };
         name.validate().map_err(|error| error.to_string())?;
         let role_text = row.role.text.trim();
@@ -5517,6 +5535,48 @@ fn remove_creator_row(s: &mut State, index: usize) {
     }
 }
 
+fn move_creator_row(s: &mut State, index: usize, delta: i32) {
+    let len = s.creator_editor.rows.len();
+    let Some(target) = index.checked_add_signed(delta as isize) else {
+        return;
+    };
+    if target >= len {
+        return;
+    }
+    s.creator_editor.rows.swap(index, target);
+    persist_creator_rows(s);
+}
+
+fn toggle_creator_name_mode(s: &mut State, index: usize) {
+    let Some(row) = s.creator_editor.rows.get_mut(index) else {
+        return;
+    };
+    match row.mode {
+        CreatorNameMode::Person => {
+            if row.organization.text.trim().is_empty() {
+                let first = row.first.text.trim();
+                let last = row.last.text.trim();
+                let combined = if first.is_empty() {
+                    last.to_owned()
+                } else if last.is_empty() {
+                    first.to_owned()
+                } else {
+                    format!("{first} {last}")
+                };
+                row.organization.text = combined;
+            }
+            row.mode = CreatorNameMode::Organization;
+        }
+        CreatorNameMode::Organization => {
+            if row.first.text.trim().is_empty() && row.last.text.trim().is_empty() {
+                row.last.text = row.organization.text.trim().to_owned();
+            }
+            row.mode = CreatorNameMode::Person;
+        }
+    }
+    persist_creator_rows(s);
+}
+
 fn creator_editor_section(state: &State, text_color: Color, secondary: Color, border: Color) -> El {
     let mut section = col()
         .key("detail-Creators")
@@ -5524,61 +5584,115 @@ fn creator_editor_section(state: &State, text_color: Color, secondary: Color, bo
         .gap(4.0)
         .child(text("Creators").font(type_::LABEL).color(secondary));
     for (index, row_state) in state.creator_editor.rows.iter().enumerate() {
+        let mut name_row = row()
+            .key(format!("creator-name-row-{index}"))
+            .w_full()
+            .gap(4.0);
+        match row_state.mode {
+            CreatorNameMode::Person => {
+                name_row = name_row
+                    .child(creator_input(
+                        index,
+                        "first",
+                        "First",
+                        &row_state.first,
+                        88.0,
+                        text_color,
+                        secondary,
+                        border,
+                    ))
+                    .child(creator_input(
+                        index,
+                        "last",
+                        "Last",
+                        &row_state.last,
+                        88.0,
+                        text_color,
+                        secondary,
+                        border,
+                    ));
+            }
+            CreatorNameMode::Organization => {
+                name_row = name_row.child(creator_input(
+                    index,
+                    "organization",
+                    "Organization",
+                    &row_state.organization,
+                    180.0,
+                    text_color,
+                    secondary,
+                    border,
+                ));
+            }
+        }
+        name_row = name_row.child(creator_input(
+            index,
+            "role",
+            "Role",
+            &row_state.role,
+            70.0,
+            text_color,
+            secondary,
+            border,
+        ));
         section = section.child(
             col()
                 .key(format!("creator-row-{index}"))
                 .w_full()
                 .gap(3.0)
+                .child(name_row)
                 .child(
                     row()
-                        .w_full()
-                        .gap(4.0)
-                        .child(creator_input(
-                            index,
-                            "first",
-                            "First",
-                            &row_state.first,
-                            88.0,
-                            text_color,
-                            secondary,
-                            border,
-                        ))
-                        .child(creator_input(
-                            index,
-                            "last",
-                            "Last",
-                            &row_state.last,
-                            88.0,
-                            text_color,
-                            secondary,
-                            border,
-                        ))
-                        .child(creator_input(
-                            index,
-                            "role",
-                            "Role",
-                            &row_state.role,
-                            70.0,
-                            text_color,
-                            secondary,
-                            border,
-                        )),
-                )
-                .child(
-                    row()
+                        .key(format!("creator-controls-{index}"))
                         .w_full()
                         .gap(4.0)
                         .center_y()
-                        .child(creator_input(
-                            index,
-                            "organization",
-                            "Organization (overrides person)",
-                            &row_state.organization,
-                            194.0,
-                            text_color,
-                            secondary,
-                            border,
-                        ))
+                        .child(
+                            row()
+                                .key(format!("creator-mode-{index}"))
+                                .role("button")
+                                .label("Switch creator between person and organization")
+                                .h(24.0)
+                                .px(7.0)
+                                .center()
+                                .radius(radius::SM)
+                                .fill(secondary.alpha(0.12))
+                                .child(
+                                    text(match row_state.mode {
+                                        CreatorNameMode::Person => "Person",
+                                        CreatorNameMode::Organization => "Organization",
+                                    })
+                                    .font(type_::LABEL)
+                                    .color(text_color),
+                                )
+                                .on_press(move |s: &mut State| toggle_creator_name_mode(s, index)),
+                        )
+                        .child(
+                            row()
+                                .key(format!("creator-up-{index}"))
+                                .role("button")
+                                .label("Move creator earlier")
+                                .h(24.0)
+                                .px(7.0)
+                                .center()
+                                .radius(radius::SM)
+                                .fill(secondary.alpha(0.12))
+                                .child(text("↑").font(type_::LABEL).color(text_color))
+                                .on_press(move |s: &mut State| move_creator_row(s, index, -1)),
+                        )
+                        .child(
+                            row()
+                                .key(format!("creator-down-{index}"))
+                                .role("button")
+                                .label("Move creator later")
+                                .h(24.0)
+                                .px(7.0)
+                                .center()
+                                .radius(radius::SM)
+                                .fill(secondary.alpha(0.12))
+                                .child(text("↓").font(type_::LABEL).color(text_color))
+                                .on_press(move |s: &mut State| move_creator_row(s, index, 1)),
+                        )
                         .child(
                             row()
                                 .key(format!("creator-remove-{index}"))
@@ -8004,15 +8118,50 @@ mod tests {
         persist_creator_rows(&mut state);
         assert_eq!(state.items[0].creators[0].name.display(), "Hopper, Grace");
         add_creator_row(&mut state);
+        toggle_creator_name_mode(&mut state, 1);
         state.creator_editor.rows[1].organization.text = "ACM".into();
         persist_creator_rows(&mut state);
         assert_eq!(state.items[0].creators.len(), 2);
         assert_eq!(state.items[0].creators[1].name.display(), "ACM");
         assert_eq!(state.items[0].creators[1].order, 1);
-        remove_creator_row(&mut state, 0);
+        move_creator_row(&mut state, 1, -1);
+        assert_eq!(state.items[0].creators[0].name.display(), "ACM");
+        assert_eq!(state.items[0].creators[0].order, 0);
+        toggle_creator_name_mode(&mut state, 0);
+        assert_eq!(
+            state.items[0].creators[0].name,
+            studium_core::CreatorName::Person {
+                first: String::new(),
+                last: "ACM".into()
+            }
+        );
+        toggle_creator_name_mode(&mut state, 0);
+        assert_eq!(
+            state.items[0].creators[0].name,
+            studium_core::CreatorName::Organization { name: "ACM".into() }
+        );
+        remove_creator_row(&mut state, 1);
         assert_eq!(state.items[0].creators.len(), 1);
         assert_eq!(state.items[0].creators[0].name.display(), "ACM");
         assert_eq!(state.creator_editor.item_id, Some(item_id));
+    }
+
+    #[test]
+    fn creator_mode_and_order_controls_are_structurally_present() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        item.creators
+            .push(studium_core::Creator::person("Ada", "Lovelace", 0));
+        state.items = vec![item];
+        state.selected = 0;
+        state.sync_creator_editor();
+        let mut rt = Runtime::new(state, view, (1180.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("creator-mode-0").is_some());
+        assert!(rt.find("creator-up-0").is_some());
+        assert!(rt.find("creator-down-0").is_some());
     }
 
     #[test]
