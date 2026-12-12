@@ -10568,10 +10568,14 @@ fn creator_editor_section(state: &State, text_color: Color, secondary: Color, bo
 }
 
 fn add_tag_to_selected(s: &mut State) {
+    add_tag_to_selected_with(s, None);
+}
+
+fn add_tag_to_selected_with(s: &mut State, tag_override: Option<String>) {
     let Some(item_id) = s.tag_editor.item_id else {
         return;
     };
-    let tag = s.tag_editor.new_tag.text.trim().to_owned();
+    let tag = tag_override.unwrap_or_else(|| s.tag_editor.new_tag.text.trim().to_owned());
     if tag.is_empty() {
         return;
     }
@@ -10662,7 +10666,7 @@ fn tag_editor_section(
                 ),
         );
     }
-    section.child(
+    let mut section = section.child(
         row()
             .key("tag-add-row")
             .w_full()
@@ -10698,7 +10702,54 @@ fn tag_editor_section(
                     .child(text("Add").font(type_::LABEL).color(text_color))
                     .on_press(|s: &mut State| add_tag_to_selected(s)),
             ),
-    )
+    );
+    let query = state.tag_editor.new_tag.text.trim().to_lowercase();
+    if !query.is_empty() {
+        if let Some(editing) = state.tag_editor.item_id {
+            let existing: BTreeSet<String> = state
+                .items
+                .iter()
+                .filter(|item| !item.deleted)
+                .flat_map(|item| item.tags.iter().cloned())
+                .collect();
+            let current: Vec<String> = state
+                .items
+                .iter()
+                .find(|item| item.id == editing)
+                .map(|item| item.tags.iter().cloned().collect())
+                .unwrap_or_default();
+            let mut matches: Vec<String> = existing
+                .iter()
+                .filter(|tag| {
+                    tag.to_lowercase().contains(&query)
+                        && **tag != state.tag_editor.new_tag.text.trim()
+                        && !current.contains(tag)
+                })
+                .cloned()
+                .collect();
+            matches.sort();
+            matches.truncate(5);
+            for (index, tag) in matches.into_iter().enumerate() {
+                let applied = tag.clone();
+                section = section.child(
+                    row()
+                        .key(format!("tag-suggestion-{index}"))
+                        .role("button")
+                        .label(format!("Apply tag suggestion {tag}"))
+                        .h(24.0)
+                        .px(8.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(secondary.alpha(0.12))
+                        .child(text(tag).font(type_::LABEL).color(text_color))
+                        .on_press(move |s: &mut State| {
+                            add_tag_to_selected_with(s, Some(applied.clone()))
+                        }),
+                );
+            }
+        }
+    }
+    section
 }
 
 fn add_related_item_from_editor(s: &mut State) {
@@ -16493,6 +16544,32 @@ mod tests {
         assert!(rt.find("creator-mode-0").is_some());
         assert!(rt.find("creator-up-0").is_some());
         assert!(rt.find("creator-down-0").is_some());
+    }
+
+    #[test]
+    fn tag_input_suggests_and_applies_existing_tags() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let mut item_a = Item::new(library, ItemKind::JournalArticle);
+        item_a.set_field("title", "Paper A").unwrap();
+        let mut item_b = Item::new(library, ItemKind::JournalArticle);
+        item_b.set_field("title", "Paper B").unwrap();
+        let _ = item_b.add_tag("rust".to_owned());
+        let _ = item_b.add_tag("systems".to_owned());
+        state.items = vec![item_a, item_b];
+        state.selected = 0;
+        state.sync_tag_editor();
+        state.tag_editor.new_tag.text = "ru".into();
+        let mut rt = Runtime::new(state, view, (1180.0, 1400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("tag-suggestion-0").is_some());
+        assert!(rt.find("tag-suggestion-1").is_none());
+        rt.click("tag-suggestion-0");
+        rt.frame(0.1);
+        rt.update(|s: &mut State, _| {
+            assert!(s.items[0].tags.contains("rust"));
+            assert!(s.tag_editor.new_tag.text.is_empty());
+        });
     }
 
     #[test]
