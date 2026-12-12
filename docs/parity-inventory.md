@@ -117,9 +117,9 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Area | Behavior | Status |
 | --- | --- | --- |
 | EPUB navigation | EPUB archives import as book items with metadata/creators/full-text indexing, open into a native reading surface rendering spine sections as continuous paragraphs with adjustable text size, close control, scroll-fraction position persistence across close/reopen and full reader-tab integration (tabs register, park with loaded state, reactivate without re-parsing and close through the shared strip); text selections create persistent highlight annotations through the shared annotation model, rendering inline as byte-accurate span backgrounds per paragraph (creation and exact-range deletion through the adaptive highlight control are covered end-to-end; comment editing remains inventory); exact position fidelity and spacing/theme controls remain inventory | partial |
-| Snapshot rendering | Archived pages render faithfully offline | inventory |
-| Annotations | Location-stable annotations survive reflow where possible | inventory |
-| Text search | Search finds and navigates matches across document structure | inventory |
+| Snapshot rendering | Archived pages render offline in a readable-text surface sharing the ebook reader; faithful visual fidelity remains inventory | partial |
+| Annotations | Highlights create, persist, render inline and delete through exact-range selection in both EPUB and snapshot surfaces through the shared annotation model; location stability across reflow and comment editing remain inventory | partial |
+| Text search | Search finds and navigates matches across document structure with counts, highlighting and wraparound | scenario |
 
 ## Import and identifier lookup
 
