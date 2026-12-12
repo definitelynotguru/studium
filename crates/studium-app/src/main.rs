@@ -5,11 +5,13 @@ use rune::{
     AppSpec, Color, Cx, El, Latest, Live, Pixels, PositionedText, ScrollSpec, TextEdit,
     TextHighlight, Tx, col, el, positioned_text, row, text, text_input,
 };
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use studium_core::{
-    Annotation, AnnotationKind, Attachment, Collection, Item, ItemId, ItemKind, Note, Workspace,
+    Annotation, AnnotationKind, Attachment, ChildItemKind, ChildItemLink, Collection, Item, ItemId,
+    ItemKind, Note, Workspace,
 };
 use studium_pdf::{PageImageCache, PdfEngine, PdfPageImage, PdfTextGlyph, PdfiumEngine};
 use studium_store::Store;
@@ -32,6 +34,8 @@ struct State {
     graph_nodes: Vec<GraphNodeView>,
     selected_attachments: Vec<Attachment>,
     selected_notes: Vec<Note>,
+    child_links: Vec<ChildItemLink>,
+    expanded_items: BTreeSet<ItemId>,
 }
 
 #[derive(Debug, Clone)]
@@ -156,20 +160,10 @@ impl State {
         if let Some(parent) = db.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let (items, workspaces, collections, status) = match Store::open(db) {
+        let (items, workspaces, collections, child_links, status) = match Store::open(db) {
             Ok(store) => {
-                let items = match store.list_items(10_000) {
-                    Ok(mut items) => {
-                        items.retain(|item| {
-                            !matches!(
-                                item.kind,
-                                ItemKind::Annotation | ItemKind::Attachment | ItemKind::Note
-                            )
-                        });
-                        items
-                    }
-                    Err(_) => Vec::new(),
-                };
+                let items = store.list_items(10_000).unwrap_or_default();
+                let child_links = store.child_item_links().unwrap_or_default();
                 let (workspaces, collections) = store
                     .ensure_library("My Library")
                     .and_then(|library_id| {
@@ -180,9 +174,16 @@ impl State {
                     })
                     .unwrap_or_default();
                 let count = items.len();
-                (items, workspaces, collections, format!("{count} items"))
+                (
+                    items,
+                    workspaces,
+                    collections,
+                    child_links,
+                    format!("{count} items"),
+                )
             }
             Err(error) => (
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
@@ -204,6 +205,8 @@ impl State {
             graph_nodes: Vec::new(),
             selected_attachments: Vec::new(),
             selected_notes: Vec::new(),
+            expanded_items: child_links.iter().map(|link| link.parent_item_id).collect(),
+            child_links,
         };
         state.refresh_graph_context();
         state
@@ -272,33 +275,149 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LibraryRow {
+    item_index: usize,
+    depth: usize,
+    has_children: bool,
+}
+
+fn library_rows(
+    items: &[Item],
+    links: &[ChildItemLink],
+    collection_items: Option<&BTreeSet<ItemId>>,
+    query: &str,
+    expanded: &BTreeSet<ItemId>,
+) -> Vec<LibraryRow> {
+    let mut rows = Vec::new();
+    for (item_index, item) in items.iter().enumerate() {
+        if matches!(
+            item.kind,
+            ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+        ) {
+            continue;
+        }
+        if let Some(member_ids) = collection_items {
+            if !member_ids.contains(&item.id) {
+                continue;
+            }
+        }
+        if !query.is_empty() && !subtree_matches(items, links, item.id, query, 0) {
+            continue;
+        }
+        let has_children = links.iter().any(|link| link.parent_item_id == item.id);
+        rows.push(LibraryRow {
+            item_index,
+            depth: 0,
+            has_children,
+        });
+        if expanded.contains(&item.id) {
+            append_child_rows(items, links, item.id, query, expanded, 1, &mut rows);
+        }
+    }
+    rows
+}
+
+fn append_child_rows(
+    items: &[Item],
+    links: &[ChildItemLink],
+    parent_id: ItemId,
+    query: &str,
+    expanded: &BTreeSet<ItemId>,
+    depth: usize,
+    rows: &mut Vec<LibraryRow>,
+) {
+    if depth > 16 {
+        return;
+    }
+    let mut children = links
+        .iter()
+        .filter(|link| link.parent_item_id == parent_id)
+        .filter_map(|link| {
+            items
+                .iter()
+                .position(|item| item.id == link.child_item_id)
+                .map(|index| (index, link.clone()))
+        })
+        .collect::<Vec<_>>();
+    children.sort_by_key(|(index, _)| items[*index].title().to_lowercase());
+    for (item_index, _) in children {
+        if !query.is_empty() && !subtree_matches(items, links, items[item_index].id, query, depth) {
+            continue;
+        }
+        let has_children = links
+            .iter()
+            .any(|link| link.parent_item_id == items[item_index].id);
+        rows.push(LibraryRow {
+            item_index,
+            depth,
+            has_children,
+        });
+        if expanded.contains(&items[item_index].id) {
+            append_child_rows(
+                items,
+                links,
+                items[item_index].id,
+                query,
+                expanded,
+                depth + 1,
+                rows,
+            );
+        }
+    }
+}
+
+fn subtree_matches(
+    items: &[Item],
+    links: &[ChildItemLink],
+    item_id: ItemId,
+    query: &str,
+    depth: usize,
+) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    let Some(item) = items.iter().find(|item| item.id == item_id) else {
+        return false;
+    };
+    if item_matches_query(item, query) {
+        return true;
+    }
+    links
+        .iter()
+        .filter(|link| link.parent_item_id == item_id)
+        .any(|link| subtree_matches(items, links, link.child_item_id, query, depth + 1))
+}
+
+fn item_matches_query(item: &Item, query: &str) -> bool {
+    query.is_empty()
+        || item.title().to_lowercase().contains(query)
+        || item
+            .creators
+            .iter()
+            .any(|creator| creator.name.display().to_lowercase().contains(query))
+        || item
+            .tags
+            .iter()
+            .any(|tag| tag.to_lowercase().contains(query))
+}
+
 fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
     let accent = tok::accent(0, dark);
     let query = s.filter.text.trim().to_lowercase();
-    let filtered = s
-        .items
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| {
-            let in_collection = s
-                .selected_collection
-                .and_then(|index| s.collections.get(index))
-                .map_or(true, |collection| collection.item_ids.contains(&item.id));
-            in_collection
-                && (query.is_empty()
-                    || item.title().to_lowercase().contains(&query)
-                    || item
-                        .creators
-                        .iter()
-                        .any(|creator| creator.name.display().to_lowercase().contains(&query))
-                    || item
-                        .tags
-                        .iter()
-                        .any(|tag| tag.to_lowercase().contains(&query)))
-        })
-        .collect::<Vec<_>>();
+    let collection_items = s
+        .selected_collection
+        .and_then(|index| s.collections.get(index))
+        .map(|collection| &collection.item_ids);
+    let visible_rows = library_rows(
+        &s.items,
+        &s.child_links,
+        collection_items,
+        &query,
+        &s.expanded_items,
+    );
 
     let search = text_input(&s.filter, type_::BODY)
         .key("search")
@@ -388,7 +507,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 })
                 .child(text("My Library").font(type_::BODY).color(t.text).grow(1.0))
                 .child(
-                    text(filtered.len().to_string())
+                    text(visible_rows.len().to_string())
                         .font(type_::LABEL)
                         .color(t.text_secondary),
                 ),
@@ -520,8 +639,11 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         );
 
     let mut rows = col().key("items").w_full().gap(1.0);
-    for (row_index, (item_index, item)) in filtered.iter().enumerate() {
-        let item_index = *item_index;
+    for (row_index, library_row) in visible_rows.iter().enumerate() {
+        let item_index = library_row.item_index;
+        let Some(item) = s.items.get(item_index) else {
+            continue;
+        };
         let selected = item_index == s.selected;
         let creators = item
             .creators
@@ -541,23 +663,64 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             t.bg
         };
+        let expanded = s.expanded_items.contains(&item.id);
+        let item_id = item.id;
+        let kind_marker = match item.kind {
+            ItemKind::Attachment => "PDF",
+            ItemKind::Note => "Note",
+            _ => "",
+        };
+        let title = if kind_marker.is_empty() {
+            item.title()
+        } else {
+            format!("[{kind_marker}] {}", item.title())
+        };
+        let mut row_content = row()
+            .key(format!("item-{item_index}"))
+            .role("row")
+            .label(item.title())
+            .w_full()
+            .h(30.0)
+            .pl(12.0 + library_row.depth as f32 * 18.0)
+            .pr(12.0)
+            .gap(8.0)
+            .center_y()
+            .fill(fill)
+            .on_press(move |s: &mut State| {
+                s.selected = item_index;
+                s.refresh_graph_context();
+            });
+        if library_row.has_children {
+            row_content = row_content.child(
+                row()
+                    .key(format!("item-toggle-{item_index}"))
+                    .role("button")
+                    .label("Toggle child rows")
+                    .w(18.0)
+                    .h(20.0)
+                    .center()
+                    .on_press(move |s: &mut State| {
+                        if !s.expanded_items.remove(&item_id) {
+                            s.expanded_items.insert(item_id);
+                        }
+                    })
+                    .child(
+                        text(if expanded { "▾" } else { "▸" })
+                            .font(type_::LABEL)
+                            .color(t.text_secondary),
+                    ),
+            );
+        } else {
+            row_content = row_content.child(
+                el().key(format!("item-spacer-{item_index}"))
+                    .w(18.0)
+                    .h(20.0),
+            );
+        }
         rows = rows.child(
-            row()
-                .key(format!("item-{item_index}"))
-                .role("row")
-                .label(item.title())
-                .w_full()
-                .h(30.0)
-                .px(12.0)
-                .gap(10.0)
-                .center_y()
-                .fill(fill)
-                .on_press(move |s: &mut State| {
-                    s.selected = item_index;
-                    s.refresh_graph_context();
-                })
+            row_content
                 .child(
-                    text(item.title())
+                    text(title)
                         .font(type_::BODY)
                         .color(t.text)
                         .grow(1.0)
@@ -573,7 +736,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(text(date).font(type_::BODY).color(t.text_secondary).w(72.0)),
         );
     }
-    if filtered.is_empty() {
+    if visible_rows.is_empty() {
         rows = rows.child(
             el().key("empty-items").w_full().h(160.0).center().child(
                 text("No items match this view")
@@ -1425,7 +1588,7 @@ fn open_selected_reader(s: &mut State) {
         s.status = "The selected item has no PDF attachment".to_owned();
         return;
     };
-    let item_id = item.id;
+    let item_id = attachment.parent_item_id.unwrap_or(item.id);
     let attachment_item_id = attachment.item_id;
     s.reader = Some(ReaderState::new(
         item_id,
@@ -1923,6 +2086,67 @@ mod tests {
         assert!(rt.find("collection-0").is_some());
         assert!(rt.find("item-0").is_some());
         assert!(rt.find("item-1").is_none());
+    }
+
+    #[test]
+    fn hierarchical_rows_include_searchable_children_and_collapse() {
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::JournalArticle);
+        parent.set_field("title", "Memory safety").unwrap();
+        let mut pdf = Item::new(library, ItemKind::Attachment);
+        pdf.set_field("title", "Full text PDF").unwrap();
+        let mut note = Item::new(library, ItemKind::Note);
+        note.set_field("title", "Zebra evidence").unwrap();
+        let items = vec![parent, pdf, note];
+        let links = vec![
+            ChildItemLink {
+                child_item_id: items[1].id,
+                parent_item_id: items[0].id,
+                kind: ChildItemKind::Attachment,
+            },
+            ChildItemLink {
+                child_item_id: items[2].id,
+                parent_item_id: items[0].id,
+                kind: ChildItemKind::Note,
+            },
+        ];
+        let expanded = [items[0].id].into_iter().collect::<BTreeSet<_>>();
+        let rows = library_rows(&items, &links, None, "", &expanded);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].depth, 0);
+        assert!(rows[0].has_children);
+        assert_eq!(rows[1].depth, 1);
+        assert_eq!(rows[2].depth, 1);
+
+        let rows = library_rows(&items, &links, None, "zebra", &expanded);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].item_index, 2);
+
+        let collapsed = BTreeSet::new();
+        let rows = library_rows(&items, &links, None, "", &collapsed);
+        assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn item_tree_renders_child_rows_with_indentation_keys() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::JournalArticle);
+        parent.set_field("title", "Memory safety").unwrap();
+        let mut pdf = Item::new(library, ItemKind::Attachment);
+        pdf.set_field("title", "Full text PDF").unwrap();
+        state.child_links = vec![ChildItemLink {
+            child_item_id: pdf.id,
+            parent_item_id: parent.id,
+            kind: ChildItemKind::Attachment,
+        }];
+        state.expanded_items = [parent.id].into_iter().collect();
+        state.items = vec![parent, pdf];
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("item-0").is_some());
+        assert!(rt.find("item-toggle-0").is_some());
+        assert!(rt.find("item-1").is_some());
     }
 
     #[test]

@@ -4,10 +4,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use studium_core::{
-    Annotation, AnnotationKind, Attachment, AttachmentId, AttachmentLinkMode, Collection,
-    CollectionId, CreatorName, CreatorRole, ExternalWork, GraphEdge, Item, ItemId, ItemKind,
-    LibraryCommand, LibraryEvent, LibraryId, MetadataValue, Note, Provenance, RelationshipKind,
-    Workspace, normalize_text,
+    Annotation, AnnotationKind, Attachment, AttachmentId, AttachmentLinkMode, ChildItemKind,
+    ChildItemLink, Collection, CollectionId, CreatorName, CreatorRole, ExternalWork, GraphEdge,
+    Item, ItemId, ItemKind, LibraryCommand, LibraryEvent, LibraryId, MetadataValue, Note,
+    Provenance, RelationshipKind, Workspace, normalize_text,
 };
 use thiserror::Error;
 
@@ -539,6 +539,35 @@ impl Store {
             attachments.push(row?);
         }
         Ok(attachments)
+    }
+
+    pub fn child_item_links(&self) -> Result<Vec<ChildItemLink>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT item_id, parent_item_id, 'attachment' AS kind FROM attachments WHERE parent_item_id IS NOT NULL
+             UNION ALL
+             SELECT item_id, parent_item_id, 'note' AS kind FROM notes WHERE parent_item_id IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut links = Vec::new();
+        for row in rows {
+            let (child, parent, kind) = row?;
+            links.push(ChildItemLink {
+                child_item_id: ItemId::parse(&child)?,
+                parent_item_id: ItemId::parse(&parent)?,
+                kind: if kind == "attachment" {
+                    ChildItemKind::Attachment
+                } else {
+                    ChildItemKind::Note
+                },
+            });
+        }
+        Ok(links)
     }
 
     pub fn upsert_note(&self, note: &Note) -> Result<()> {
@@ -1238,6 +1267,11 @@ mod tests {
             store.notes_for_item(document.id).unwrap()[0].plain_text,
             "Evidence matters"
         );
+        let child_links = store.child_item_links().unwrap();
+        assert_eq!(child_links.len(), 1);
+        assert_eq!(child_links[0].child_item_id, note_item.id);
+        assert_eq!(child_links[0].parent_item_id, document.id);
+        assert_eq!(child_links[0].kind, ChildItemKind::Note);
 
         let annotation = Annotation {
             id: annotation_item.id,

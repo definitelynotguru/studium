@@ -38,6 +38,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Selection | Single, multiple, discontiguous, keyboard and rubber-band selection preserve ordering semantics | inventory |
 | Drag/drop | Items drag into collections, onto parents, out as files or citation data according to payload type | inventory |
 | Context menu | Item actions reflect item kind, attachment availability, selection count and editable state | inventory |
+| Item hierarchy | Parent rows reveal child attachments and notes with indentation, expansion state and child-aware quick search | scenario |
 | Quick search | Search updates incrementally, handles empty state and preserves selection behavior | inventory |
 | Advanced search | Multi-condition boolean queries, field-specific operators and saved conversion | inventory |
 | Duplicate view | Duplicate candidates group, compare and merge without losing unique metadata/files | inventory |
