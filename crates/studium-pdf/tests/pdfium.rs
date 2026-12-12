@@ -264,3 +264,62 @@ fn rendered_pages_match_committed_goldens_when_engine_is_available() {
     assert_golden_render(&mut engine, fixture(), 0, 128, "text-page0-128");
     assert_golden_render(&mut engine, outline_fixture(), 0, 512, "outline-page0-512");
 }
+
+#[test]
+fn encrypted_pdfs_unlock_through_the_password_registry() {
+    let Some(mut engine) = engine_or_skip() else {
+        eprintln!("skipping: PDFium is not available");
+        return;
+    };
+    let copy =
+        std::env::temp_dir().join(format!("studium-pdf-encrypted-{}.pdf", std::process::id()));
+    std::fs::copy(fixture(), &copy).unwrap();
+    // encrypt a copy of the fixture with a user password
+    let mut document = lopdf::Document::load(&copy).unwrap();
+    document.trailer.set(
+        "ID",
+        lopdf::Object::Array(vec![
+            lopdf::Object::string_literal(b"STUDIUMTESTID01"),
+            lopdf::Object::string_literal(b"STUDIUMTESTID01"),
+        ]),
+    );
+    let version = lopdf::EncryptionVersion::V2 {
+        document: &document,
+        owner_password: "owner-secret",
+        user_password: "user-secret",
+        key_length: 128,
+        permissions: lopdf::Permissions::all(),
+    };
+    #[allow(deprecated)]
+    let state = lopdf::EncryptionState::try_from(version).unwrap();
+    document.encrypt(&state).unwrap();
+    let mut out = Vec::new();
+    document.save_to(&mut out).unwrap();
+    std::fs::write(&copy, out).unwrap();
+
+    assert!(
+        studium_pdf::pdf_needs_password(&copy),
+        "encrypted file reports a password requirement"
+    );
+    assert!(
+        engine.page_count(&copy).is_err(),
+        "locked file refuses operations"
+    );
+    assert!(
+        studium_pdf::set_pdf_password(&copy, "wrong-password").is_err(),
+        "wrong passwords are rejected"
+    );
+    assert!(
+        studium_pdf::pdf_needs_password(&copy),
+        "still locked after a wrong try"
+    );
+    studium_pdf::set_pdf_password(&copy, "user-secret").unwrap();
+    assert!(
+        !studium_pdf::pdf_needs_password(&copy),
+        "registered password unlocks transparently"
+    );
+    assert_eq!(engine.page_count(&copy).unwrap(), 1);
+    let text = engine.extract_text(&copy, 0).unwrap();
+    assert!(text.contains("Memory safety in systems research"));
+    let _ = std::fs::remove_file(&copy);
+}

@@ -204,6 +204,7 @@ struct State {
     selected_saved_search: Option<usize>,
     special_view: Option<LibrarySpecialView>,
     filter: TextEdit,
+    pdf_password_input: TextEdit,
     selected: usize,
     status: String,
     reader: Option<ReaderState>,
@@ -800,6 +801,7 @@ impl State {
             selected_saved_search: None,
             special_view: None,
             filter: TextEdit::default(),
+            pdf_password_input: TextEdit::default(),
             selected: 0,
             status,
             reader: None,
@@ -6301,6 +6303,52 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             t.card_border,
             accent,
         ));
+    }
+    if active.error.is_some() && studium_pdf::pdf_needs_password(&reader.path) {
+        pages = pages.child(
+            col()
+                .key("pdf-password-prompt")
+                .w(320.0)
+                .gap(8.0)
+                .padding(14.0)
+                .radius(radius::SM)
+                .fill(t.card)
+                .border(1.0, t.card_border)
+                .child(
+                    text("This PDF is password protected")
+                        .font(type_::TITLE)
+                        .color(t.text),
+                )
+                .child(
+                    text_input(&s.pdf_password_input, type_::BODY)
+                        .key("pdf-password-input")
+                        .label("PDF password")
+                        .placeholder("Password", t.text_secondary)
+                        .secure()
+                        .single_line()
+                        .color(t.text)
+                        .w_full()
+                        .h(30.0)
+                        .px(8.0)
+                        .radius(radius::SM)
+                        .border(1.0, t.card_border)
+                        .on_edit(|s: &mut State| &mut s.pdf_password_input)
+                        .on_submit(|s: &mut State, _| unlock_active_pdf(s)),
+                )
+                .child(
+                    row()
+                        .key("pdf-unlock")
+                        .role("button")
+                        .label("Unlock PDF")
+                        .h(28.0)
+                        .px(10.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(accent.alpha(0.2))
+                        .child(text("Unlock").font(type_::LABEL).color(t.text))
+                        .on_press(|s: &mut State| unlock_active_pdf(s)),
+                ),
+        );
     }
     pages = pages.child(pdf_pane_view(
         reader,
@@ -12215,6 +12263,39 @@ fn detail_section(label: &str, value: String, text_color: Color, secondary: Colo
         .gap(2.0)
         .child(text(label).font(type_::LABEL).color(secondary))
         .child(text(value).font(type_::BODY).color(text_color))
+}
+
+fn unlock_active_pdf(s: &mut State) {
+    let Some(reader) = s.reader.as_ref() else {
+        return;
+    };
+    let path = reader.path.clone();
+    let password = s.pdf_password_input.text.trim().to_owned();
+    if password.is_empty() {
+        s.status = "Enter the PDF password".to_owned();
+        return;
+    }
+    match studium_pdf::set_pdf_password(&path, &password) {
+        Ok(()) => {
+            s.pdf_password_input = TextEdit::default();
+            let pane_kind = s.reader.as_ref().map(|reader| reader.active_pane);
+            if let Some(reader) = s.reader.as_mut() {
+                reader.primary.error = None;
+                reader.primary.loading = true;
+                if let Some(pane) = reader.secondary.as_deref_mut() {
+                    pane.error = None;
+                    pane.loading = true;
+                }
+            }
+            if let Some(pane_kind) = pane_kind {
+                request_pdf_page(s, pane_kind);
+            }
+            s.status = "PDF unlocked".to_owned();
+        }
+        Err(_) => {
+            s.status = "Incorrect PDF password".to_owned();
+        }
+    }
 }
 
 fn open_ebook_reader(s: &mut State, attachment: &Attachment, fallback_parent: ItemId) {
@@ -21967,6 +22048,67 @@ second"
     }
 
     #[test]
+    fn snapshot_reader_shares_highlight_annotations() {
+        // snapshots reuse the ebook reading surface, so highlights work identically
+        let (path, mut state) = isolated_test_state("snapshot-highlights");
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::Webpage);
+        parent.set_field("title", "Page").unwrap();
+        let parent_id = parent.id;
+        let mut attachment_item = Item::new(library, ItemKind::Attachment);
+        attachment_item.set_field("title", "Snapshot").unwrap();
+        let attachment_id = attachment_item.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&parent).unwrap();
+            store.upsert_item(&attachment_item).unwrap();
+        }
+        state.items = vec![parent, attachment_item];
+        state.ebook = Some(EbookReaderState {
+            item_id: parent_id,
+            attachment_item_id: attachment_id,
+            path: PathBuf::from("snapshot.html"),
+            title: "Snapshot".into(),
+            sections: vec![studium_ebook::EpubSection {
+                order: 0,
+                href: "snapshot.html".into(),
+                text: "Archived page body text".into(),
+            }],
+            font_scale: 1.0,
+            loading: false,
+            error: None,
+            scroll_offset: Live::new(0.0),
+            scroll_max: Live::new(0.0),
+            scroll_fraction: 0.0,
+            pending_restore_fraction: None,
+            search: TextEdit::default(),
+            search_matches: Vec::new(),
+            search_cursor: None,
+            annotations: Vec::new(),
+            selection: Some(EbookSelection {
+                section_index: 0,
+                paragraph_index: 0,
+                start: 0,
+                end: 8,
+                text: "Archived".into(),
+            }),
+        });
+        create_ebook_highlight(&mut state);
+        assert_eq!(state.status, "Highlight saved");
+        assert_eq!(state.ebook.as_ref().unwrap().annotations.len(), 1);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store
+                .annotations_for_attachment(attachment_id)
+                .unwrap()
+                .len(),
+            1,
+            "snapshot highlight persists through the shared annotation model"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn ebook_highlight_without_selection_reports_guidance() {
         let mut state = State::default();
         state.ebook = Some(EbookReaderState {
@@ -22944,6 +23086,56 @@ second"
             Some(300.0),
             "paginated zoom leaves any previous anchor untouched"
         );
+    }
+
+    #[test]
+    fn encrypted_pdf_unlock_clears_error_and_reloads() {
+        // build an encrypted copy of the text fixture
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-pdf/tests/fixtures/text.pdf");
+        let copy =
+            std::env::temp_dir().join(format!("studium-app-encrypted-{}.pdf", std::process::id()));
+        std::fs::copy(&fixture, &copy).unwrap();
+        let mut document = lopdf::Document::load(&copy).unwrap();
+        document.trailer.set(
+            "ID",
+            lopdf::Object::Array(vec![
+                lopdf::Object::string_literal(b"STUDIUMAPPTEST01"),
+                lopdf::Object::string_literal(b"STUDIUMAPPTEST01"),
+            ]),
+        );
+        #[allow(deprecated)]
+        let version = lopdf::EncryptionVersion::V2 {
+            document: &document,
+            owner_password: "owner",
+            user_password: "user-secret",
+            key_length: 128,
+            permissions: lopdf::Permissions::all(),
+        };
+        let state_enc = lopdf::EncryptionState::try_from(version).unwrap();
+        document.encrypt(&state_enc).unwrap();
+        let mut out = Vec::new();
+        document.save_to(&mut out).unwrap();
+        std::fs::write(&copy, out).unwrap();
+        assert!(studium_pdf::pdf_needs_password(&copy));
+
+        let mut state = State::default();
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), copy.clone());
+        reader.primary.loading = false;
+        reader.primary.error = Some("PDF is password protected".to_owned());
+        state.reader = Some(reader);
+        // wrong password rejected
+        state.pdf_password_input = TextEdit::new("wrong");
+        unlock_active_pdf(&mut state);
+        assert_eq!(state.status, "Incorrect PDF password");
+        assert!(state.reader.as_ref().unwrap().primary.error.is_some());
+        // correct password clears the error and restarts loading
+        state.pdf_password_input = TextEdit::new("user-secret");
+        unlock_active_pdf(&mut state);
+        assert_eq!(state.status, "PDF unlocked");
+        assert!(state.reader.as_ref().unwrap().primary.error.is_none());
+        assert!(state.pdf_password_input.text.is_empty());
+        let _ = std::fs::remove_file(&copy);
     }
 
     #[test]

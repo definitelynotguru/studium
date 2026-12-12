@@ -49,6 +49,9 @@ enum Commands {
     Import {
         /// File or directory to import
         path: PathBuf,
+        /// Password for encrypted PDF files
+        #[arg(long)]
+        password: Option<String>,
     },
     /// Import a webpage by URL, extracting embedded citation metadata
     ImportUrl {
@@ -638,7 +641,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let library = store.ensure_library("My Library")?;
 
     match cli.command {
-        Commands::Import { path } => import_path(&mut store, library, &path)?,
+        Commands::Import { path, password } => {
+            if let Some(password) = password {
+                if path.is_dir() {
+                    for file in candidate_files(&path) {
+                        if file
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+                        {
+                            let _ = studium_pdf::set_pdf_password(&file, &password);
+                        }
+                    }
+                } else {
+                    studium_pdf::set_pdf_password(&path, &password)
+                        .map_err(|error| format!("could not unlock {}: {error}", path.display()))?;
+                }
+            }
+            import_path(&mut store, library, &path)?
+        }
         Commands::ImportUrl { url } => {
             let meta = studium_import::fetch_webpage_metadata(&url)
                 .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;

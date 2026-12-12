@@ -4540,6 +4540,7 @@ dependencies = [
 name = "studium-app"
 version = "0.1.0"
 dependencies = [
+ "lopdf",
  "png 0.17.16",
  "rune",
  "serde_json",

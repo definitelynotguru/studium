@@ -13,6 +13,7 @@ pub enum PdfError {
     Unavailable(String),
     Pdfium(String),
     Edit(String),
+    PasswordRequired,
     InvalidRotation { degrees: u16 },
     EmptyPageSelection,
     PageOutOfRange { page: u32, page_count: u32 },
@@ -24,6 +25,7 @@ impl Display for PdfError {
             Self::Unavailable(error) => write!(f, "PDF engine unavailable: {error}"),
             Self::Pdfium(error) => write!(f, "PDFium error: {error}"),
             Self::Edit(error) => write!(f, "PDF edit error: {error}"),
+            Self::PasswordRequired => write!(f, "PDF is password protected"),
             Self::InvalidRotation { degrees } => write!(
                 f,
                 "PDF page rotation must be 90, 180 or 270 degrees, got {degrees}"
@@ -329,6 +331,54 @@ impl PdfiumEngine {
     }
 }
 
+fn password_registry() -> &'static std::sync::Mutex<HashMap<String, String>> {
+    static REGISTRY: OnceLock<std::sync::Mutex<HashMap<String, String>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+/// Open a PDF document, consulting the per-process password registry for
+/// encrypted files and surfacing a dedicated error when a password is needed.
+fn open_pdf<'a>(pdfium: &'a Pdfium, path: &Path) -> Result<PdfDocument<'a>> {
+    let key = path.to_string_lossy().into_owned();
+    let password = password_registry()
+        .lock()
+        .ok()
+        .and_then(|registry| registry.get(&key).cloned());
+    match pdfium.load_pdf_from_file(path, password.as_deref()) {
+        Ok(document) => Ok(document),
+        Err(PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError)) => {
+            Err(PdfError::PasswordRequired)
+        }
+        Err(error) => Err(PdfError::from(error)),
+    }
+}
+
+/// Register a password for an encrypted PDF after verifying it opens the
+/// document. Subsequent engine operations on the path unlock transparently.
+pub fn set_pdf_password(path: &Path, password: &str) -> Result<()> {
+    shared_pdfium()?
+        .load_pdf_from_file(path, Some(password))
+        .map_err(|error| match error {
+            PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => {
+                PdfError::PasswordRequired
+            }
+            other => PdfError::from(other),
+        })?;
+    password_registry()
+        .lock()
+        .map_err(|_| PdfError::Edit("password registry poisoned".to_owned()))?
+        .insert(path.to_string_lossy().into_owned(), password.to_owned());
+    Ok(())
+}
+
+/// Whether opening the path currently fails for want of a password.
+pub fn pdf_needs_password(path: &Path) -> bool {
+    let Ok(pdfium) = shared_pdfium() else {
+        return false;
+    };
+    matches!(open_pdf(pdfium, path), Err(PdfError::PasswordRequired))
+}
+
 fn points_value(points: pdfium_render::prelude::PdfPoints) -> f32 {
     points.to_inches() * 72.0
 }
@@ -372,7 +422,7 @@ pub fn rotate_pdf_pages(path: &Path, page_indexes: &[u32], degrees: u16) -> Resu
     selected.dedup();
 
     let current_rotations = {
-        let document = PdfiumEngine::pdfium()?.load_pdf_from_file(path, None)?;
+        let document = open_pdf(PdfiumEngine::pdfium()?, path)?;
         let pages = document.pages();
         let page_count = pages.len() as u32;
         let mut rotations = Vec::with_capacity(selected.len());
@@ -536,12 +586,12 @@ fn append_outline_siblings(
 
 impl PdfEngine for PdfiumEngine {
     fn page_count(&mut self, path: &Path) -> Result<u32> {
-        let document = Self::pdfium()?.load_pdf_from_file(path, None)?;
+        let document = open_pdf(Self::pdfium()?, path)?;
         Ok(document.pages().len() as u32)
     }
 
     fn page_size(&mut self, path: &Path, page: u32) -> Result<PdfPageSize> {
-        let document = Self::pdfium()?.load_pdf_from_file(path, None)?;
+        let document = open_pdf(Self::pdfium()?, path)?;
         let pages = document.pages();
         let page_count = pages.len() as u32;
         if page >= page_count {
@@ -555,7 +605,7 @@ impl PdfEngine for PdfiumEngine {
     }
 
     fn extract_text(&mut self, path: &Path, page: u32) -> Result<String> {
-        let document = Self::pdfium()?.load_pdf_from_file(path, None)?;
+        let document = open_pdf(Self::pdfium()?, path)?;
         let pages = document.pages();
         let page_count = pages.len() as u32;
         if page >= page_count {
@@ -566,7 +616,7 @@ impl PdfEngine for PdfiumEngine {
     }
 
     fn extract_text_positions(&mut self, path: &Path, page: u32) -> Result<Vec<PdfTextGlyph>> {
-        let document = Self::pdfium()?.load_pdf_from_file(path, None)?;
+        let document = open_pdf(Self::pdfium()?, path)?;
         let pages = document.pages();
         let page_count = pages.len() as u32;
         if page >= page_count {
@@ -624,7 +674,7 @@ impl PdfEngine for PdfiumEngine {
     }
 
     fn render_page(&mut self, path: &Path, page: u32, target_width: u32) -> Result<PdfPageImage> {
-        let document = Self::pdfium()?.load_pdf_from_file(path, None)?;
+        let document = open_pdf(Self::pdfium()?, path)?;
         let pages = document.pages();
         let page_count = pages.len() as u32;
         if page >= page_count {
@@ -643,7 +693,7 @@ impl PdfEngine for PdfiumEngine {
     }
 
     fn outline(&mut self, path: &Path) -> Result<Vec<PdfOutlineEntry>> {
-        let document = Self::pdfium()?.load_pdf_from_file(path, None)?;
+        let document = open_pdf(Self::pdfium()?, path)?;
         let mut entries = Vec::new();
         append_outline_siblings(document.bookmarks().root(), 0, &mut entries);
         Ok(entries)

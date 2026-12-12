@@ -24,3 +24,6 @@ rune.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 png = "0.17"
+
+[dev-dependencies]
+lopdf.workspace = true
