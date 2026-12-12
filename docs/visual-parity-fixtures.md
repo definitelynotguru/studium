@@ -72,3 +72,10 @@ When added, golden images must record:
 5. deterministic fixture data, fonts, window size, and platform metadata.
 
 A golden image is evidence, not the specification. The structural keys and behavior assertions above remain the executable specification when cosmetic pixels shift intentionally.
+
+## Library sidebar saved searches
+
+- `saved-search-new-name` — name editor for saving the current quick-search query.
+- `saved-search-save` — creates or replaces a persisted search.
+- `saved-search-N` — selectable saved-search row; selection applies the stored advanced query.
+- `saved-search-delete` — deletes the selected saved search without touching library items.

@@ -10,8 +10,9 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use studium_core::{
-    Annotation, AnnotationKind, Attachment, ChildItemLink, Collection, EvidenceId, Item, ItemId,
-    ItemKind, MetadataValue, Note, ReaderViewState, Workspace,
+    AdvancedSearchQuery, Annotation, AnnotationKind, Attachment, ChildItemLink, Collection,
+    EvidenceId, Item, ItemId, ItemKind, MetadataValue, Note, ReaderViewState, SavedSearch,
+    SavedSearchId, SearchClause, SearchField, SearchJoinMode, SearchOperator, Workspace,
 };
 use studium_graph::{OpenAlexClient, enrich_item_metadata};
 use studium_pdf::{PageImageCache, PdfEngine, PdfPageImage, PdfTextGlyph, PdfiumEngine};
@@ -88,8 +89,10 @@ struct State {
     items: Vec<Item>,
     workspaces: Vec<Workspace>,
     collections: Vec<Collection>,
+    saved_searches: Vec<SavedSearch>,
     selected_workspace: Option<usize>,
     selected_collection: Option<usize>,
+    selected_saved_search: Option<usize>,
     filter: TextEdit,
     selected: usize,
     status: String,
@@ -109,6 +112,7 @@ struct State {
     creator_editor: CreatorEditorState,
     tag_editor: TagEditorState,
     collection_name: TextEdit,
+    saved_search_name: TextEdit,
     workspace_name: TextEdit,
     workspace_question: TextEdit,
     workspace_hypothesis: TextEdit,
@@ -273,42 +277,48 @@ impl State {
         if let Some(parent) = db.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let (items, workspaces, collections, child_links, status) = match Store::open(db) {
-            Ok(store) => {
-                let items = store.list_items(10_000).unwrap_or_default();
-                let child_links = store.child_item_links().unwrap_or_default();
-                let (workspaces, collections) = store
-                    .ensure_library("My Library")
-                    .and_then(|library_id| {
-                        Ok::<_, studium_store::StoreError>((
-                            store.workspaces(library_id)?,
-                            store.list_collections(library_id)?,
-                        ))
-                    })
-                    .unwrap_or_default();
-                let count = items.len();
-                (
-                    items,
-                    workspaces,
-                    collections,
-                    child_links,
-                    format!("{count} items"),
-                )
-            }
-            Err(error) => (
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                format!("Could not open library: {error}"),
-            ),
-        };
+        let (items, workspaces, collections, saved_searches, child_links, status) =
+            match Store::open(db) {
+                Ok(store) => {
+                    let items = store.list_items(10_000).unwrap_or_default();
+                    let child_links = store.child_item_links().unwrap_or_default();
+                    let (workspaces, collections, saved_searches) = store
+                        .ensure_library("My Library")
+                        .and_then(|library_id| {
+                            Ok::<_, studium_store::StoreError>((
+                                store.workspaces(library_id)?,
+                                store.list_collections(library_id)?,
+                                store.saved_searches(library_id)?,
+                            ))
+                        })
+                        .unwrap_or_default();
+                    let count = items.len();
+                    (
+                        items,
+                        workspaces,
+                        collections,
+                        saved_searches,
+                        child_links,
+                        format!("{count} items"),
+                    )
+                }
+                Err(error) => (
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    format!("Could not open library: {error}"),
+                ),
+            };
         let mut state = Self {
             items,
             workspaces,
             collections,
+            saved_searches,
             selected_workspace: None,
             selected_collection: None,
+            selected_saved_search: None,
             filter: TextEdit::default(),
             selected: 0,
             status,
@@ -328,6 +338,7 @@ impl State {
             creator_editor: CreatorEditorState::default(),
             tag_editor: TagEditorState::default(),
             collection_name: TextEdit::default(),
+            saved_search_name: TextEdit::default(),
             workspace_name: TextEdit::default(),
             workspace_question: TextEdit::default(),
             workspace_hypothesis: TextEdit::default(),
@@ -554,6 +565,7 @@ fn library_rows(
     collection_items: Option<&BTreeSet<ItemId>>,
     query: &str,
     expanded: &BTreeSet<ItemId>,
+    advanced_query: Option<&AdvancedSearchQuery>,
 ) -> Vec<LibraryRow> {
     let mut rows = Vec::new();
     for (item_index, item) in items.iter().enumerate() {
@@ -572,6 +584,9 @@ fn library_rows(
             }
         }
         if !query.is_empty() && !subtree_matches(items, links, item.id, query, 0) {
+            continue;
+        }
+        if advanced_query.is_some_and(|search| !search.matches(item)) {
             continue;
         }
         let has_children = links.iter().any(|link| link.parent_item_id == item.id);
@@ -821,6 +836,120 @@ fn delete_selected_collection(s: &mut State) {
     };
 }
 
+fn save_current_filter_as_search(s: &mut State) {
+    let value = s.filter.text.trim().to_owned();
+    if value.is_empty() {
+        s.status = "Enter a quick-search query before saving it".to_owned();
+        return;
+    }
+    let mut name = s.saved_search_name.text.trim().to_owned();
+    if name.is_empty() {
+        name = value.chars().take(40).collect();
+    }
+    let library_id = match s
+        .items
+        .first()
+        .map(|item| item.library_id)
+        .or_else(|| {
+            s.collections
+                .first()
+                .map(|collection| collection.library_id)
+        })
+        .or_else(|| s.saved_searches.first().map(|search| search.library_id))
+    {
+        Some(library_id) => library_id,
+        None => {
+            let Ok(store) = Store::open(s.db_path.clone()) else {
+                s.status = "Could not open library".to_owned();
+                return;
+            };
+            match store.ensure_library("My Library") {
+                Ok(library_id) => library_id,
+                Err(_) => {
+                    s.status = "Could not create library".to_owned();
+                    return;
+                }
+            }
+        }
+    };
+    let existing = s
+        .saved_searches
+        .iter()
+        .find(|search| search.name == name)
+        .map(|search| search.id);
+    let search = SavedSearch {
+        id: existing.unwrap_or_else(SavedSearchId::new),
+        library_id,
+        name: name.clone(),
+        query: AdvancedSearchQuery {
+            join: SearchJoinMode::All,
+            clauses: vec![SearchClause {
+                field: SearchField::Any,
+                operator: SearchOperator::Contains,
+                value,
+            }],
+        },
+    };
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library".to_owned();
+        return;
+    };
+    if store
+        .apply(studium_core::LibraryCommand::UpsertSavedSearch {
+            search: search.clone(),
+        })
+        .is_err()
+    {
+        s.status = "Could not save search".to_owned();
+        return;
+    }
+    if let Some(index) = s
+        .saved_searches
+        .iter()
+        .position(|candidate| candidate.id == search.id)
+    {
+        s.saved_searches[index] = search;
+    } else {
+        s.saved_searches.push(search);
+    }
+    s.saved_searches
+        .sort_by_key(|search| search.name.to_lowercase());
+    s.selected_saved_search = s
+        .saved_searches
+        .iter()
+        .position(|candidate| candidate.name == name);
+    s.selected_collection = None;
+    s.selected_workspace = None;
+    s.saved_search_name = TextEdit::default();
+    s.status = format!("Saved search {name}");
+}
+
+fn delete_selected_saved_search(s: &mut State) {
+    let Some(index) = s.selected_saved_search else {
+        s.status = "Select a saved search before deleting".to_owned();
+        return;
+    };
+    let Some(search) = s.saved_searches.get(index).cloned() else {
+        return;
+    };
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library".to_owned();
+        return;
+    };
+    if store
+        .apply(studium_core::LibraryCommand::DeleteSavedSearch {
+            search_id: search.id,
+        })
+        .is_err()
+    {
+        s.status = "Could not delete saved search".to_owned();
+        return;
+    }
+    s.saved_searches.remove(index);
+    s.selected_saved_search = None;
+    s.status = format!("Deleted saved search {}", search.name);
+}
+
 fn selected_collection_target_item(s: &State) -> Option<ItemId> {
     let item = s.items.get(s.selected)?;
     if matches!(
@@ -910,6 +1039,7 @@ fn create_library_item(s: &mut State) {
     s.items.insert(0, item);
     s.selected = 0;
     s.selected_workspace = None;
+    s.selected_saved_search = None;
     s.refresh_graph_context();
     s.status = format!("Created item {item_id}");
 }
@@ -961,6 +1091,7 @@ fn create_child_note_for_selected(s: &mut State) {
     s.selected = s.items.len() - 1;
     s.selected_workspace = None;
     s.selected_collection = None;
+    s.selected_saved_search = None;
     s.refresh_graph_context();
     s.status = "Created child note".to_owned();
 }
@@ -998,12 +1129,17 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .selected_collection
         .and_then(|index| s.collections.get(index))
         .map(|collection| &collection.item_ids);
+    let advanced_query = s
+        .selected_saved_search
+        .and_then(|index| s.saved_searches.get(index))
+        .map(|search| &search.query);
     let visible_rows = library_rows(
         &s.items,
         &s.child_links,
         collection_items,
         &query,
         &s.expanded_items,
+        advanced_query,
     );
 
     let search = text_input(&s.filter, type_::BODY)
@@ -1130,6 +1266,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 .on_press(|s: &mut State| {
                     s.selected_workspace = None;
                     s.selected_collection = None;
+                    s.selected_saved_search = None;
                 })
                 .child(text("My Library").font(type_::BODY).color(t.text).grow(1.0))
                 .child(
@@ -1250,6 +1387,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 })
                 .on_press(move |s: &mut State| {
                     s.selected_collection = Some(collection_index);
+                    s.selected_saved_search = None;
                     s.selected_workspace = None;
                     s.selected = 0;
                 })
@@ -1267,6 +1405,110 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
     }
+    collections = collections
+        .child(
+            text("Saved searches")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .px(8.0)
+                .py(6.0),
+        )
+        .child(
+            row()
+                .key("saved-search-create-row")
+                .w_full()
+                .h(30.0)
+                .px(4.0)
+                .gap(4.0)
+                .center_y()
+                .child(
+                    text_input(&s.saved_search_name, type_::BODY)
+                        .key("saved-search-new-name")
+                        .label("Saved search name")
+                        .placeholder("Search name", t.text_secondary)
+                        .color(t.text)
+                        .w(146.0)
+                        .h(26.0)
+                        .px(6.0)
+                        .radius(radius::SM)
+                        .fill(t.card)
+                        .border(1.0, t.card_border)
+                        .single_line()
+                        .on_edit(|s: &mut State| &mut s.saved_search_name)
+                        .on_submit(|s: &mut State, _| save_current_filter_as_search(s)),
+                )
+                .child(
+                    row()
+                        .key("saved-search-save")
+                        .role("button")
+                        .label("Save current quick search")
+                        .h(24.0)
+                        .px(6.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(t.control_off)
+                        .child(text("Save").font(type_::LABEL).color(t.text))
+                        .on_press(|s: &mut State| save_current_filter_as_search(s)),
+                ),
+        );
+    for (search_index, search) in s.saved_searches.iter().enumerate() {
+        let selected = s.selected_saved_search == Some(search_index);
+        collections = collections.child(
+            row()
+                .key(format!("saved-search-{search_index}"))
+                .role("button")
+                .label(search.name.clone())
+                .w_full()
+                .h(28.0)
+                .px(8.0)
+                .radius(radius::SM)
+                .center_y()
+                .fill(if selected {
+                    accent.alpha(0.18)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |s: &mut State| {
+                    s.selected_saved_search = Some(search_index);
+                    s.selected_collection = None;
+                    s.selected_workspace = None;
+                    s.selected = 0;
+                })
+                .child(
+                    text(search.name.clone())
+                        .font(type_::BODY)
+                        .color(if selected { t.text } else { t.text_secondary })
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(
+                    text(search.query.clauses.len().to_string())
+                        .font(type_::LABEL)
+                        .color(t.text_secondary),
+                ),
+        );
+    }
+    collections = collections.child(
+        row()
+            .key("saved-search-manage-row")
+            .w_full()
+            .h(26.0)
+            .px(4.0)
+            .center_y()
+            .child(
+                row()
+                    .key("saved-search-delete")
+                    .role("button")
+                    .label("Delete selected saved search")
+                    .h(23.0)
+                    .px(7.0)
+                    .center()
+                    .radius(radius::SM)
+                    .fill(t.control_off)
+                    .child(text("Delete search").font(type_::LABEL).color(t.text))
+                    .on_press(|s: &mut State| delete_selected_saved_search(s)),
+            ),
+    );
     collections = collections
         .child(
             text("Workspaces")
@@ -4765,7 +5007,7 @@ second"
         let mut deleted = Item::new(library, ItemKind::JournalArticle);
         deleted.set_field("title", "Deleted").unwrap();
         deleted.deleted = true;
-        let rows = library_rows(&[live, deleted], &[], None, "", &BTreeSet::new());
+        let rows = library_rows(&[live, deleted], &[], None, "", &BTreeSet::new(), None);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].item_index, 0);
     }
@@ -4793,19 +5035,19 @@ second"
             },
         ];
         let expanded = [items[0].id].into_iter().collect::<BTreeSet<_>>();
-        let rows = library_rows(&items, &links, None, "", &expanded);
+        let rows = library_rows(&items, &links, None, "", &expanded, None);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].depth, 0);
         assert!(rows[0].has_children);
         assert_eq!(rows[1].depth, 1);
         assert_eq!(rows[2].depth, 1);
 
-        let rows = library_rows(&items, &links, None, "zebra", &expanded);
+        let rows = library_rows(&items, &links, None, "zebra", &expanded, None);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].item_index, 2);
 
         let collapsed = BTreeSet::new();
-        let rows = library_rows(&items, &links, None, "", &collapsed);
+        let rows = library_rows(&items, &links, None, "", &collapsed, None);
         assert_eq!(rows.len(), 1);
     }
 
@@ -5266,5 +5508,52 @@ second"
         rt.frame(0.0);
         assert!(rt.find("collection-rename").is_some());
         assert!(rt.find("collection-delete").is_some());
+    }
+
+    #[test]
+    fn saved_search_creation_selection_and_delete_filter_library_rows() {
+        let (path, _) = isolated_test_state("saved-searches");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut memory = Item::new(library, ItemKind::JournalArticle);
+        memory.set_field("title", "Memory safety").unwrap();
+        let mut python = Item::new(library, ItemKind::JournalArticle);
+        python.set_field("title", "Python packaging").unwrap();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&memory).unwrap();
+            store.upsert_item(&python).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.filter = TextEdit::new("memory".to_owned());
+        state.saved_search_name = TextEdit::new("Memory works".to_owned());
+        save_current_filter_as_search(&mut state);
+        assert_eq!(state.saved_searches.len(), 1);
+        assert_eq!(state.selected_saved_search, Some(0));
+        let rows = library_rows(
+            &state.items,
+            &state.child_links,
+            None,
+            "",
+            &state.expanded_items,
+            Some(&state.saved_searches[0].query),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(state.items[rows[0].item_index].title(), "Memory safety");
+        delete_selected_saved_search(&mut state);
+        assert!(state.saved_searches.is_empty());
+        assert_eq!(state.selected_saved_search, None);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn saved_search_controls_are_structurally_present() {
+        let state = State::default();
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("saved-search-save").is_some());
+        assert!(rt.find("saved-search-delete").is_some());
     }
 }
