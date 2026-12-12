@@ -17,6 +17,7 @@ Required surfaces:
 Behavioral fixtures extending this baseline:
 
 - `collections_filter_item_rows` verifies collection membership filtering and mounted membership controls.
+- `unfiled_and_duplicate_views_filter_expected_items` verifies deterministic special-view membership.
 - `collection-new-name`/`collection-create` verify native collection creation controls.
 - `collection_membership_targets_parent_for_child_rows` verifies membership operations target bibliographic parents rather than child notes/attachments.
 - `detail_pane_renders_attachment_and_note_sections` verifies attachment and note visibility plus mounted metadata, creator and tag editors.
@@ -85,6 +86,7 @@ A golden image is evidence, not the specification. The structural keys and behav
 
 ## Library trash
 
+- `collection-unfiled` / `collection-duplicates` — sidebar special-library rows with visible candidate counts.
 - `collection-trash` — sidebar trash row with visible trashed-item count.
 - `restore-selected` — toolbar action shown only while the trash view is active.
 - Trashed rows use the same title/creator/date table geometry as normal library rows.

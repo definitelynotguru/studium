@@ -21,7 +21,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 
 | Area | Behavior | Status |
 | --- | --- | --- |
-| Collection tree | Shows personal library, collections, subcollections and executable saved searches; feeds, duplicates and group sections remain inventory | scenario |
+| Collection tree | Shows personal library, unfiled items, deterministic duplicate candidates, collections, subcollections and executable saved searches; feeds and group sections remain inventory | scenario |
 | Collection creation/membership | Create root or nested collections in the shell and add/remove the selected item through typed commands | scenario |
 | Collection operations | Rename/delete run through typed commands and native sidebar controls, including descendant deletion and optional item trashing; drag, expand/collapse persistence and complete context actions remain inventory | scenario |
 | Membership | One item can belong to multiple collections; child items do not acquire incorrect independent membership | inventory |
@@ -42,7 +42,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Item hierarchy | Parent rows reveal child attachments and notes with indentation, expansion state and child-aware quick search | scenario |
 | Quick search | Search updates incrementally, handles empty state and preserves selection behavior | inventory |
 | Advanced search | Multi-condition boolean queries with field-specific operators run through CLI/store; visual builder and conversion remain inventory | scenario |
-| Duplicate view | Duplicate candidates group, compare and merge without losing unique metadata/files | inventory |
+| Duplicate view | Deterministic title/creator/year candidates appear in the native duplicate view; true grouping review, comparison and merge remain inventory | scenario |
 | Retraction state | Retracted works surface visible warnings and metadata provenance | inventory |
 
 ## Item details pane

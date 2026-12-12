@@ -89,6 +89,13 @@ struct TagEditorState {
     new_tag: TextEdit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LibrarySpecialView {
+    Trash,
+    Unfiled,
+    Duplicates,
+}
+
 struct State {
     items: Vec<Item>,
     workspaces: Vec<Workspace>,
@@ -97,7 +104,7 @@ struct State {
     selected_workspace: Option<usize>,
     selected_collection: Option<usize>,
     selected_saved_search: Option<usize>,
-    show_trash: bool,
+    special_view: Option<LibrarySpecialView>,
     filter: TextEdit,
     selected: usize,
     status: String,
@@ -340,7 +347,7 @@ impl State {
             selected_workspace: None,
             selected_collection: None,
             selected_saved_search: None,
-            show_trash: false,
+            special_view: None,
             filter: TextEdit::default(),
             selected: 0,
             status,
@@ -583,6 +590,71 @@ struct LibraryRow {
     item_index: usize,
     depth: usize,
     has_children: bool,
+}
+
+fn bibliographic_duplicate_key(item: &Item) -> Option<String> {
+    if item.deleted
+        || matches!(
+            item.kind,
+            ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+        )
+    {
+        return None;
+    }
+    let title = item
+        .title()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if title.is_empty() {
+        return None;
+    }
+    let creator = item
+        .creators
+        .first()
+        .map(|creator| creator.name.display().to_lowercase())
+        .unwrap_or_default();
+    let year = item
+        .fields
+        .get("date")
+        .map(|value| value.as_text())
+        .and_then(|date| date.get(..4).map(str::to_owned))
+        .unwrap_or_default();
+    Some(format!("{title}|{creator}|{year}"))
+}
+
+fn duplicate_item_ids(items: &[Item]) -> BTreeSet<ItemId> {
+    let mut groups: BTreeMap<String, Vec<ItemId>> = BTreeMap::new();
+    for item in items {
+        if let Some(key) = bibliographic_duplicate_key(item) {
+            groups.entry(key).or_default().push(item.id);
+        }
+    }
+    groups
+        .into_values()
+        .filter(|group| group.len() > 1)
+        .flatten()
+        .collect()
+}
+
+fn unfiled_item_ids(items: &[Item], collections: &[Collection]) -> BTreeSet<ItemId> {
+    let filed = collections
+        .iter()
+        .flat_map(|collection| collection.item_ids.iter().copied())
+        .collect::<BTreeSet<_>>();
+    items
+        .iter()
+        .filter(|item| {
+            !item.deleted
+                && !filed.contains(&item.id)
+                && !matches!(
+                    item.kind,
+                    ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+                )
+        })
+        .map(|item| item.id)
+        .collect()
 }
 
 fn library_rows(
@@ -1105,7 +1177,7 @@ fn create_library_item(s: &mut State) {
     s.selected = 0;
     s.selected_workspace = None;
     s.selected_saved_search = None;
-    s.show_trash = false;
+    s.special_view = None;
     s.refresh_graph_context();
     s.status = format!("Created item {item_id}");
 }
@@ -1159,7 +1231,7 @@ fn create_child_note_for_selected(s: &mut State) {
     s.selected_workspace = None;
     s.selected_collection = None;
     s.selected_saved_search = None;
-    s.show_trash = false;
+    s.special_view = None;
     s.refresh_graph_context();
     s.status = "Created child note".to_owned();
 }
@@ -1229,13 +1301,18 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .selected_saved_search
         .and_then(|index| s.saved_searches.get(index))
         .map(|search| &search.query);
-    let visible_rows = if s.show_trash {
+    let special_items = match s.special_view {
+        Some(LibrarySpecialView::Unfiled) => Some(unfiled_item_ids(&s.items, &s.collections)),
+        Some(LibrarySpecialView::Duplicates) => Some(duplicate_item_ids(&s.items)),
+        _ => None,
+    };
+    let visible_rows = if s.special_view == Some(LibrarySpecialView::Trash) {
         trash_rows(&s.items, &query, &s.note_texts)
     } else {
         library_rows(
             &s.items,
             &s.child_links,
-            collection_items,
+            special_items.as_ref().or(collection_items),
             &query,
             &s.expanded_items,
             advanced_query,
@@ -1343,7 +1420,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(text("New note").font(type_::LABEL).color(t.text))
         .on_press(|s: &mut State| create_child_note_for_selected(s));
 
-    let trash_button = if s.show_trash {
+    let trash_button = if s.special_view == Some(LibrarySpecialView::Trash) {
         row()
             .key("restore-selected")
             .role("button")
@@ -1433,7 +1510,10 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 .radius(radius::SM)
                 .center_y()
                 .fill(
-                    if s.selected_workspace.is_none() && s.selected_collection.is_none() {
+                    if s.selected_workspace.is_none()
+                        && s.selected_collection.is_none()
+                        && s.special_view.is_none()
+                    {
                         accent.alpha(0.18)
                     } else {
                         Color::TRANSPARENT
@@ -1443,11 +1523,79 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     s.selected_workspace = None;
                     s.selected_collection = None;
                     s.selected_saved_search = None;
-                    s.show_trash = false;
+                    s.special_view = None;
                 })
                 .child(text("My Library").font(type_::BODY).color(t.text).grow(1.0))
                 .child(
                     text(visible_rows.len().to_string())
+                        .font(type_::LABEL)
+                        .color(t.text_secondary),
+                ),
+        )
+        .child(
+            row()
+                .key("collection-unfiled")
+                .role("button")
+                .label("Unfiled items")
+                .w_full()
+                .h(30.0)
+                .px(8.0)
+                .radius(radius::SM)
+                .center_y()
+                .fill(if s.special_view == Some(LibrarySpecialView::Unfiled) {
+                    accent.alpha(0.18)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(|s: &mut State| {
+                    s.special_view = Some(LibrarySpecialView::Unfiled);
+                    s.selected_workspace = None;
+                    s.selected_collection = None;
+                    s.selected_saved_search = None;
+                    s.selected = 0;
+                })
+                .child(
+                    text("Unfiled Items")
+                        .font(type_::BODY)
+                        .color(t.text)
+                        .grow(1.0),
+                )
+                .child(
+                    text(unfiled_item_ids(&s.items, &s.collections).len().to_string())
+                        .font(type_::LABEL)
+                        .color(t.text_secondary),
+                ),
+        )
+        .child(
+            row()
+                .key("collection-duplicates")
+                .role("button")
+                .label("Duplicate items")
+                .w_full()
+                .h(30.0)
+                .px(8.0)
+                .radius(radius::SM)
+                .center_y()
+                .fill(if s.special_view == Some(LibrarySpecialView::Duplicates) {
+                    accent.alpha(0.18)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(|s: &mut State| {
+                    s.special_view = Some(LibrarySpecialView::Duplicates);
+                    s.selected_workspace = None;
+                    s.selected_collection = None;
+                    s.selected_saved_search = None;
+                    s.selected = 0;
+                })
+                .child(
+                    text("Duplicate Items")
+                        .font(type_::BODY)
+                        .color(t.text)
+                        .grow(1.0),
+                )
+                .child(
+                    text(duplicate_item_ids(&s.items).len().to_string())
                         .font(type_::LABEL)
                         .color(t.text_secondary),
                 ),
@@ -1462,13 +1610,13 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 .px(8.0)
                 .radius(radius::SM)
                 .center_y()
-                .fill(if s.show_trash {
+                .fill(if s.special_view == Some(LibrarySpecialView::Trash) {
                     accent.alpha(0.18)
                 } else {
                     Color::TRANSPARENT
                 })
                 .on_press(|s: &mut State| {
-                    s.show_trash = true;
+                    s.special_view = Some(LibrarySpecialView::Trash);
                     s.selected_workspace = None;
                     s.selected_collection = None;
                     s.selected_saved_search = None;
@@ -1601,7 +1749,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     s.selected_collection = Some(collection_index);
                     s.selected_saved_search = None;
                     s.selected_workspace = None;
-                    s.show_trash = false;
+                    s.special_view = None;
                     s.selected = 0;
                 })
                 .child(
@@ -1685,7 +1833,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     s.selected_saved_search = Some(search_index);
                     s.selected_collection = None;
                     s.selected_workspace = None;
-                    s.show_trash = false;
+                    s.special_view = None;
                     s.selected = 0;
                 })
                 .child(
@@ -1793,7 +1941,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     }
                     s.selected_workspace = Some(workspace_index);
                     s.selected_collection = None;
-                    s.show_trash = false;
+                    s.special_view = None;
                 })
                 .child(
                     text(workspace.name.clone())
@@ -2893,7 +3041,7 @@ fn apply_identifier_lookup(s: &mut State, result: Result<ExternalWork, String>) 
     s.selected_workspace = None;
     s.selected_collection = None;
     s.selected_saved_search = None;
-    s.show_trash = false;
+    s.special_view = None;
     s.identifier_input = TextEdit::default();
     s.refresh_graph_context();
     s.status = format!("Imported '{title}' from identifier");
@@ -6235,7 +6383,7 @@ second"
         trash_selected_item(&mut state);
         assert!(state.items[state.selected].deleted);
         assert_eq!(trash_rows(&state.items, "", &state.note_texts).len(), 1);
-        state.show_trash = true;
+        state.special_view = Some(LibrarySpecialView::Trash);
         state.selected = state
             .items
             .iter()
@@ -6456,5 +6604,59 @@ second"
         let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
         rt.frame(0.0);
         assert!(rt.find("import-pdf").is_some());
+    }
+    #[test]
+    fn unfiled_and_duplicate_views_filter_expected_items() {
+        let library = studium_core::LibraryId::new();
+        let mut first = Item::new(library, ItemKind::JournalArticle);
+        first.set_field("title", "Memory safety").unwrap();
+        first.set_field("date", "2024").unwrap();
+        first
+            .creators
+            .push(studium_core::Creator::person("Ada", "Lovelace", 0));
+        let mut second = Item::new(library, ItemKind::JournalArticle);
+        second.set_field("title", "Memory safety").unwrap();
+        second.set_field("date", "2024-01-01").unwrap();
+        second
+            .creators
+            .push(studium_core::Creator::person("Ada", "Lovelace", 0));
+        let mut distinct = Item::new(library, ItemKind::JournalArticle);
+        distinct.set_field("title", "Distinct").unwrap();
+        let filed_collection = Collection {
+            id: studium_core::CollectionId::new(),
+            library_id: library,
+            parent_id: None,
+            name: "Filed".into(),
+            item_ids: [distinct.id].into_iter().collect(),
+        };
+        let items = vec![first.clone(), second.clone(), distinct.clone()];
+        let collections = vec![filed_collection];
+        let duplicates = duplicate_item_ids(&items);
+        assert!(duplicates.contains(&first.id));
+        assert!(duplicates.contains(&second.id));
+        assert!(!duplicates.contains(&distinct.id));
+        let unfiled = unfiled_item_ids(&items, &collections);
+        assert!(unfiled.contains(&first.id));
+        assert!(unfiled.contains(&second.id));
+        assert!(!unfiled.contains(&distinct.id));
+        let rows = library_rows(
+            &items,
+            &[],
+            Some(&duplicates),
+            "",
+            &BTreeSet::new(),
+            None,
+            &BTreeMap::new(),
+        );
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn unfiled_and_duplicate_sidebar_rows_are_structurally_present() {
+        let state = State::default();
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("collection-unfiled").is_some());
+        assert!(rt.find("collection-duplicates").is_some());
     }
 }
