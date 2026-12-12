@@ -24,6 +24,14 @@ struct State {
     status: String,
     reader: Option<ReaderState>,
     pdf_results: Latest<Result<LoadedPdfPage, String>>,
+    graph_nodes: Vec<GraphNodeView>,
+}
+
+#[derive(Debug, Clone)]
+struct GraphNodeView {
+    item_id: Option<ItemId>,
+    title: String,
+    external: bool,
 }
 
 struct ReaderState {
@@ -111,7 +119,7 @@ impl State {
                 format!("Could not open library: {error}"),
             ),
         };
-        Self {
+        let mut state = Self {
             items,
             workspaces,
             selected_workspace: None,
@@ -120,6 +128,48 @@ impl State {
             status,
             reader: None,
             pdf_results: Latest::default(),
+            graph_nodes: Vec::new(),
+        };
+        state.refresh_graph_context();
+        state
+    }
+
+    fn refresh_graph_context(&mut self) {
+        self.graph_nodes.clear();
+        let Some(item) = self.items.get(self.selected) else {
+            return;
+        };
+        let Ok(store) = Store::open(default_db_path()) else {
+            return;
+        };
+        for edge in store.graph_edges(item.id).unwrap_or_default() {
+            let other = if edge.source == item.id {
+                edge.target
+            } else {
+                edge.source
+            };
+            if let Some(other_item) = self.items.iter().find(|candidate| candidate.id == other) {
+                self.graph_nodes.push(GraphNodeView {
+                    item_id: Some(other),
+                    title: other_item.title(),
+                    external: false,
+                });
+            }
+            if self.graph_nodes.len() >= 5 {
+                break;
+            }
+        }
+        for work in store
+            .external_works_for_item(item.id)
+            .unwrap_or_default()
+            .into_iter()
+            .take(3)
+        {
+            self.graph_nodes.push(GraphNodeView {
+                item_id: None,
+                title: work.title,
+                external: true,
+            });
         }
     }
 }
@@ -356,7 +406,10 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 .gap(10.0)
                 .center_y()
                 .fill(fill)
-                .on_press(move |s: &mut State| s.selected = item_index)
+                .on_press(move |s: &mut State| {
+                    s.selected = item_index;
+                    s.refresh_graph_context();
+                })
                 .child(
                     text(item.title())
                         .font(type_::BODY)
@@ -411,6 +464,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         detail_pane(
             s.items.get(s.selected),
+            &s.graph_nodes,
             t.text,
             t.text_secondary,
             t.card,
@@ -830,8 +884,123 @@ fn workspace_pane(
     pane
 }
 
+fn graph_map(
+    center_title: &str,
+    nodes: &[GraphNodeView],
+    text_color: Color,
+    secondary: Color,
+) -> El {
+    const WIDTH: f32 = 272.0;
+    const HEIGHT: f32 = 176.0;
+    const CENTER_X: f32 = WIDTH / 2.0;
+    const CENTER_Y: f32 = HEIGHT / 2.0;
+    let mut map = el()
+        .key("knowledge-graph")
+        .size(WIDTH, HEIGHT)
+        .radius(radius::SM)
+        .border(1.0, secondary.alpha(0.22))
+        .clip_soft(0.0);
+    let count = nodes.len().min(7);
+    for index in 0..count {
+        let angle = -std::f32::consts::FRAC_PI_2
+            + index as f32 * std::f32::consts::TAU / count.max(1) as f32;
+        let x = CENTER_X + angle.cos() * 98.0;
+        let y = CENTER_Y + angle.sin() * 62.0;
+        let dx = x - CENTER_X;
+        let dy = y - CENTER_Y;
+        let length = (dx * dx + dy * dy).sqrt().max(1.0);
+        map = map.child(
+            el().key(format!("graph-edge-{index}"))
+                .absolute(CENTER_X + dx / 2.0 - length / 2.0, CENTER_Y + dy / 2.0)
+                .size(length, 1.0)
+                .origin(0.5, 0.5)
+                .rotate(angle)
+                .fill(secondary.alpha(0.35)),
+        );
+    }
+    map = map.child(graph_node(
+        "graph-center".to_owned(),
+        CENTER_X,
+        CENTER_Y,
+        center_title.to_owned(),
+        false,
+        true,
+        text_color,
+        secondary,
+    ));
+    for (index, node) in nodes.iter().take(7).enumerate() {
+        let angle = -std::f32::consts::FRAC_PI_2
+            + index as f32 * std::f32::consts::TAU / count.max(1) as f32;
+        let x = CENTER_X + angle.cos() * 98.0;
+        let y = CENTER_Y + angle.sin() * 62.0;
+        let item_id = node.item_id;
+        let mut element = graph_node(
+            format!("graph-node-{index}"),
+            x,
+            y,
+            node.title.clone(),
+            node.external,
+            false,
+            text_color,
+            secondary,
+        );
+        if let Some(item_id) = item_id {
+            element =
+                element
+                    .role("button")
+                    .label(node.title.clone())
+                    .on_press(move |s: &mut State| {
+                        if let Some(index) = s.items.iter().position(|item| item.id == item_id) {
+                            s.selected = index;
+                            s.selected_workspace = None;
+                            s.refresh_graph_context();
+                        }
+                    });
+        }
+        map = map.child(element);
+    }
+    map
+}
+
+fn graph_node(
+    key: String,
+    x: f32,
+    y: f32,
+    title: String,
+    external: bool,
+    center: bool,
+    text_color: Color,
+    secondary: Color,
+) -> El {
+    let fill = if center {
+        secondary.alpha(0.34)
+    } else if external {
+        Color::srgba(0x7c3aed33)
+    } else {
+        Color::srgba(0x2563eb26)
+    };
+    el().key(key)
+        .absolute((x - 39.0).max(2.0), (y - 15.0).max(2.0))
+        .size(78.0, 30.0)
+        .center()
+        .radius(radius::SM)
+        .fill(fill)
+        .border(1.0, secondary.alpha(if center { 0.5 } else { 0.22 }))
+        .child(
+            text(if external {
+                format!("◇ {title}")
+            } else {
+                title
+            })
+            .font(type_::LABEL)
+            .color(text_color)
+            .truncate(),
+        )
+}
+
 fn detail_pane(
     item: Option<&Item>,
+    graph_nodes: &[GraphNodeView],
     text_color: Color,
     secondary: Color,
     card: Color,
@@ -865,7 +1034,8 @@ fn detail_pane(
             text(format!("Type: {}", item.kind.as_str()))
                 .font(type_::BODY)
                 .color(secondary),
-        );
+        )
+        .child(graph_map(&item.title(), graph_nodes, text_color, secondary));
     if !item.creators.is_empty() {
         let creators = item
             .creators
@@ -1321,6 +1491,34 @@ mod tests {
             state.workspaces[0].reading_queue[0].status,
             studium_core::ReadingStatus::Read
         );
+    }
+
+    #[test]
+    fn knowledge_graph_map_renders_local_and_external_nodes() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Local paper").unwrap();
+        state.items = vec![item];
+        state.selected = 0;
+        state.graph_nodes = vec![
+            GraphNodeView {
+                item_id: Some(ItemId::new()),
+                title: "Related local paper".into(),
+                external: false,
+            },
+            GraphNodeView {
+                item_id: None,
+                title: "External discovery".into(),
+                external: true,
+            },
+        ];
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("knowledge-graph").is_some());
+        assert!(rt.find("graph-center").is_some());
+        assert!(rt.find("graph-node-0").is_some());
+        assert!(rt.find("graph-node-1").is_some());
     }
 
     #[test]
