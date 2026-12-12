@@ -275,6 +275,8 @@ struct ReaderState {
     outline: Vec<PdfOutlineEntry>,
     outline_error: Option<String>,
     thumbnails: BTreeMap<u32, Pixels>,
+    document_annotations: Vec<Annotation>,
+    annotation_filter: TextEdit,
     search: TextEdit,
     searching_document: bool,
     document_search_query: Option<String>,
@@ -295,6 +297,8 @@ impl ReaderState {
             outline: Vec::new(),
             outline_error: None,
             thumbnails: BTreeMap::new(),
+            document_annotations: Vec::new(),
+            annotation_filter: TextEdit::default(),
             search: TextEdit::default(),
             searching_document: false,
             document_search_query: None,
@@ -3463,7 +3467,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             t.card_border,
         ));
     }
-    if !active.annotations.is_empty() {
+    if !reader.document_annotations.is_empty() {
         pages = pages.child(annotation_sidebar(
             s,
             reader,
@@ -3471,6 +3475,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             t.text_secondary,
             t.card,
             t.card_border,
+            accent,
         ));
     }
 
@@ -3795,6 +3800,57 @@ fn outline_sidebar(
     panel
 }
 
+fn upsert_document_annotation(reader: &mut ReaderState, annotation: &Annotation) {
+    if let Some(existing) = reader
+        .document_annotations
+        .iter_mut()
+        .find(|existing| existing.id == annotation.id)
+    {
+        *existing = annotation.clone();
+    } else {
+        reader.document_annotations.push(annotation.clone());
+    }
+    reader
+        .document_annotations
+        .sort_by(|left, right| left.sort_index.cmp(&right.sort_index));
+}
+
+fn annotation_matches_filter(annotation: &Annotation, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    [
+        annotation.text.as_deref().unwrap_or_default(),
+        annotation.comment.as_deref().unwrap_or_default(),
+        annotation.page_label.as_str(),
+        annotation.color.as_str(),
+    ]
+    .iter()
+    .any(|value| value.to_lowercase().contains(&query))
+        || format!("{:?}", annotation.kind)
+            .to_lowercase()
+            .contains(&query)
+}
+
+fn open_reader_annotation(s: &mut State, annotation_id: ItemId) {
+    let Some(page) = s
+        .reader
+        .as_ref()
+        .and_then(|reader| {
+            reader
+                .document_annotations
+                .iter()
+                .find(|annotation| annotation.id == annotation_id)
+        })
+        .and_then(|annotation| annotation.page_label.parse::<u32>().ok())
+        .and_then(|page| page.checked_sub(1))
+    else {
+        return;
+    };
+    go_to_reader_page(s, page);
+}
+
 fn annotation_sidebar(
     state: &State,
     reader: &ReaderState,
@@ -3802,6 +3858,7 @@ fn annotation_sidebar(
     secondary: Color,
     card: Color,
     border: Color,
+    accent: Color,
 ) -> El {
     let active = reader.active();
     let mut panel = col()
@@ -3818,8 +3875,43 @@ fn annotation_sidebar(
                 .level(2)
                 .font(type_::TITLE)
                 .color(text_color),
+        )
+        .child(
+            text(format!(
+                "{} document annotations",
+                reader.document_annotations.len()
+            ))
+            .font(type_::LABEL)
+            .color(secondary),
+        )
+        .child(
+            text_input(&reader.annotation_filter, type_::BODY)
+                .key("reader-annotation-filter")
+                .label("Filter annotations")
+                .placeholder("Filter annotations", secondary)
+                .single_line()
+                .color(text_color)
+                .w_full()
+                .h(28.0)
+                .px(7.0)
+                .radius(radius::SM)
+                .fill(Color::TRANSPARENT)
+                .border(1.0, border)
+                .on_edit(|s: &mut State| {
+                    let reader = s
+                        .reader
+                        .as_mut()
+                        .expect("annotation filter only exists while a reader is open");
+                    &mut reader.annotation_filter
+                }),
         );
-    for (index, annotation) in active.annotations.iter().enumerate() {
+    let filter_query = reader.annotation_filter.text.clone();
+    for (index, annotation) in reader
+        .document_annotations
+        .iter()
+        .enumerate()
+        .filter(|(_, annotation)| annotation_matches_filter(annotation, &filter_query))
+    {
         let annotation_id = annotation.id;
         let excerpt = annotation
             .text
@@ -3832,7 +3924,18 @@ fn annotation_sidebar(
             .gap(5.0)
             .padding(8.0)
             .radius(radius::SM)
-            .border(1.0, border)
+            .border(
+                if annotation.page_label == (active.page + 1).to_string() {
+                    2.0
+                } else {
+                    1.0
+                },
+                if annotation.page_label == (active.page + 1).to_string() {
+                    accent
+                } else {
+                    border
+                },
+            )
             .child(
                 text(format!(
                     "{:?} · page {}",
@@ -3842,6 +3945,23 @@ fn annotation_sidebar(
                 .color(secondary),
             )
             .child(text(excerpt).font(type_::BODY).color(text_color));
+        card = card.child(
+            row()
+                .key(format!("annotation-open-{index}"))
+                .role("button")
+                .label(format!("Open annotation on page {}", annotation.page_label))
+                .h(24.0)
+                .px(7.0)
+                .center()
+                .radius(radius::SM)
+                .fill(secondary.alpha(0.12))
+                .on_press(move |s: &mut State| open_reader_annotation(s, annotation_id))
+                .child(
+                    text(format!("Open page {}", annotation.page_label))
+                        .font(type_::LABEL)
+                        .color(text_color),
+                ),
+        );
         if let Some(edit) = state.annotation_comments.get(&annotation_id) {
             card = card.child(
                 text_input(edit, type_::BODY)
@@ -3918,6 +4038,14 @@ fn annotation_sidebar(
 fn set_annotation_color(s: &mut State, annotation_id: ItemId, color: &'static str) {
     let mut changed = None;
     if let Some(reader) = s.reader.as_mut() {
+        if let Some(annotation) = reader
+            .document_annotations
+            .iter_mut()
+            .find(|annotation| annotation.id == annotation_id)
+        {
+            annotation.color = color.to_owned();
+            changed = Some(annotation.clone());
+        }
         for pane_kind in [ReaderPane::Primary, ReaderPane::Secondary] {
             if pane_kind == ReaderPane::Secondary && reader.secondary.is_none() {
                 continue;
@@ -3929,8 +4057,13 @@ fn set_annotation_color(s: &mut State, annotation_id: ItemId, color: &'static st
                 .find(|annotation| annotation.id == annotation_id)
             {
                 annotation.color = color.to_owned();
-                changed = Some(annotation.clone());
+                if changed.is_none() {
+                    changed = Some(annotation.clone());
+                }
             }
+        }
+        if let Some(annotation) = changed.as_ref() {
+            upsert_document_annotation(reader, annotation);
         }
     }
     let Some(annotation) = changed else {
@@ -3988,6 +4121,17 @@ fn persist_annotation_comment(s: &mut State, annotation_id: ItemId) {
                 changed.insert(annotation.id, annotation.clone());
             }
         }
+        if let Some(annotation) = reader
+            .document_annotations
+            .iter_mut()
+            .find(|annotation| annotation.id == annotation_id)
+        {
+            annotation.comment = Some(comment.clone());
+            changed.insert(annotation.id, annotation.clone());
+        }
+        if let Some(annotation) = changed.get(&annotation_id) {
+            upsert_document_annotation(reader, annotation);
+        }
     }
     if let Ok(mut store) = Store::open(s.db_path.clone()) {
         for annotation in changed.values() {
@@ -4015,6 +4159,9 @@ fn delete_reader_annotation(s: &mut State, annotation_id: ItemId) {
         if let Some(pane) = reader.secondary.as_deref_mut() {
             remove_annotation_from_pane(pane, annotation_id);
         }
+        reader
+            .document_annotations
+            .retain(|annotation| annotation.id != annotation_id);
     }
     s.items.retain(|item| item.id != annotation_id);
     s.child_links
@@ -7132,6 +7279,19 @@ fn open_pdf_attachment_reader(s: &mut State, attachment: &Attachment, fallback_p
             reader.primary.page = saved.page;
             reader.primary.zoom.set(saved.zoom.clamp(0.5, 4.0));
         }
+        reader.document_annotations = store
+            .annotations_for_attachment(attachment_item_id)
+            .unwrap_or_default();
+    }
+    let comments = reader
+        .document_annotations
+        .iter()
+        .map(|annotation| (annotation.id, annotation.comment.clone()))
+        .collect::<Vec<_>>();
+    for (annotation_id, comment) in comments {
+        s.annotation_comments
+            .entry(annotation_id)
+            .or_insert_with(|| TextEdit::new(comment.unwrap_or_default()));
     }
     s.reader = Some(reader);
     s.status = "Opening PDF".to_owned();
@@ -7453,7 +7613,11 @@ fn create_text_annotation_at(
     }
     if let Some(reader) = s.reader.as_mut() {
         reader.placing_text_annotation = false;
-        reader.pane_mut(pane_kind).annotations.push(annotation);
+        reader
+            .pane_mut(pane_kind)
+            .annotations
+            .push(annotation.clone());
+        upsert_document_annotation(reader, &annotation);
     }
     s.items.push(backing_item);
     s.child_links.push(studium_core::ChildItemLink {
@@ -7546,6 +7710,7 @@ fn create_annotation(s: &mut State, kind: AnnotationKind) {
             }
             pane.selection_range = None;
             pane.selected_text.clear();
+            upsert_document_annotation(reader, &annotation);
         }
         s.items.push(backing_item);
         s.child_links.push(studium_core::ChildItemLink {
@@ -7762,6 +7927,10 @@ fn apply_pdf_result(
             pane.page_height = loaded.page_height;
             pane.loading = false;
             pane.error = None;
+            let page_annotations = pane.annotations.clone();
+            for annotation in &page_annotations {
+                upsert_document_annotation(reader, annotation);
+            }
         }
         Ok(_) => return false,
         Err(error) => {
@@ -8872,6 +9041,7 @@ second"
             comment: Some("Comment".into()),
             color: "#ffd400".into(),
         }];
+        reader.document_annotations = reader.primary.annotations.clone();
         state
             .annotation_comments
             .insert(annotation_id, TextEdit::new("Comment"));
@@ -8882,6 +9052,50 @@ second"
         assert!(rt.find("annotation-comment-0").is_some());
         assert!(rt.find("annotation-delete-0").is_some());
         assert!(rt.find("annotation-color-0-red").is_some());
+    }
+
+    #[test]
+    fn document_annotation_sidebar_filters_and_opens_other_pages() {
+        let (path, _) = isolated_test_state("annotation-sidebar-navigation");
+        let annotation_id = ItemId::new();
+        let attachment_item_id = ItemId::new();
+        let annotation = Annotation {
+            id: annotation_id,
+            attachment_item_id,
+            kind: AnnotationKind::Highlight,
+            page_label: "2".into(),
+            sort_index: "00002".into(),
+            position: serde_json::json!({"range": [0, 4]}),
+            text: Some("Cross-page evidence".into()),
+            comment: Some("Important comment".into()),
+            color: "#ffd400".into(),
+        };
+        assert!(annotation_matches_filter(&annotation, "important"));
+        assert!(annotation_matches_filter(&annotation, "highlight"));
+        assert!(!annotation_matches_filter(&annotation, "missing"));
+        let mut state = State::with_db(&path);
+        let mut reader = ReaderState::new(
+            ItemId::new(),
+            attachment_item_id,
+            PathBuf::from("paper.pdf"),
+        );
+        reader.primary.page_count = 3;
+        reader.document_annotations = vec![annotation];
+        state
+            .annotation_comments
+            .insert(annotation_id, TextEdit::new("Important comment"));
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("reader-annotation-filter").is_some());
+        let open_at = rt
+            .find("annotation-open-0")
+            .expect("annotation open control");
+        rt.pointer_down(open_at.0, open_at.1);
+        rt.pointer_up(open_at.0, open_at.1);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.reader.as_ref().unwrap().primary.page, 1);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -9342,6 +9556,7 @@ second"
         let reader = state.reader.as_ref().unwrap();
         assert!(!reader.placing_text_annotation);
         assert_eq!(reader.primary.annotations.len(), 1);
+        assert_eq!(reader.document_annotations.len(), 1);
         let annotation = &reader.primary.annotations[0];
         assert_eq!(annotation.kind, AnnotationKind::Text);
         assert_eq!(annotation.position["x"], serde_json::json!(300.0));

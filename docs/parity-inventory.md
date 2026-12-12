@@ -103,7 +103,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Annotations | Highlight, underline, ink, text, image and note annotations render and edit at content coordinates | inventory |
 | Annotation inspection | Text-note, highlight and underline annotations list page excerpts or positions, autosave comments, appear as attachment children and delete cleanly | scenario |
 
-| Annotation sidebar | Annotation list filters, sorts, selects, navigates and syncs with page selection | inventory |
+| Annotation sidebar | Document-wide annotations list with text/kind/comment filtering, page-order sorting, current-page visual synchronization and click navigation; alternative sort orders, multi-select and context actions remain inventory | scenario |
 | Colors | Preset annotation colors persist and repaint text-note, highlight and underline visuals; full custom picker/export representation remains inventory | inventory |
 | Split view | Two panes can show different locations or documents with independent zoom/scroll | inventory |
 | State restore | Sidebar state and complete tab/window reader restoration match reference behavior | inventory |
