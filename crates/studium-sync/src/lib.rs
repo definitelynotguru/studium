@@ -298,6 +298,8 @@ pub struct SyncOutcome {
     pub pulled_items: usize,
     pub pulled_collections: usize,
     pub conflicts: usize,
+    /// Keys of objects whose dirty local state was overwritten by the remote copy.
+    pub conflict_keys: Vec<String>,
     pub deletions_applied: usize,
     pub last_version: u64,
 }
@@ -337,7 +339,13 @@ pub fn sync_cycle(
             .map(|(_, _, dirty)| *dirty)
             .unwrap_or(false);
         if locally_dirty {
+            // local wins by default: never overwrite unsynced edits silently.
+            // The dirty copy pushes afterwards, resolving the conflict in the
+            // user's favor until interactive resolution exists.
             outcome.conflicts += 1;
+            outcome.conflict_keys.push(item.id.to_string());
+            newest = newest.max(version);
+            continue;
         }
         let (parent_key, note_html) = linkage_from_json(object);
         let parent_id = parent_key
@@ -838,6 +846,72 @@ mod tests {
         let back = collection_from_json(library, &json).unwrap();
         assert_eq!(back.name, "Synced collection");
         assert!(back.item_ids.contains(&member));
+    }
+
+    #[test]
+    fn conflicts_preserve_dirty_local_edits() {
+        let library_a = LibraryId::new();
+        let library_b = LibraryId::new();
+        let mut transport = std::cell::RefCell::new(MockServer::default());
+
+        // both clients share an item
+        let mut store_a = Store::in_memory().unwrap();
+        let item = paper(library_a, "Contested paper");
+        let item_id = item.id;
+        store_a.upsert_item(&item).unwrap();
+        sync_cycle(&mut store_a, &mut transport, library_a).unwrap();
+        let mut store_b = Store::in_memory().unwrap();
+        sync_cycle(&mut store_b, &mut transport, library_b).unwrap();
+
+        // B edits + pushes; A edits locally without syncing
+        store_b
+            .apply(studium_core::LibraryCommand::UpdateItemFields {
+                item_id,
+                fields: [(
+                    "title".to_owned(),
+                    studium_core::MetadataValue::Text("B version".to_owned()),
+                )]
+                .into_iter()
+                .collect(),
+            })
+            .unwrap();
+        sync_cycle(&mut store_b, &mut transport, library_b).unwrap();
+        store_a
+            .apply(studium_core::LibraryCommand::UpdateItemFields {
+                item_id,
+                fields: [(
+                    "title".to_owned(),
+                    studium_core::MetadataValue::Text("A version".to_owned()),
+                )]
+                .into_iter()
+                .collect(),
+            })
+            .unwrap();
+
+        // A syncs: conflict counted, local edit preserved and pushed
+        let outcome = sync_cycle(&mut store_a, &mut transport, library_a).unwrap();
+        assert_eq!(outcome.conflicts, 1, "conflict counted");
+        assert_eq!(outcome.conflict_keys, vec![item_id.to_string()]);
+        let local = store_a.item(item_id).unwrap().unwrap();
+        assert_eq!(
+            local.fields.get("title").map(|v| v.as_text()).as_deref(),
+            Some("A version"),
+            "dirty local edit survives the pull"
+        );
+        assert_eq!(outcome.pushed_items, 1, "local resolution pushes");
+
+        // B pulls again: converges onto A's version
+        sync_cycle(&mut store_b, &mut transport, library_b).unwrap();
+        let converged = store_b.item(item_id).unwrap().unwrap();
+        assert_eq!(
+            converged
+                .fields
+                .get("title")
+                .map(|v| v.as_text())
+                .as_deref(),
+            Some("A version"),
+            "clients converge without data loss"
+        );
     }
 
     #[test]
