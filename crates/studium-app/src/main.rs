@@ -232,6 +232,7 @@ struct State {
     child_links: Vec<ChildItemLink>,
     expanded_items: BTreeSet<ItemId>,
     context_menu: Option<ItemContextMenu>,
+    open_menu: Option<&'static str>,
     empty_trash_armed: bool,
     selection: BTreeSet<ItemId>,
     undo_stack: Vec<UndoEntry>,
@@ -818,6 +819,7 @@ impl State {
             advanced_clauses: vec![AdvancedClauseEditor::default()],
             duplicate_field_choices: BTreeMap::new(),
             context_menu: None,
+            open_menu: None,
             empty_trash_armed: false,
             selection: BTreeSet::new(),
             undo_stack: Vec::new(),
@@ -1525,6 +1527,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("app-shell")
         .w_full()
         .h_full()
+        .child(menu_bar(s, cx.system_dark()))
         .child(tab_strip(s, cx.system_dark()))
         .child(
             col()
@@ -1533,6 +1536,226 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .child(content),
+        )
+        .child(menu_bar_overlay(s, cx.system_dark()))
+}
+
+/// Application menu definitions: (menu key, trigger label, entries).
+/// Each entry is (command key, label, enabled-state rule).
+fn menu_definitions() -> [(
+    &'static str,
+    &'static str,
+    Vec<(&'static str, &'static str)>,
+); 4] {
+    [
+        (
+            "file",
+            "File",
+            vec![
+                ("file-new-item", "New Item"),
+                ("file-import", "Import PDF…"),
+                ("file-export", "Export Library…"),
+                ("file-close-tab", "Close Tab"),
+            ],
+        ),
+        (
+            "edit",
+            "Edit",
+            vec![
+                ("edit-undo", "Undo"),
+                ("edit-redo", "Redo"),
+                ("edit-select-all", "Select All"),
+                ("edit-copy-citation", "Copy Citation"),
+                ("edit-copy-bibliography", "Copy Bibliography"),
+            ],
+        ),
+        (
+            "view",
+            "View",
+            vec![
+                ("view-advanced-search", "Advanced Search"),
+                ("view-unfiled", "Unfiled Items"),
+                ("view-duplicates", "Duplicate Items"),
+                ("view-trash", "Trash"),
+            ],
+        ),
+        (
+            "tools",
+            "Tools",
+            vec![("tools-sync", "Sync"), ("tools-empty-trash", "Empty Trash")],
+        ),
+    ]
+}
+
+fn menu_command_enabled(s: &State, command: &str) -> bool {
+    match command {
+        "file-close-tab" => s.reader.is_some() || s.ebook.is_some(),
+        "edit-undo" => !s.undo_stack.is_empty(),
+        "edit-redo" => !s.redo_stack.is_empty(),
+        "edit-select-all" | "edit-copy-citation" | "edit-copy-bibliography" => {
+            s.reader.is_none() && s.ebook.is_none() && !s.items.is_empty()
+        }
+        "view-advanced-search" | "view-unfiled" | "view-duplicates" => {
+            s.reader.is_none() && s.ebook.is_none()
+        }
+        "view-trash" => true,
+        "tools-sync" => !s.syncing,
+        "tools-empty-trash" => s.special_view == Some(LibrarySpecialView::Trash),
+        _ => true,
+    }
+}
+
+fn run_menu_command(s: &mut State, tx: &mut Tx, command: &str) {
+    if !menu_command_enabled(s, command) {
+        return;
+    }
+    match command {
+        "file-new-item" => create_library_item(s),
+        "file-import" => request_pdf_picker(tx),
+        "file-export" => request_library_export(tx),
+        "file-close-tab" => {
+            let active = s
+                .reader
+                .as_ref()
+                .map(|reader| reader.attachment_item_id)
+                .or_else(|| s.ebook.as_ref().map(|ebook| ebook.attachment_item_id));
+            if let Some(id) = active {
+                close_reader_tab(s, id);
+            }
+        }
+        "edit-undo" => undo_last(s),
+        "edit-redo" => redo_last(s),
+        "edit-select-all" => {
+            let rows = library_visible_rows(s);
+            if rows.len() > 1 {
+                s.selection = rows
+                    .iter()
+                    .filter_map(|row| s.items.get(row.item_index))
+                    .map(|item| item.id)
+                    .collect();
+                s.status = format!("Selected {} items", s.selection.len());
+            }
+        }
+        "edit-copy-citation" => copy_selected_citation(s, tx, false),
+        "edit-copy-bibliography" => copy_selected_citation(s, tx, true),
+        "view-advanced-search" => {
+            s.advanced_builder_open = !s.advanced_builder_open;
+        }
+        "view-unfiled" => {
+            s.special_view = Some(LibrarySpecialView::Unfiled);
+            s.selected = 0;
+        }
+        "view-duplicates" => {
+            s.special_view = Some(LibrarySpecialView::Duplicates);
+            s.selected = 0;
+        }
+        "view-trash" => {
+            s.special_view = Some(LibrarySpecialView::Trash);
+            s.selected = 0;
+        }
+        "tools-sync" => request_sync(s),
+        "tools-empty-trash" => empty_trash(s),
+        _ => {}
+    }
+}
+
+fn menu_bar(s: &State, dark: bool) -> El {
+    let t = tok::theme(dark);
+    let mut bar = row()
+        .key("menu-bar")
+        .w_full()
+        .h(28.0)
+        .px(6.0)
+        .center_y()
+        .fill(t.card)
+        .border(1.0, t.card_border);
+    for (menu_index, (menu_key, label, _)) in menu_definitions().iter().enumerate() {
+        let open = s.open_menu == Some(*menu_key);
+        let key = *menu_key;
+        bar = bar.child(
+            row()
+                .key(format!("menu-trigger-{menu_index}"))
+                .role("button")
+                .label(format!("{label} menu"))
+                .w(64.0)
+                .h(22.0)
+                .center()
+                .radius(radius::SM)
+                .fill(if open {
+                    t.control_off
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |s: &mut State| {
+                    s.open_menu = if s.open_menu == Some(key) {
+                        None
+                    } else {
+                        Some(key)
+                    };
+                    s.context_menu = None;
+                })
+                .child(text(*label).font(type_::LABEL).color(t.text)),
+        );
+    }
+    bar
+}
+
+fn menu_bar_overlay(s: &State, dark: bool) -> El {
+    let Some(open_key) = s.open_menu else {
+        return el();
+    };
+    let t = tok::theme(dark);
+    let definitions = menu_definitions();
+    let Some((menu_index, (_, _, entries))) = definitions
+        .iter()
+        .enumerate()
+        .find(|(_, (key, _, _))| *key == open_key)
+    else {
+        return el();
+    };
+    let mut menu_entries: Vec<El> = Vec::new();
+    for (command, label) in entries {
+        let enabled = menu_command_enabled(s, command);
+        let command = *command;
+        menu_entries.push(
+            row()
+                .key(format!("menu-entry-{command}"))
+                .role("button")
+                .label(*label)
+                .w_full()
+                .h(26.0)
+                .px(10.0)
+                .center_y()
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.open_menu = None;
+                    run_menu_command(s, tx, command);
+                })
+                .child(text(*label).font(type_::LABEL).color(if enabled {
+                    t.text
+                } else {
+                    t.text_secondary.alpha(0.5)
+                })),
+        );
+    }
+    // anchor below the trigger: bar height 28 plus trigger offsets of 64px per menu
+    let x = 6.0 + menu_index as f32 * 64.0;
+    el().key("menu-bar-layer")
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .on_press(|s: &mut State| {
+            s.open_menu = None;
+        })
+        .child(
+            col()
+                .key("menu-bar-dropdown")
+                .absolute(x, 28.0)
+                .w(190.0)
+                .py(4.0)
+                .radius(radius::SM)
+                .fill(t.card)
+                .border(1.0, t.card_border)
+                .children(menu_entries),
         )
 }
 
@@ -2891,6 +3114,44 @@ fn restore_selected_item(s: &mut State) {
     s.status = "Restored item from trash".to_owned();
 }
 
+fn request_library_export(tx: &mut Tx) {
+    let options = rune::FileDialogOptions {
+        title: "Export library".into(),
+        file_name: Some("library.bib".into()),
+        confirm_label: Some("Export".into()),
+        ..Default::default()
+    }
+    .filter("BibTeX", &["bib"])
+    .filter("CSL JSON", &["json"])
+    .filter("RIS", &["ris"]);
+    tx.save_file_with_filter(options, |s: &mut State, result, _| match result {
+        Ok(Some(choice)) => {
+            export_library_to_path(s, &choice.path, choice.filter_index.unwrap_or(0))
+        }
+        Ok(None) => {}
+        Err(error) => {
+            s.status = format!("Could not open export picker: {error}");
+        }
+    });
+}
+
+fn request_pdf_picker(tx: &mut Tx) {
+    let options = rune::FileDialogOptions {
+        title: "Import PDF".into(),
+        ..Default::default()
+    }
+    .filter("PDF", &["pdf"]);
+    tx.open_files(options, |s: &mut State, result, _| match result {
+        Ok(Some(paths)) => {
+            request_pdf_imports(s, paths);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            s.status = format!("Could not open PDF picker: {error}");
+        }
+    });
+}
+
 fn export_library_to_path(s: &mut State, path: &std::path::Path, format_index: usize) {
     let selection = effective_selection(s);
     let scoped = !s.selection.is_empty();
@@ -3792,26 +4053,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .radius(radius::SM)
         .fill(t.control_off)
         .child(text("Export").font(type_::LABEL).color(t.text))
-        .on_press(|_s: &mut State, tx: &mut Tx| {
-            let options = rune::FileDialogOptions {
-                title: "Export library".into(),
-                file_name: Some("library.bib".into()),
-                confirm_label: Some("Export".into()),
-                ..Default::default()
-            }
-            .filter("BibTeX", &["bib"])
-            .filter("CSL JSON", &["json"])
-            .filter("RIS", &["ris"]);
-            tx.save_file_with_filter(options, |s: &mut State, result, _| match result {
-                Ok(Some(choice)) => {
-                    export_library_to_path(s, &choice.path, choice.filter_index.unwrap_or(0))
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    s.status = format!("Could not open export picker: {error}");
-                }
-            });
-        });
+        .on_press(|_s: &mut State, tx: &mut Tx| request_library_export(tx));
 
     let import_pdf_button = row()
         .key("import-pdf")
@@ -3823,22 +4065,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .radius(radius::SM)
         .fill(t.control_off)
         .child(text("Import PDFs").font(type_::LABEL).color(t.text))
-        .on_press(|_s: &mut State, tx: &mut Tx| {
-            let options = rune::FileDialogOptions {
-                title: "Import PDF".into(),
-                ..Default::default()
-            }
-            .filter("PDF", &["pdf"]);
-            tx.open_files(options, |s: &mut State, result, _| match result {
-                Ok(Some(paths)) => {
-                    request_pdf_imports(s, paths);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    s.status = format!("Could not open PDF picker: {error}");
-                }
-            });
-        });
+        .on_press(|_s: &mut State, tx: &mut Tx| request_pdf_picker(tx));
 
     let new_item_button = row()
         .key("new-item")
@@ -21502,6 +21729,91 @@ second"
     }
 
     #[test]
+    #[test]
+    fn menu_bar_renders_and_opens_file_menu() {
+        let mut state = State::default();
+        state.items = vec![Item::new(
+            studium_core::LibraryId::new(),
+            ItemKind::JournalArticle,
+        )];
+        let mut rt = Runtime::new(state, view, (1180.0, 1400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(rt.find("menu-bar").is_some(), "menu bar renders");
+        assert!(rt.find("menu-trigger-0").is_some(), "file trigger renders");
+        assert!(rt.find("menu-bar-dropdown").is_none(), "menus start closed");
+
+        let trigger = rt.find("menu-trigger-0").expect("trigger");
+        rt.pointer_down(trigger.0, trigger.1);
+        rt.pointer_up(trigger.0, trigger.1);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(rt.find("menu-bar-dropdown").is_some(), "file menu opens");
+        assert!(rt.find("menu-entry-file-new-item").is_some());
+        assert!(
+            rt.find("menu-entry-edit-undo").is_none(),
+            "other menus stay closed"
+        );
+    }
+
+    #[test]
+    fn menu_bar_dispatch_runs_commands_and_closes() {
+        let mut state = State::default();
+        state.items = vec![Item::new(
+            studium_core::LibraryId::new(),
+            ItemKind::JournalArticle,
+        )];
+        let mut rt = Runtime::new(state, view, (1180.0, 1400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        // open the view menu and pick Duplicate Items
+        let trigger = rt.find("menu-trigger-2").expect("view trigger");
+        rt.pointer_down(trigger.0, trigger.1);
+        rt.pointer_up(trigger.0, trigger.1);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let entry = rt
+            .find("menu-entry-view-duplicates")
+            .expect("duplicates entry");
+        rt.pointer_down(entry.0, entry.1);
+        rt.pointer_up(entry.0, entry.1);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(
+            rt.find("menu-bar-dropdown").is_none(),
+            "menu closes after dispatch"
+        );
+    }
+
+    #[test]
+    fn menu_command_state_disables_unavailable_actions() {
+        let mut state = State::default();
+        state.items = vec![Item::new(
+            studium_core::LibraryId::new(),
+            ItemKind::JournalArticle,
+        )];
+        assert!(
+            !menu_command_enabled(&state, "edit-undo"),
+            "empty undo stack disabled"
+        );
+        assert!(
+            !menu_command_enabled(&state, "file-close-tab"),
+            "no reader open"
+        );
+        assert!(menu_command_enabled(&state, "edit-select-all"));
+        state.undo_stack.push(UndoEntry {
+            label: "test".into(),
+            inverses: vec![InverseCommand::RestoreItem {
+                item_id: state.items[0].id,
+            }],
+        });
+        assert!(
+            menu_command_enabled(&state, "edit-undo"),
+            "undo available once stacked"
+        );
+    }
+
+    #[test]
     fn tab_strip_mounts_library_and_document_tabs() {
         let (path, mut state) = isolated_test_state("tab-strip");
         state.reader_tabs = vec![ItemId::new(), ItemId::new()];
@@ -21513,7 +21825,10 @@ second"
         assert!(rt.find("tab-doc-1").is_some());
         assert!(rt.find("tab-close-0").is_some());
         let strip = element_rect(&rt, "tab-strip").expect("strip rect");
-        assert_eq!(strip[1], 0.0, "strip docks at the top: {strip:?}");
+        assert_eq!(
+            strip[1], 28.0,
+            "strip docks below the menu bar: {strip:?}"
+        );
         let table = element_rect(&rt, "item-table").expect("table rect");
         assert!(
             table[1] + table[3] <= 760.0 + 0.5,
