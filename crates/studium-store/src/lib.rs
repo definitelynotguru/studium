@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use studium_core::{
     Annotation, AnnotationKind, Attachment, AttachmentId, AttachmentLinkMode, Collection,
-    CollectionId, CreatorName, CreatorRole, GraphEdge, Item, ItemId, ItemKind, LibraryEvent,
-    LibraryId, MetadataValue, Note, Provenance, RelationshipKind, Workspace, normalize_text,
+    CollectionId, CreatorName, CreatorRole, ExternalWork, GraphEdge, Item, ItemId, ItemKind,
+    LibraryEvent, LibraryId, MetadataValue, Note, Provenance, RelationshipKind, Workspace,
+    normalize_text,
 };
 use thiserror::Error;
 
@@ -605,6 +606,68 @@ impl Store {
         Ok(())
     }
 
+    pub fn upsert_external_work(&self, work: &ExternalWork) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO external_works (id, title, doi, publication_year, cited_by_count, authorships_json, referenced_works_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, CURRENT_TIMESTAMP)
+             ON CONFLICT(id) DO UPDATE SET
+               title = excluded.title,
+               doi = excluded.doi,
+               publication_year = excluded.publication_year,
+               cited_by_count = excluded.cited_by_count,
+               authorships_json = excluded.authorships_json,
+               referenced_works_json = excluded.referenced_works_json,
+               updated_at = CURRENT_TIMESTAMP",
+            params![
+                work.id,
+                work.title,
+                work.doi,
+                work.publication_year,
+                work.cited_by_count as i64,
+                serde_json::to_string(&work.authorships)?,
+                serde_json::to_string(&work.referenced_work_ids)?,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn link_external_work(&self, item_id: ItemId, external_work_id: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO item_external_works (item_id, external_work_id) VALUES (?1, ?2)
+             ON CONFLICT(item_id, external_work_id) DO NOTHING",
+            params![item_id.to_string(), external_work_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn external_work(&self, external_work_id: &str) -> Result<Option<ExternalWork>> {
+        self.conn
+            .query_row(
+                "SELECT id, title, doi, publication_year, cited_by_count, authorships_json, referenced_works_json
+                 FROM external_works WHERE id = ?1",
+                params![external_work_id],
+                external_work_from_row,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn external_works_for_item(&self, item_id: ItemId) -> Result<Vec<ExternalWork>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT w.id, w.title, w.doi, w.publication_year, w.cited_by_count, w.authorships_json, w.referenced_works_json
+             FROM external_works w
+             JOIN item_external_works link ON link.external_work_id = w.id
+             WHERE link.item_id = ?1
+             ORDER BY w.cited_by_count DESC",
+        )?;
+        let rows = stmt.query_map(params![item_id.to_string()], external_work_from_row)?;
+        let mut works = Vec::new();
+        for row in rows {
+            works.push(row?);
+        }
+        Ok(works)
+    }
+
     pub fn workspaces(&self, library_id: LibraryId) -> Result<Vec<Workspace>> {
         let mut stmt = self.conn.prepare(
             "SELECT model_json FROM workspaces WHERE library_id = ?1 ORDER BY name COLLATE NOCASE",
@@ -797,6 +860,20 @@ fn parse_provenance(value: &str) -> Option<Provenance> {
     })
 }
 
+fn external_work_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExternalWork> {
+    let authorships_json = row.get::<_, String>(5)?;
+    let referenced_json = row.get::<_, String>(6)?;
+    Ok(ExternalWork {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        doi: row.get(2)?,
+        publication_year: row.get(3)?,
+        cited_by_count: row.get::<_, i64>(4)?.max(0) as u64,
+        authorships: serde_json::from_str(&authorships_json).unwrap_or_default(),
+        referenced_work_ids: serde_json::from_str(&referenced_json).unwrap_or_default(),
+    })
+}
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
@@ -919,6 +996,25 @@ CREATE TABLE IF NOT EXISTS graph_edges (
 );
 CREATE INDEX IF NOT EXISTS graph_edges_target ON graph_edges(target_item_id);
 CREATE INDEX IF NOT EXISTS graph_edges_kind ON graph_edges(kind);
+
+CREATE TABLE IF NOT EXISTS external_works (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    doi TEXT,
+    publication_year INTEGER,
+    cited_by_count INTEGER NOT NULL DEFAULT 0,
+    authorships_json TEXT NOT NULL,
+    referenced_works_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS external_works_doi ON external_works(doi);
+
+CREATE TABLE IF NOT EXISTS item_external_works (
+    item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    external_work_id TEXT NOT NULL REFERENCES external_works(id) ON DELETE CASCADE,
+    PRIMARY KEY (item_id, external_work_id)
+);
+CREATE INDEX IF NOT EXISTS item_external_works_work ON item_external_works(external_work_id);
 
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
@@ -1105,5 +1201,31 @@ mod tests {
             "Which mitigations compose?"
         );
         assert_eq!(workspaces[0].reading_queue[0].status, ReadingStatus::Queued);
+    }
+
+    #[test]
+    fn external_work_round_trips_without_joining_library_items() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("test").unwrap();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Local paper").unwrap();
+        store.upsert_item(&item).unwrap();
+        let work = ExternalWork {
+            id: "https://openalex.org/W1".into(),
+            title: "External paper".into(),
+            doi: Some("10.1234/example".into()),
+            publication_year: Some(2024),
+            cited_by_count: 12,
+            authorships: vec!["Ada Lovelace".into()],
+            referenced_work_ids: vec!["https://openalex.org/W0".into()],
+        };
+        store.upsert_external_work(&work).unwrap();
+        store.link_external_work(item.id, &work.id).unwrap();
+        assert_eq!(store.external_work(&work.id).unwrap(), Some(work.clone()));
+        assert_eq!(store.external_works_for_item(item.id).unwrap(), vec![work]);
+        assert_eq!(
+            store.item(item.id).unwrap().unwrap().kind,
+            ItemKind::JournalArticle
+        );
     }
 }

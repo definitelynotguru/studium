@@ -11,7 +11,7 @@ use studium_core::{
     Item, ItemId, ItemKind, LibraryId, ReadingQueueEntry, ReadingStatus, ResearchQuestion,
     Workspace, WorkspaceId,
 };
-use studium_graph::KnowledgeGraph;
+use studium_graph::{KnowledgeGraph, OpenAlexClient, WorkEnrichmentProvider};
 use studium_pdf::{PdfEngine, PdfiumEngine};
 use studium_store::Store;
 use walkdir::WalkDir;
@@ -80,6 +80,17 @@ enum Commands {
     Workspace {
         #[command(subcommand)]
         command: WorkspaceCommands,
+    },
+    /// Enrich an item from OpenAlex and cache external citation context locally
+    Enrich {
+        /// Item ID
+        item_id: String,
+        /// Fetch this many referenced external works for discovery context
+        #[arg(long, default_value_t = 5)]
+        discover: usize,
+        /// Emit JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Show knowledge-graph relationships
     Graph {
@@ -585,6 +596,57 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         },
+        Commands::Enrich {
+            item_id,
+            discover,
+            json,
+        } => {
+            let item = load_item(&store, &item_id)?;
+            let client = OpenAlexClient::default();
+            let doi = item
+                .fields
+                .get("doi")
+                .or_else(|| item.fields.get("DOI"))
+                .map(|value| value.as_text());
+            let work = if let Some(doi) = doi.filter(|doi| !doi.trim().is_empty()) {
+                client.work_by_doi(&doi)?
+            } else {
+                client.search_work(&item.title())?
+            }
+            .ok_or_else(|| format!("OpenAlex had no match for '{}'", item.title()))?;
+            store.upsert_external_work(&work)?;
+            store.link_external_work(item.id, &work.id)?;
+            let mut discovered = Vec::new();
+            let mut discovery_failures = 0usize;
+            for external_id in work.referenced_work_ids.iter().take(discover) {
+                match client.work(external_id) {
+                    Ok(Some(referenced)) => {
+                        store.upsert_external_work(&referenced)?;
+                        discovered.push(referenced);
+                    }
+                    Ok(None) => discovery_failures += 1,
+                    Err(_) => discovery_failures += 1,
+                }
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "item": item,
+                        "work": work,
+                        "discovered": discovered,
+                        "discoveryFailures": discovery_failures,
+                    })
+                );
+            } else {
+                println!("matched	{}	{}", work.id, work.title);
+                println!("references	{}", work.referenced_work_ids.len());
+                println!("cached_discoveries	{}", discovered.len());
+                if discovery_failures > 0 {
+                    println!("discovery_failures	{discovery_failures}");
+                }
+            }
+        }
         Commands::Graph {
             item,
             collection,
@@ -597,6 +659,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let neighborhood = graph.neighborhood(item_id, depth);
                 for edge in &edges {
                     print_edge(&edge);
+                }
+                for work in store.external_works_for_item(item_id)? {
+                    println!(
+                        "external	{}	{}	cited_by={}	references={}",
+                        work.id,
+                        work.title,
+                        work.cited_by_count,
+                        work.referenced_work_ids.len()
+                    );
+                    for referenced_id in &work.referenced_work_ids {
+                        if let Some(referenced) = store.external_work(referenced_id)? {
+                            println!(
+                                "external-reference	{}	{}	cited_by={}",
+                                referenced.id, referenced.title, referenced.cited_by_count
+                            );
+                        }
+                    }
                 }
                 for (id, level) in neighborhood {
                     println!("node\t{id}\tdepth={level}");

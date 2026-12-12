@@ -161,3 +161,8 @@ Defer until measured or needed:
 - External API responses are untrusted input and parsed at boundaries.
 - PDF parsing is native-code risk; isolate crashes where practical and keep engine failures out of the core state machine.
 - Credentials belong to a future sync adapter, not the core domain model.
+
+
+## External-work records
+
+OpenAlex matches and their referenced-work context are persisted as `ExternalWork` records, not as library items. This keeps discovery separate from collection: a paper the user has merely seen in a graph is not presented as a paper the user owns. The CLI enrichment path caches provider responses locally before graph rendering, preserving provenance and offline inspectability while avoiding fake local bibliographic items.

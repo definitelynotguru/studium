@@ -24,6 +24,7 @@ studium import ./papers
 studium search "memory safety"
 studium cite --style apa
 studium export --format bibtex
+studium enrich <item-id> --discover 5
 studium graph --collection rust
 ```
 

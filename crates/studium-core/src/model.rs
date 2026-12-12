@@ -520,6 +520,21 @@ pub struct Annotation {
     pub color: String,
 }
 
+/// A bibliographic work known to an external scholarly knowledge provider.
+///
+/// These records are intentionally separate from library items: discovering a paper
+/// must not pretend the user has collected it or pollute the user's library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalWork {
+    pub id: String,
+    pub title: String,
+    pub doi: Option<String>,
+    pub publication_year: Option<i32>,
+    pub cited_by_count: u64,
+    pub authorships: Vec<String>,
+    pub referenced_work_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Collection {
     pub id: CollectionId,

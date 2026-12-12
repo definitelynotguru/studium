@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 
+use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use studium_core::{GraphEdge, ItemId};
+use studium_core::{ExternalWork, GraphEdge, ItemId};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct KnowledgeGraph {
@@ -41,6 +42,202 @@ impl KnowledgeGraph {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum EnrichmentError {
+    #[error(transparent)]
+    Http(#[from] ureq::Error),
+    #[error("the provider response did not contain a work id or title")]
+    MalformedResponse,
+}
+
+pub type EnrichmentResult<T> = std::result::Result<T, EnrichmentError>;
+
+/// Synchronous scholarly-work enrichment provider seam.
+///
+/// Callers are expected to run implementations off interactive/UI threads. Keeping the
+/// seam synchronous makes the network policy explicit and easy to wrap in latest-wins
+/// background work without embedding a runtime choice in the graph crate.
+pub trait WorkEnrichmentProvider {
+    fn work_by_doi(&self, doi: &str) -> EnrichmentResult<Option<ExternalWork>>;
+    fn search_work(&self, title: &str) -> EnrichmentResult<Option<ExternalWork>>;
+    fn work(&self, openalex_id: &str) -> EnrichmentResult<Option<ExternalWork>>;
+}
+
+#[derive(Debug, Clone)]
+pub struct OpenAlexClient {
+    base_url: String,
+    contact: Option<String>,
+}
+
+impl Default for OpenAlexClient {
+    fn default() -> Self {
+        Self::new(None::<String>)
+    }
+}
+
+impl OpenAlexClient {
+    pub fn new(contact: Option<impl Into<String>>) -> Self {
+        Self {
+            base_url: "https://api.openalex.org".to_owned(),
+            contact: contact.map(Into::into),
+        }
+    }
+
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into().trim_end_matches('/').to_owned();
+        self
+    }
+
+    fn get_json<T: for<'de> Deserialize<'de>>(&self, url: &str) -> EnrichmentResult<Option<T>> {
+        let mut request = ureq::get(url).header(
+            "User-Agent",
+            "Studium/0.1 (local-first research workspace; https://github.com/definitelynotguru/studium)",
+        );
+        if let Some(contact) = &self.contact {
+            request = request.header("From", contact);
+        }
+        match request.call() {
+            Ok(mut response) => Ok(Some(response.body_mut().read_json::<T>()?)),
+            Err(ureq::Error::StatusCode(404)) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn endpoint(&self, path: &str, query: &[(&str, &str)]) -> String {
+        let mut url = format!("{}{path}", self.base_url);
+        let mut first = true;
+        for (key, value) in query {
+            url.push(if first { '?' } else { '&' });
+            first = false;
+            url.push_str(key);
+            url.push('=');
+            url.push_str(&percent_encode(value));
+        }
+        if let Some(contact) = &self.contact {
+            url.push(if first { '?' } else { '&' });
+            url.push_str("mailto=");
+            url.push_str(&percent_encode(contact));
+        }
+        url
+    }
+}
+
+impl WorkEnrichmentProvider for OpenAlexClient {
+    fn work_by_doi(&self, doi: &str) -> EnrichmentResult<Option<ExternalWork>> {
+        let normalized = normalize_doi(doi);
+        let encoded = percent_encode(&normalized);
+        let url = self.endpoint(&format!("/works/doi:{encoded}"), &[]);
+        Ok(self
+            .get_json::<OpenAlexWork>(&url)?
+            .map(OpenAlexWork::into_external_work))
+    }
+
+    fn search_work(&self, title: &str) -> EnrichmentResult<Option<ExternalWork>> {
+        let url = self.endpoint(
+            "/works",
+            &[
+                ("search", title),
+                ("per-page", "1"),
+                ("sort", "cited_by_count:desc"),
+            ],
+        );
+        let Some(results) = self.get_json::<OpenAlexResults>(&url)? else {
+            return Ok(None);
+        };
+        Ok(results
+            .results
+            .into_iter()
+            .next()
+            .map(OpenAlexWork::into_external_work))
+    }
+
+    fn work(&self, openalex_id: &str) -> EnrichmentResult<Option<ExternalWork>> {
+        let id = openalex_id
+            .strip_prefix("https://openalex.org/")
+            .unwrap_or(openalex_id);
+        let url = self.endpoint(&format!("/works/{}", percent_encode(id)), &[]);
+        Ok(self
+            .get_json::<OpenAlexWork>(&url)?
+            .map(OpenAlexWork::into_external_work))
+    }
+}
+
+pub fn normalize_doi(doi: &str) -> String {
+    doi.trim()
+        .trim_start_matches("https://doi.org/")
+        .trim_start_matches("http://doi.org/")
+        .trim_start_matches("doi:")
+        .to_owned()
+}
+
+fn percent_encode(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push('%');
+            encoded.push_str(&format!("{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAlexResults {
+    #[serde(default)]
+    results: Vec<OpenAlexWork>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAlexWork {
+    id: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    doi: Option<String>,
+    #[serde(default)]
+    publication_year: Option<i32>,
+    #[serde(default)]
+    cited_by_count: u64,
+    #[serde(default)]
+    authorships: Vec<OpenAlexAuthorship>,
+    #[serde(default)]
+    referenced_works: Vec<String>,
+}
+
+impl OpenAlexWork {
+    fn into_external_work(self) -> ExternalWork {
+        ExternalWork {
+            id: self.id,
+            title: self
+                .title
+                .unwrap_or_else(|| "Untitled external work".to_owned()),
+            doi: self.doi.map(|doi| normalize_doi(&doi)),
+            publication_year: self.publication_year,
+            cited_by_count: self.cited_by_count,
+            authorships: self
+                .authorships
+                .into_iter()
+                .filter_map(|authorship| authorship.author.and_then(|author| author.display_name))
+                .collect(),
+            referenced_work_ids: self.referenced_works,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAlexAuthorship {
+    #[serde(default)]
+    author: Option<OpenAlexAuthor>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAlexAuthor {
+    #[serde(default)]
+    display_name: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,5 +261,33 @@ mod tests {
         assert_eq!(neighborhood[&a], 0);
         assert_eq!(neighborhood[&b], 1);
         assert_eq!(neighborhood[&c], 2);
+    }
+
+    #[test]
+    fn percent_encoding_preserves_url_unreserved_characters() {
+        assert_eq!(percent_encode("10.1234/a b+c"), "10.1234%2Fa%20b%2Bc");
+    }
+
+    #[test]
+    fn openalex_work_converts_to_external_work() {
+        let work: OpenAlexWork = serde_json::from_str(
+            r#"{
+            "id":"https://openalex.org/W1",
+            "title":"Memory safety",
+            "doi":"https://doi.org/10.1234/test",
+            "publication_year":2024,
+            "cited_by_count":9,
+            "authorships":[{"author":{"display_name":"Ada"}}],
+            "referenced_works":["https://openalex.org/W0"]
+        }"#,
+        )
+        .unwrap();
+        let external = work.into_external_work();
+        assert_eq!(external.doi.as_deref(), Some("10.1234/test"));
+        assert_eq!(external.authorships, vec!["Ada"]);
+        assert_eq!(
+            external.referenced_work_ids,
+            vec!["https://openalex.org/W0"]
+        );
     }
 }
