@@ -11,13 +11,23 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use studium_core::{
     Annotation, AnnotationKind, Attachment, ChildItemLink, Collection, Item, ItemId, ItemKind,
-    Note, ReaderViewState, Workspace,
+    MetadataValue, Note, ReaderViewState, Workspace,
 };
 use studium_pdf::{PageImageCache, PdfEngine, PdfPageImage, PdfTextGlyph, PdfiumEngine};
 use studium_store::Store;
 
 const PDF_RENDER_WIDTH: u32 = 1400;
 const PDF_DISPLAY_WIDTH: f32 = 720.0;
+
+#[derive(Default)]
+struct MetadataEditorState {
+    item_id: Option<ItemId>,
+    title: TextEdit,
+    date: TextEdit,
+    publication: TextEdit,
+    doi: TextEdit,
+    abstract_note: TextEdit,
+}
 
 struct State {
     items: Vec<Item>,
@@ -36,6 +46,7 @@ struct State {
     selected_notes: Vec<Note>,
     child_links: Vec<ChildItemLink>,
     expanded_items: BTreeSet<ItemId>,
+    metadata: MetadataEditorState,
 }
 
 #[derive(Debug, Clone)]
@@ -209,6 +220,7 @@ impl State {
             selected_notes: Vec::new(),
             expanded_items: child_links.iter().map(|link| link.parent_item_id).collect(),
             child_links,
+            metadata: MetadataEditorState::default(),
         };
         state.refresh_graph_context();
         state
@@ -216,6 +228,7 @@ impl State {
 
     fn refresh_graph_context(&mut self) {
         self.graph_nodes.clear();
+        self.sync_metadata_editor();
         let Some(item) = self.items.get(self.selected) else {
             return;
         };
@@ -253,6 +266,42 @@ impl State {
                 external: true,
             });
         }
+    }
+
+    fn sync_metadata_editor(&mut self) {
+        let Some(item) = self.items.get(self.selected) else {
+            self.metadata = MetadataEditorState::default();
+            return;
+        };
+        if self.metadata.item_id == Some(item.id) {
+            return;
+        }
+        self.metadata.item_id = Some(item.id);
+        self.metadata.title = TextEdit::new(item.title());
+        self.metadata.date = TextEdit::new(
+            item.fields
+                .get("date")
+                .map(|value| value.as_text())
+                .unwrap_or_default(),
+        );
+        self.metadata.publication = TextEdit::new(
+            item.fields
+                .get("publicationTitle")
+                .map(|value| value.as_text())
+                .unwrap_or_default(),
+        );
+        self.metadata.doi = TextEdit::new(
+            item.fields
+                .get("DOI")
+                .map(|value| value.as_text())
+                .unwrap_or_default(),
+        );
+        self.metadata.abstract_note = TextEdit::new(
+            item.fields
+                .get("abstractNote")
+                .map(|value| value.as_text())
+                .unwrap_or_default(),
+        );
     }
 }
 
@@ -773,16 +822,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             t.card_border,
         )
     } else {
-        detail_pane(
-            s.items.get(s.selected),
-            &s.graph_nodes,
-            &s.selected_attachments,
-            &s.selected_notes,
-            t.text,
-            t.text_secondary,
-            t.card,
-            t.card_border,
-        )
+        detail_pane(s, t.text, t.text_secondary, t.card, t.card_border)
     };
     let content = row()
         .key("library-content")
@@ -1564,15 +1604,16 @@ fn graph_node(
 }
 
 fn detail_pane(
-    item: Option<&Item>,
-    graph_nodes: &[GraphNodeView],
-    attachments: &[Attachment],
-    notes: &[Note],
+    state: &State,
     text_color: Color,
     secondary: Color,
     card: Color,
     border: Color,
 ) -> El {
+    let item = state.items.get(state.selected);
+    let graph_nodes = &state.graph_nodes;
+    let attachments = &state.selected_attachments;
+    let notes = &state.selected_notes;
     let mut pane = col()
         .key("details")
         .w(300.0)
@@ -1596,12 +1637,56 @@ fn detail_pane(
         );
     };
     pane = pane
-        .child(text(item.title()).font(type_::TITLE).color(text_color))
         .child(
             text(format!("Type: {}", item.kind.as_str()))
                 .font(type_::BODY)
                 .color(secondary),
         )
+        .child(metadata_input(
+            "title",
+            "Title",
+            &state.metadata.title,
+            false,
+            text_color,
+            secondary,
+            border,
+        ))
+        .child(metadata_input(
+            "date",
+            "Date",
+            &state.metadata.date,
+            false,
+            text_color,
+            secondary,
+            border,
+        ))
+        .child(metadata_input(
+            "publicationTitle",
+            "Publication",
+            &state.metadata.publication,
+            false,
+            text_color,
+            secondary,
+            border,
+        ))
+        .child(metadata_input(
+            "DOI",
+            "DOI",
+            &state.metadata.doi,
+            false,
+            text_color,
+            secondary,
+            border,
+        ))
+        .child(metadata_input(
+            "abstractNote",
+            "Abstract",
+            &state.metadata.abstract_note,
+            true,
+            text_color,
+            secondary,
+            border,
+        ))
         .child(graph_map(&item.title(), graph_nodes, text_color, secondary));
     if !attachments.is_empty() {
         pane = pane.child(detail_section(
@@ -1640,7 +1725,11 @@ fn detail_pane(
         pane = pane.child(detail_section("Creators", creators, text_color, secondary));
     }
     for (key, value) in &item.fields {
-        if key == "title" || key.starts_with('_') {
+        if matches!(
+            key.as_str(),
+            "title" | "date" | "publicationTitle" | "DOI" | "abstractNote"
+        ) || key.starts_with('_')
+        {
             continue;
         }
         pane = pane.child(detail_section(key, value.as_text(), text_color, secondary));
@@ -1654,6 +1743,69 @@ fn detail_pane(
         ));
     }
     pane
+}
+
+fn metadata_input(
+    key: &'static str,
+    label: &'static str,
+    edit: &TextEdit,
+    multiline: bool,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+) -> El {
+    let input = text_input(edit, type_::BODY)
+        .key(format!("metadata-{key}"))
+        .label(label)
+        .placeholder(label, secondary)
+        .color(text_color)
+        .w_full()
+        .px(8.0)
+        .py(5.0)
+        .radius(radius::SM)
+        .fill(Color::TRANSPARENT)
+        .border(1.0, border)
+        .on_edit(move |s: &mut State| metadata_edit_for_key(s, key))
+        .on_input_change(move |s: &mut State, _| persist_metadata_field(s, key));
+    let input = if multiline {
+        input.min_h(76.0).return_inserts_newline(true)
+    } else {
+        input.single_line().h(30.0)
+    };
+    col()
+        .key(format!("detail-{label}"))
+        .w_full()
+        .gap(2.0)
+        .child(text(label).font(type_::LABEL).color(secondary))
+        .child(input)
+}
+
+fn metadata_edit_for_key<'a>(s: &'a mut State, key: &str) -> &'a mut TextEdit {
+    match key {
+        "title" => &mut s.metadata.title,
+        "date" => &mut s.metadata.date,
+        "publicationTitle" => &mut s.metadata.publication,
+        "DOI" => &mut s.metadata.doi,
+        "abstractNote" => &mut s.metadata.abstract_note,
+        _ => unreachable!("unknown metadata editor key"),
+    }
+}
+
+fn persist_metadata_field(s: &mut State, key: &'static str) {
+    let Some(item_id) = s.metadata.item_id else {
+        return;
+    };
+    let value = metadata_edit_for_key(s, key).text.clone();
+    if let Some(item) = s.items.iter_mut().find(|item| item.id == item_id) {
+        let _ = item.set_field(key, value.clone());
+        item.modified_at = studium_core::time::now_iso8601();
+    }
+    if let Ok(mut store) = Store::open(default_db_path()) {
+        let fields = [(key.to_owned(), MetadataValue::Text(value))]
+            .into_iter()
+            .collect();
+        let _ = store.apply(studium_core::LibraryCommand::UpdateItemFields { item_id, fields });
+    }
 }
 
 fn detail_section(label: &str, value: String, text_color: Color, secondary: Color) -> El {
@@ -2159,6 +2311,31 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("detail-Attachments").is_some());
         assert!(rt.find("detail-Notes").is_some());
+        assert!(rt.find("metadata-title").is_some());
+        assert!(rt.find("metadata-date").is_some());
+        assert!(rt.find("metadata-DOI").is_some());
+    }
+
+    #[test]
+    fn metadata_editor_syncs_when_selection_changes() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let mut first = Item::new(library, ItemKind::JournalArticle);
+        first.set_field("title", "First paper").unwrap();
+        first.set_field("date", "2024").unwrap();
+        first.set_field("DOI", "10.1/first").unwrap();
+        let mut second = Item::new(library, ItemKind::JournalArticle);
+        second.set_field("title", "Second paper").unwrap();
+        state.items = vec![first, second];
+        state.selected = 0;
+        state.sync_metadata_editor();
+        assert_eq!(state.metadata.title.text, "First paper");
+        assert_eq!(state.metadata.date.text, "2024");
+        assert_eq!(state.metadata.doi.text, "10.1/first");
+        state.selected = 1;
+        state.sync_metadata_editor();
+        assert_eq!(state.metadata.title.text, "Second paper");
+        assert_eq!(state.metadata.date.text, "");
     }
 
     #[test]

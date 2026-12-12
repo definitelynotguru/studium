@@ -48,6 +48,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 
 | Area | Behavior | Status |
 | --- | --- | --- |
+| Inline metadata editing | Title, date, publication, DOI and abstract edit in-place and autosave through the shared command executor | scenario |
 | Metadata editor | Type-aware field list updates on item-kind changes and validates input | inventory |
 | Creator editor | Add, remove, reorder, switch role and switch person/organization modes | inventory |
 | Tags | Add, remove, autocomplete, color assignment and filtering interactions | inventory |
