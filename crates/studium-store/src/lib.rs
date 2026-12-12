@@ -1516,6 +1516,26 @@ impl Store {
             .map_err(Into::into)
     }
 
+    pub fn set_ui_state(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO ui_state (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn ui_state(&self, key: &str) -> Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT value FROM ui_state WHERE key = ?1",
+                params![key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     pub fn create_annotation(&mut self, item: &Item, annotation: &Annotation) -> Result<()> {
         item.validate()?;
         if item.id != annotation.id {
@@ -2237,6 +2257,12 @@ CREATE TABLE IF NOT EXISTS item_external_works (
     PRIMARY KEY (item_id, external_work_id)
 );
 CREATE INDEX IF NOT EXISTS item_external_works_work ON item_external_works(external_work_id);
+
+CREATE TABLE IF NOT EXISTS ui_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 
 CREATE TABLE IF NOT EXISTS saved_searches (
     id TEXT PRIMARY KEY,

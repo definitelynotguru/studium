@@ -694,7 +694,16 @@ impl State {
             selected_attachments: Vec::new(),
             selected_notes: Vec::new(),
             note_texts,
-            expanded_items: child_links.iter().map(|link| link.parent_item_id).collect(),
+            expanded_items: Store::open(db)
+                .ok()
+                .and_then(|store| store.ui_state("library.expanded").ok().flatten())
+                .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(|id| ItemId::parse(id).ok())
+                        .collect::<BTreeSet<ItemId>>()
+                })
+                .unwrap_or_else(|| child_links.iter().map(|link| link.parent_item_id).collect()),
             selected_tags: BTreeSet::new(),
             sort_column: LibrarySortColumn::Title,
             sort_ascending: true,
@@ -2042,6 +2051,7 @@ fn create_child_note_for_selected(s: &mut State) {
         kind: studium_core::ChildItemKind::Note,
     });
     s.expanded_items.insert(parent_id);
+    persist_expanded_items(s);
     s.note_texts.insert(note_item_id, String::new());
     s.items.push(note_item);
     s.selected = s.items.len() - 1;
@@ -2350,6 +2360,19 @@ fn advanced_search_panel(
     panel
 }
 
+fn persist_expanded_items(s: &State) {
+    let ids = s
+        .expanded_items
+        .iter()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>();
+    if let Ok(json) = serde_json::to_string(&ids) {
+        if let Ok(store) = Store::open(s.db_path.clone()) {
+            let _ = store.set_ui_state("library.expanded", &json);
+        }
+    }
+}
+
 fn toggle_item_sort(s: &mut State, column: LibrarySortColumn) {
     if s.sort_column == column {
         s.sort_ascending = !s.sort_ascending;
@@ -2464,6 +2487,7 @@ fn library_row_view(
                     if !s.expanded_items.remove(&item_id) {
                         s.expanded_items.insert(item_id);
                     }
+                    persist_expanded_items(s);
                 })
                 .child(
                     text(if expanded { "▾" } else { "▸" })
@@ -11159,6 +11183,7 @@ fn create_note_from_annotations(s: &mut State) {
         kind: studium_core::ChildItemKind::Note,
     });
     s.expanded_items.insert(parent_item_id);
+    persist_expanded_items(s);
     s.items.push(note_item);
     s.status = format!("Created note \"{title}\"");
 }
@@ -16864,6 +16889,62 @@ second"
         assert_eq!(items[rows[0].item_index].title(), "Two");
         assert_eq!(items[rows[1].item_index].title(), "Three");
         assert_eq!(items[rows[2].item_index].title(), "One");
+    }
+
+    #[test]
+    fn expanded_rows_persist_across_state_reloads() {
+        let (path, _) = isolated_test_state("expand-persist");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut parent = Item::new(library, ItemKind::JournalArticle);
+        parent.set_field("title", "Paper").unwrap();
+        let parent_id = parent.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&parent).unwrap();
+            let mut note_item = Item::new(library, ItemKind::Note);
+            note_item.set_field("title", "Child note").unwrap();
+            let note_item_id = note_item.id;
+            store
+                .apply(studium_core::LibraryCommand::CreateNote {
+                    item: note_item,
+                    note: Note {
+                        id: studium_core::NoteId::new(),
+                        item_id: note_item_id,
+                        parent_item_id: Some(parent_id),
+                        title: "Child note".into(),
+                        html: String::new(),
+                        plain_text: String::new(),
+                    },
+                })
+                .unwrap();
+        }
+        let state = State::with_db(&path);
+        assert!(
+            state.expanded_items.contains(&parent_id),
+            "first run defaults parents to expanded"
+        );
+
+        let mut state = state;
+        state.expanded_items.remove(&parent_id);
+        persist_expanded_items(&state);
+        let reloaded = State::with_db(&path);
+        assert!(
+            !reloaded.expanded_items.contains(&parent_id),
+            "collapsed state survives reload"
+        );
+
+        let mut reloaded = reloaded;
+        reloaded.expanded_items.insert(parent_id);
+        persist_expanded_items(&reloaded);
+        let reloaded = State::with_db(&path);
+        assert!(
+            reloaded.expanded_items.contains(&parent_id),
+            "re-expanded state survives reload"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
