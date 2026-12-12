@@ -7,7 +7,7 @@ use studium_core::{
     Annotation, AnnotationKind, Attachment, AttachmentId, AttachmentLinkMode, ChildItemKind,
     ChildItemLink, Collection, CollectionId, CreatorName, CreatorRole, ExternalWork, GraphEdge,
     Item, ItemId, ItemKind, LibraryCommand, LibraryEvent, LibraryId, MetadataValue, Note,
-    Provenance, RelationshipKind, Workspace, normalize_text,
+    Provenance, ReaderViewState, RelationshipKind, Workspace, normalize_text,
 };
 use thiserror::Error;
 
@@ -624,6 +624,40 @@ impl Store {
         Ok(notes)
     }
 
+    pub fn upsert_reader_view_state(&self, state: ReaderViewState) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO attachment_view_states (attachment_item_id, page, zoom)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(attachment_item_id) DO UPDATE SET
+               page = excluded.page,
+               zoom = excluded.zoom,
+               updated_at = CURRENT_TIMESTAMP",
+            params![
+                state.attachment_item_id.to_string(),
+                state.page,
+                state.zoom.clamp(0.25, 8.0),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn reader_view_state(&self, attachment_item_id: ItemId) -> Result<Option<ReaderViewState>> {
+        self.conn
+            .query_row(
+                "SELECT page, zoom FROM attachment_view_states WHERE attachment_item_id = ?1",
+                params![attachment_item_id.to_string()],
+                |row| {
+                    Ok(ReaderViewState {
+                        attachment_item_id,
+                        page: row.get::<_, u32>(0)?,
+                        zoom: row.get::<_, f32>(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     pub fn upsert_annotation(&self, annotation: &Annotation) -> Result<()> {
         self.conn.execute(
             "INSERT INTO annotations (item_id, attachment_item_id, kind, page_label, sort_index, position_json, text, comment, color)
@@ -1085,6 +1119,13 @@ CREATE TABLE IF NOT EXISTS notes (
 );
 CREATE INDEX IF NOT EXISTS notes_parent ON notes(parent_item_id);
 
+CREATE TABLE IF NOT EXISTS attachment_view_states (
+    attachment_item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    page INTEGER NOT NULL DEFAULT 0,
+    zoom REAL NOT NULL DEFAULT 1.0,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS annotations (
     item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     attachment_item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -1320,6 +1361,21 @@ mod tests {
             "Which mitigations compose?"
         );
         assert_eq!(workspaces[0].reading_queue[0].status, ReadingStatus::Queued);
+    }
+
+    #[test]
+    fn reader_view_state_round_trips() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("test").unwrap();
+        let attachment = Item::new(library, ItemKind::Attachment);
+        store.upsert_item(&attachment).unwrap();
+        let state = ReaderViewState {
+            attachment_item_id: attachment.id,
+            page: 7,
+            zoom: 1.5,
+        };
+        store.upsert_reader_view_state(state).unwrap();
+        assert_eq!(store.reader_view_state(attachment.id).unwrap(), Some(state));
     }
 
     #[test]

@@ -94,7 +94,9 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Annotation sidebar | Annotation list filters, sorts, selects, navigates and syncs with page selection | inventory |
 | Colors | Annotation colors match picker, theme and exported representation | inventory |
 | Split view | Two panes can show different locations or documents with independent zoom/scroll | inventory |
-| State restore | Last read page, zoom and sidebar state restore per attachment | inventory |
+| State restore | Sidebar state and complete tab/window reader restoration match reference behavior | inventory |
+| Reading position | Last read page and zoom restore per attachment and persist across navigation | scenario |
+
 | Rotation | Page rotation transforms selection and annotation coordinates correctly | inventory |
 | Read aloud | Future parity item: voice, rate, highlighting and stopping behavior | inventory |
 

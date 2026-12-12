@@ -40,6 +40,7 @@ Behavioral fixtures extending this baseline:
 - positioned glyph extraction tests in `crates/studium-pdf/tests/pdfium.rs`
 - byte-range-to-rectangle annotation mapping tests in `crates/studium-app/src/main.rs`
 - byte-budgeted page cache tests in `crates/studium-pdf/tests/pdfium.rs`
+- `out_of_range_pdf_result_restores_last_valid_page` verifies restored positions clamp to the last valid page
 
 ## Golden-image policy
 

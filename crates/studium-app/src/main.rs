@@ -10,8 +10,8 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use studium_core::{
-    Annotation, AnnotationKind, Attachment, ChildItemKind, ChildItemLink, Collection, Item, ItemId,
-    ItemKind, Note, Workspace,
+    Annotation, AnnotationKind, Attachment, ChildItemLink, Collection, Item, ItemId, ItemKind,
+    Note, ReaderViewState, Workspace,
 };
 use studium_pdf::{PageImageCache, PdfEngine, PdfPageImage, PdfTextGlyph, PdfiumEngine};
 use studium_store::Store;
@@ -825,6 +825,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
 
     let back =
         reader_button("reader-back", "Library", accent, Color::WHITE).on_press(|s: &mut State| {
+            persist_reader_view_state(s);
             s.primary_pdf_results.cancel();
             s.secondary_pdf_results.cancel();
             s.reader = None;
@@ -882,6 +883,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                 pane.zoom.set((pane.zoom.get() - 0.25).max(0.5));
                 tx.live_only();
             }
+            persist_reader_view_state(s);
         },
     );
     let zoom_in = reader_button("reader-zoom-in", "+", t.control_off, t.text).on_press(
@@ -891,6 +893,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                 pane.zoom.set((pane.zoom.get() + 0.25).min(4.0));
                 tx.live_only();
             }
+            persist_reader_view_state(s);
         },
     );
     let title = s
@@ -1186,6 +1189,21 @@ fn change_reader_page(s: &mut State, delta: i32) {
     }
     if should_request {
         request_pdf_page(s, pane_kind);
+        persist_reader_view_state(s);
+    }
+}
+
+fn persist_reader_view_state(s: &State) {
+    let Some(reader) = s.reader.as_ref() else {
+        return;
+    };
+    let state = ReaderViewState {
+        attachment_item_id: reader.attachment_item_id,
+        page: reader.primary.page,
+        zoom: reader.primary.zoom.get(),
+    };
+    if let Ok(store) = Store::open(default_db_path()) {
+        let _ = store.upsert_reader_view_state(state);
     }
 }
 
@@ -1590,11 +1608,14 @@ fn open_selected_reader(s: &mut State) {
     };
     let item_id = attachment.parent_item_id.unwrap_or(item.id);
     let attachment_item_id = attachment.item_id;
-    s.reader = Some(ReaderState::new(
-        item_id,
-        attachment_item_id,
-        PathBuf::from(attachment.path),
-    ));
+    let mut reader = ReaderState::new(item_id, attachment_item_id, PathBuf::from(attachment.path));
+    if let Ok(store) = Store::open(&db) {
+        if let Ok(Some(saved)) = store.reader_view_state(attachment_item_id) {
+            reader.primary.page = saved.page;
+            reader.primary.zoom.set(saved.zoom.clamp(0.5, 4.0));
+        }
+    }
+    s.reader = Some(reader);
     s.status = "Opening PDF".to_owned();
     request_pdf_page(s, ReaderPane::Primary);
 }
@@ -1899,11 +1920,13 @@ fn apply_pdf_result(
     match result {
         Ok(loaded)
             if loaded.item_id == reader.item_id
-                && loaded.page == reader.pane(loaded.pane).page
+                && (loaded.page == reader.pane(loaded.pane).page
+                    || reader.pane(loaded.pane).page >= loaded.page_count)
                 && (loaded.pane != ReaderPane::Secondary || reader.secondary.is_some()) =>
         {
             let attachment_item_id = reader.attachment_item_id;
             let pane = reader.pane_mut(loaded.pane);
+            pane.page = loaded.page;
             pane.bitmap
                 .set(loaded.image.width, loaded.image.height, loaded.image.rgba);
             pane.glyphs = loaded.glyphs.clone();
@@ -2102,12 +2125,12 @@ mod tests {
             ChildItemLink {
                 child_item_id: items[1].id,
                 parent_item_id: items[0].id,
-                kind: ChildItemKind::Attachment,
+                kind: studium_core::ChildItemKind::Attachment,
             },
             ChildItemLink {
                 child_item_id: items[2].id,
                 parent_item_id: items[0].id,
-                kind: ChildItemKind::Note,
+                kind: studium_core::ChildItemKind::Note,
             },
         ];
         let expanded = [items[0].id].into_iter().collect::<BTreeSet<_>>();
@@ -2138,7 +2161,7 @@ mod tests {
         state.child_links = vec![ChildItemLink {
             child_item_id: pdf.id,
             parent_item_id: parent.id,
-            kind: ChildItemKind::Attachment,
+            kind: studium_core::ChildItemKind::Attachment,
         }];
         state.expanded_items = [parent.id].into_iter().collect();
         state.items = vec![parent, pdf];
@@ -2227,6 +2250,39 @@ mod tests {
         assert_eq!(pane.page_count, 1);
         assert!(pane.positioned.text().contains("Memory safety"));
         assert!(!pane.glyphs.is_empty());
+    }
+
+    #[test]
+    fn out_of_range_pdf_result_restores_last_valid_page() {
+        let item_id = ItemId::new();
+        let mut state = State::default();
+        state.reader = Some(ReaderState::new(
+            item_id,
+            ItemId::new(),
+            PathBuf::from("paper.pdf"),
+        ));
+        state.reader.as_mut().unwrap().primary.page = 8;
+        let loaded = LoadedPdfPage {
+            item_id,
+            pane: ReaderPane::Primary,
+            page: 2,
+            page_count: 3,
+            page_width: 612.0,
+            page_height: 792.0,
+            image: PdfPageImage {
+                width: 1,
+                height: 1,
+                rgba: vec![255, 255, 255, 255],
+            },
+            glyphs: Vec::new(),
+        };
+        assert!(apply_pdf_result(
+            &mut state,
+            Ok(loaded),
+            ReaderPane::Primary
+        ));
+        assert_eq!(state.reader.as_ref().unwrap().primary.page, 2);
+        assert!(!state.reader.as_ref().unwrap().primary.loading);
     }
 
     #[test]

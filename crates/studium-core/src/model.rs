@@ -486,6 +486,14 @@ pub struct Attachment {
     pub title: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReaderViewState {
+    pub attachment_item_id: ItemId,
+    pub page: u32,
+    pub zoom: f32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChildItemKind {
