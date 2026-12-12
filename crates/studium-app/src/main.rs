@@ -3285,6 +3285,53 @@ fn library_row_view(
         )
 }
 
+fn duplicate_selected_item(s: &mut State) {
+    let Some(source) = s.items.get(s.selected).cloned() else {
+        s.status = "Select an item before duplicating".to_owned();
+        return;
+    };
+    if matches!(
+        source.kind,
+        ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+    ) {
+        s.status = "Only bibliographic items can be duplicated".to_owned();
+        return;
+    }
+    let mut copy = source.clone();
+    copy.id = ItemId::new();
+    copy.created_at = studium_core::time::now_iso8601();
+    copy.modified_at = copy.created_at.clone();
+    copy.deleted = false;
+    let title = copy.title();
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library".to_owned();
+        return;
+    };
+    if store
+        .apply(studium_core::LibraryCommand::CreateItem { item: copy.clone() })
+        .is_err()
+    {
+        s.status = "Could not duplicate item".to_owned();
+        return;
+    }
+    // carry over collection memberships
+    for collection in s.collections.clone() {
+        if collection.item_ids.contains(&source.id) {
+            let _ = store.apply(studium_core::LibraryCommand::MoveItemToCollection {
+                item_id: copy.id,
+                collection_id: collection.id,
+            });
+            if let Some(existing) = s.collections.iter_mut().find(|c| c.id == collection.id) {
+                existing.item_ids.insert(copy.id);
+            }
+        }
+    }
+    s.items.insert(0, copy);
+    s.selected = 0;
+    s.refresh_graph_context();
+    s.status = format!("Duplicated '{title}'");
+}
+
 fn item_context_menu_overlay(s: &State, dark: bool) -> El {
     let Some(menu) = s.context_menu else {
         return el();
@@ -3334,6 +3381,14 @@ fn item_context_menu_overlay(s: &State, dark: bool) -> El {
                     copy_selected_citation(s, tx, true);
                 },
             ),
+        );
+    }
+    if bibliographic {
+        entries.push(
+            entry("context-duplicate".into(), "Duplicate item").on_press(|s: &mut State| {
+                s.context_menu = None;
+                duplicate_selected_item(s);
+            }),
         );
     }
     if is_attachment {
@@ -20196,6 +20251,66 @@ second"
             Some(0.5),
             "reopening queues position restoration"
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn duplicating_items_copies_metadata_and_memberships() {
+        let (path, mut state) = isolated_test_state("duplicate-item");
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Original paper").unwrap();
+        item.set_field("DOI", "10.1/orig".to_string()).unwrap();
+        item.creators.push(studium_core::Creator {
+            name: studium_core::CreatorName::Person {
+                first: "Ada".into(),
+                last: "Lovelace".into(),
+            },
+            role: studium_core::CreatorRole::Author,
+            order: 0,
+        });
+        item.tags.insert("copyme".to_string());
+        let source_id = item.id;
+        let collection = studium_core::Collection {
+            id: studium_core::CollectionId::new(),
+            library_id: library,
+            parent_id: None,
+            name: "Copies".into(),
+            item_ids: [source_id].into_iter().collect(),
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+            store.upsert_collection(&collection).unwrap();
+        }
+        state.items = vec![item];
+        state.collections = vec![collection];
+        state.selected = 0;
+
+        duplicate_selected_item(&mut state);
+        assert_eq!(state.items.len(), 2, "copy enters the model");
+        let copy = &state.items[0];
+        assert_ne!(copy.id, source_id, "new identity");
+        assert_eq!(
+            copy.fields.get("DOI").map(|v| v.as_text()).as_deref(),
+            Some("10.1/orig"),
+            "fields copy"
+        );
+        assert_eq!(copy.creators.len(), 1, "creators copy");
+        assert!(copy.tags.contains("copyme"), "tags copy");
+        assert!(
+            state.collections[0].item_ids.contains(&copy.id),
+            "membership copies"
+        );
+        {
+            let store = Store::open(&path).unwrap();
+            assert!(store.item(copy.id).unwrap().is_some(), "copy persists");
+            let fresh = store.collection(state.collections[0].id).unwrap().unwrap();
+            assert!(
+                fresh.item_ids.contains(&copy.id) && fresh.item_ids.contains(&source_id),
+                "both items in collection"
+            );
+        }
         let _ = std::fs::remove_file(&path);
     }
 
