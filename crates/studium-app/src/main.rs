@@ -2232,20 +2232,102 @@ fn library_rows_ordered(
 
 fn trash_rows(
     items: &[Item],
+    links: &[ChildItemLink],
     query: &str,
+    expanded: &BTreeSet<ItemId>,
     note_texts: &BTreeMap<ItemId, String>,
 ) -> Vec<LibraryRow> {
-    items
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| item.deleted)
-        .filter(|(_, item)| item_matches_query(item, query, note_texts))
-        .map(|(item_index, _)| LibraryRow {
+    // trashed children nest under trashed parents exactly like the library
+    // hierarchy; everything else surfaces at the top level
+    let mut rows = Vec::new();
+    for (item_index, item) in items.iter().enumerate() {
+        if !item.deleted || !item_matches_query(item, query, note_texts) {
+            continue;
+        }
+        let parent_is_trashed = links.iter().any(|link| {
+            link.child_item_id == item.id
+                && items
+                    .iter()
+                    .any(|parent| parent.id == link.parent_item_id && parent.deleted)
+        });
+        if parent_is_trashed {
+            continue;
+        }
+        let has_children = links.iter().any(|link| {
+            link.parent_item_id == item.id
+                && items
+                    .iter()
+                    .any(|child| child.id == link.child_item_id && child.deleted)
+        });
+        rows.push(LibraryRow {
             item_index,
             depth: 0,
-            has_children: false,
+            has_children,
+        });
+        if expanded.contains(&item.id) {
+            append_trash_child_rows(
+                items, links, item.id, query, expanded, 1, &mut rows, note_texts,
+            );
+        }
+    }
+    rows
+}
+
+fn append_trash_child_rows(
+    items: &[Item],
+    links: &[ChildItemLink],
+    parent_id: ItemId,
+    query: &str,
+    expanded: &BTreeSet<ItemId>,
+    depth: usize,
+    rows: &mut Vec<LibraryRow>,
+    note_texts: &BTreeMap<ItemId, String>,
+) {
+    if depth > 16 {
+        return;
+    }
+    let mut children = links
+        .iter()
+        .filter(|link| link.parent_item_id == parent_id)
+        .filter_map(|link| {
+            items
+                .iter()
+                .position(|item| item.id == link.child_item_id && item.deleted)
+                .map(|index| (index, link.clone()))
         })
-        .collect()
+        .collect::<Vec<_>>();
+    children.sort_by_key(|(index, _)| items[*index].title().to_lowercase());
+    for (item_index, _) in children {
+        if !items[item_index].deleted {
+            continue;
+        }
+        if !item_matches_query(&items[item_index], query, note_texts) {
+            continue;
+        }
+        let has_children = links.iter().any(|link| {
+            link.parent_item_id == items[item_index].id
+                && items
+                    .iter()
+                    .any(|child| child.id == link.child_item_id && child.deleted)
+        });
+        rows.push(LibraryRow {
+            item_index,
+            depth,
+            has_children,
+        });
+        if expanded.contains(&items[item_index].id) {
+            append_trash_child_rows(
+                items,
+                links,
+                items[item_index].id,
+                query,
+                expanded,
+                depth + 1,
+                rows,
+                note_texts,
+            );
+        }
+    }
 }
 
 fn append_child_rows(
@@ -4264,7 +4346,13 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let rows_for_tags = |required_tags: &BTreeSet<String>| {
         if s.special_view == Some(LibrarySpecialView::Trash) {
-            trash_rows(&s.items, &query, &s.note_texts)
+            trash_rows(
+                &s.items,
+                &s.child_links,
+                &query,
+                &s.expanded_items,
+                &s.note_texts,
+            )
         } else {
             library_rows_ordered(
                 &s.items,
@@ -15845,7 +15933,13 @@ fn library_visible_rows(s: &State) -> Vec<LibraryRow> {
         _ => None,
     };
     if s.special_view == Some(LibrarySpecialView::Trash) {
-        trash_rows(&s.items, &query, &s.note_texts)
+        trash_rows(
+            &s.items,
+            &s.child_links,
+            &query,
+            &s.expanded_items,
+            &s.note_texts,
+        )
     } else {
         let empty_tags = BTreeSet::new();
         let required_tags = if s.selected_tags.is_empty() {
@@ -19368,12 +19462,52 @@ second"
     }
 
     #[test]
+    fn trash_rows_nest_children_under_trashed_parents() {
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::JournalArticle);
+        parent.set_field("title", "Trashed parent").unwrap();
+        parent.deleted = true;
+        let mut note = Item::new(library, ItemKind::Note);
+        note.set_field("title", "Trashed child note").unwrap();
+        note.deleted = true;
+        let mut orphan = Item::new(library, ItemKind::JournalArticle);
+        orphan.set_field("title", "Orphan trash").unwrap();
+        orphan.deleted = true;
+        let items = vec![parent.clone(), note.clone(), orphan.clone()];
+        let links = vec![studium_core::ChildItemLink {
+            parent_item_id: parent.id,
+            child_item_id: note.id,
+            kind: studium_core::ChildItemKind::Note,
+        }];
+
+        // collapsed: parent and orphan at top level, child hidden
+        let rows = trash_rows(&items, &links, "", &BTreeSet::new(), &BTreeMap::new());
+        assert_eq!(rows.len(), 2, "child nests under its trashed parent");
+        let parent_row = rows
+            .iter()
+            .find(|row| items[row.item_index].id == parent.id)
+            .expect("parent row");
+        assert!(parent_row.has_children, "expander state surfaces");
+        assert_eq!(parent_row.depth, 0);
+
+        // expanded: child appears indented beneath
+        let expanded = [parent.id].into_iter().collect::<BTreeSet<_>>();
+        let rows = trash_rows(&items, &links, "", &expanded, &BTreeMap::new());
+        assert_eq!(rows.len(), 3);
+        let child_row = rows
+            .iter()
+            .find(|row| items[row.item_index].id == note.id)
+            .expect("child row");
+        assert_eq!(child_row.depth, 1, "child indents beneath the parent");
+    }
+
+    #[test]
     fn trash_rows_include_deleted_attachment_backing_items() {
         let library = studium_core::LibraryId::new();
         let mut attachment = Item::new(library, ItemKind::Attachment);
         attachment.set_field("title", "Merged PDF").unwrap();
         attachment.deleted = true;
-        let rows = trash_rows(&[attachment], "", &BTreeMap::new());
+        let rows = trash_rows(&[attachment], &[], "", &BTreeSet::new(), &BTreeMap::new());
         assert_eq!(rows.len(), 1);
     }
 
@@ -19399,7 +19533,17 @@ second"
             .unwrap();
         trash_selected_item(&mut state);
         assert!(state.items[state.selected].deleted);
-        assert_eq!(trash_rows(&state.items, "", &state.note_texts).len(), 1);
+        assert_eq!(
+            trash_rows(
+                &state.items,
+                &state.child_links,
+                "",
+                &state.expanded_items,
+                &state.note_texts
+            )
+            .len(),
+            1
+        );
         state.special_view = Some(LibrarySpecialView::Trash);
         state.selected = state
             .items
