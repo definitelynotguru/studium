@@ -16,6 +16,7 @@ use studium_core::{
     SavedSearch, SavedSearchId, SearchClause, SearchField, SearchJoinMode, SearchOperator,
     Workspace,
 };
+use studium_formats::{export_bibtex, export_csl_json, export_ris};
 use studium_graph::{
     OpenAlexClient, enrich_item_metadata, item_from_external_work, work_by_identifier,
 };
@@ -1298,6 +1299,45 @@ fn restore_selected_item(s: &mut State) {
     s.status = "Restored item from trash".to_owned();
 }
 
+fn export_library_to_path(s: &mut State, path: &std::path::Path, format_index: usize) {
+    let items = s
+        .items
+        .iter()
+        .filter(|item| {
+            !item.deleted
+                && !matches!(
+                    item.kind,
+                    ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+                )
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let (format_name, rendered) = match format_index {
+        1 => ("CSL JSON", export_csl_json(&items)),
+        2 => ("RIS", export_ris(&items)),
+        _ => ("BibTeX", Ok(export_bibtex(&items))),
+    };
+    let output = match rendered {
+        Ok(output) => output,
+        Err(error) => {
+            s.status = format!("Could not export {format_name}: {error}");
+            return;
+        }
+    };
+    match std::fs::write(path, output) {
+        Ok(()) => {
+            s.status = format!(
+                "Exported {} items as {format_name} to {}",
+                items.len(),
+                path.display()
+            );
+        }
+        Err(error) => {
+            s.status = format!("Could not write export: {error}");
+        }
+    }
+}
+
 fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
@@ -1384,6 +1424,37 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(t.control_off)
         .child(text("Lookup").font(type_::LABEL).color(t.text))
         .on_press(|s: &mut State| request_identifier_lookup(s));
+
+    let export_button = row()
+        .key("export-library")
+        .role("button")
+        .label("Export library")
+        .h(32.0)
+        .px(10.0)
+        .center()
+        .radius(radius::SM)
+        .fill(t.control_off)
+        .child(text("Export").font(type_::LABEL).color(t.text))
+        .on_press(|_s: &mut State, tx: &mut Tx| {
+            let options = rune::FileDialogOptions {
+                title: "Export library".into(),
+                file_name: Some("library.bib".into()),
+                confirm_label: Some("Export".into()),
+                ..Default::default()
+            }
+            .filter("BibTeX", &["bib"])
+            .filter("CSL JSON", &["json"])
+            .filter("RIS", &["ris"]);
+            tx.save_file_with_filter(options, |s: &mut State, result, _| match result {
+                Ok(Some(choice)) => {
+                    export_library_to_path(s, &choice.path, choice.filter_index.unwrap_or(0))
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    s.status = format!("Could not open export picker: {error}");
+                }
+            });
+        });
 
     let import_pdf_button = row()
         .key("import-pdf")
@@ -1497,6 +1568,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(search)
         .child(identifier_input)
         .child(identifier_button)
+        .child(export_button)
         .child(import_pdf_button)
         .child(new_item_button)
         .child(new_note_button)
@@ -6916,5 +6988,31 @@ second"
         rt.frame(0.0);
         assert!(rt.find("copy-citation").is_some());
         assert!(rt.find("copy-bibliography").is_some());
+    }
+    #[test]
+    fn export_library_writes_selected_format_without_child_rows() {
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Exportable").unwrap();
+        let mut note = Item::new(library, ItemKind::Note);
+        note.set_field("title", "Child note").unwrap();
+        let mut state = State::default();
+        state.items = vec![item, note];
+        let path =
+            std::env::temp_dir().join(format!("studium-export-test-{}.ris", std::process::id()));
+        export_library_to_path(&mut state, &path, 2);
+        let output = std::fs::read_to_string(&path).unwrap();
+        assert!(output.contains("Exportable"));
+        assert!(!output.contains("Child note"));
+        assert!(state.status.contains("Exported 1 items as RIS"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn export_control_is_structurally_present() {
+        let state = State::default();
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("export-library").is_some());
     }
 }

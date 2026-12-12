@@ -34,6 +34,7 @@ Behavioral fixtures extending this baseline:
 - `knowledge_graph_map_renders_local_and_external_nodes` verifies the graph panel and heterogeneous local/external nodes.
 - `detail-discover` is the explicit asynchronous scholarly-discovery entry point; the details fixture verifies it mounts beside the graph context.
 - `copy-citation` / `copy-bibliography` verify native citation copy controls mount in the details pane.
+- `export_library_writes_selected_format_without_child_rows` verifies shell export format selection and bibliographic-row filtering.
 - `workspace_shell_renders_research_state` verifies research workspace questions, hypotheses, evidence cards, source-opening controls, removal controls, question/hypothesis creation inputs, enqueue controls, and queue state.
 - `workspace_editors_add_question_hypothesis_and_queue_entry` verifies shell-driven workspace editing and queue idempotence.
 - `workspace-new-name`/`workspace-create` verify native workspace creation controls.
@@ -97,6 +98,7 @@ A golden image is evidence, not the specification. The structural keys and behav
 ## Identifier lookup
 
 - `import-pdf` — opens the native PDF picker; extraction and hashing finish asynchronously before atomic persistence.
+- `export-library` — opens the native save dialog for BibTeX, CSL JSON or RIS export.
 - `identifier-input` — compact DOI/PMID/arXiv entry in the library toolbar.
 - `identifier-lookup` — starts asynchronous metadata lookup without blocking library interaction.
 - Successful imports select the new collected item; repeated DOI imports report duplication instead of creating copies.
