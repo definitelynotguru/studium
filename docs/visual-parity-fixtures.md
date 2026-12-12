@@ -18,6 +18,8 @@ Behavioral fixtures extending this baseline:
 
 - `collections_filter_item_rows` verifies collection membership filtering and mounted membership controls.
 - `unfiled_and_duplicate_views_filter_expected_items` verifies deterministic special-view membership.
+- `selected_tag_filters_require_all_tags` verifies cumulative tag filtering semantics.
+- `tag-selector-header`, `tag-filter-N` and `tag-filter-clear` verify the current-view tag selector controls.
 - `collection-new-name`/`collection-create` verify native collection creation controls.
 - `collection_membership_targets_parent_for_child_rows` verifies membership operations target bibliographic parents rather than child notes/attachments.
 - `detail_pane_renders_attachment_and_note_sections` verifies attachment and note visibility plus mounted metadata, creator and tag editors.

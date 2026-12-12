@@ -123,6 +123,7 @@ struct State {
     note_texts: BTreeMap<ItemId, String>,
     child_links: Vec<ChildItemLink>,
     expanded_items: BTreeSet<ItemId>,
+    selected_tags: BTreeSet<String>,
     metadata: MetadataEditorState,
     creator_editor: CreatorEditorState,
     tag_editor: TagEditorState,
@@ -365,6 +366,7 @@ impl State {
             selected_notes: Vec::new(),
             note_texts,
             expanded_items: child_links.iter().map(|link| link.parent_item_id).collect(),
+            selected_tags: BTreeSet::new(),
             child_links,
             metadata: MetadataEditorState::default(),
             creator_editor: CreatorEditorState::default(),
@@ -664,6 +666,7 @@ fn library_rows(
     query: &str,
     expanded: &BTreeSet<ItemId>,
     advanced_query: Option<&AdvancedSearchQuery>,
+    required_tags: &BTreeSet<String>,
     note_texts: &BTreeMap<ItemId, String>,
 ) -> Vec<LibraryRow> {
     let mut rows = Vec::new();
@@ -686,6 +689,12 @@ fn library_rows(
             continue;
         }
         if advanced_query.is_some_and(|search| !search.matches(item)) {
+            continue;
+        }
+        if !required_tags
+            .iter()
+            .all(|tag| item.tags.iter().any(|candidate| candidate == tag))
+        {
             continue;
         }
         let has_children = links.iter().any(|link| link.parent_item_id == item.id);
@@ -1306,18 +1315,27 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         Some(LibrarySpecialView::Duplicates) => Some(duplicate_item_ids(&s.items)),
         _ => None,
     };
-    let visible_rows = if s.special_view == Some(LibrarySpecialView::Trash) {
-        trash_rows(&s.items, &query, &s.note_texts)
+    let rows_for_tags = |required_tags: &BTreeSet<String>| {
+        if s.special_view == Some(LibrarySpecialView::Trash) {
+            trash_rows(&s.items, &query, &s.note_texts)
+        } else {
+            library_rows(
+                &s.items,
+                &s.child_links,
+                special_items.as_ref().or(collection_items),
+                &query,
+                &s.expanded_items,
+                advanced_query,
+                required_tags,
+                &s.note_texts,
+            )
+        }
+    };
+    let unfiltered_rows = rows_for_tags(&BTreeSet::new());
+    let visible_rows = if s.selected_tags.is_empty() {
+        unfiltered_rows.clone()
     } else {
-        library_rows(
-            &s.items,
-            &s.child_links,
-            special_items.as_ref().or(collection_items),
-            &query,
-            &s.expanded_items,
-            advanced_query,
-            &s.note_texts,
-        )
+        rows_for_tags(&s.selected_tags)
     };
 
     let search = text_input(&s.filter, type_::BODY)
@@ -1958,6 +1976,96 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
 
+    let mut tag_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for row in &unfiltered_rows {
+        let Some(item) = s.items.get(row.item_index) else {
+            continue;
+        };
+        if item.deleted
+            || matches!(
+                item.kind,
+                ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+            )
+        {
+            continue;
+        }
+        for tag in &item.tags {
+            *tag_counts.entry(tag.clone()).or_default() += 1;
+        }
+    }
+    collections = collections.child(
+        row()
+            .key("tag-selector-header")
+            .w_full()
+            .h(28.0)
+            .px(8.0)
+            .center_y()
+            .child(
+                text("Tags")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary)
+                    .grow(1.0),
+            )
+            .child(
+                row()
+                    .key("tag-filter-clear")
+                    .role("button")
+                    .label("Clear selected tag filters")
+                    .h(22.0)
+                    .px(6.0)
+                    .center()
+                    .radius(radius::SM)
+                    .fill(if s.selected_tags.is_empty() {
+                        Color::TRANSPARENT
+                    } else {
+                        t.control_off
+                    })
+                    .child(text("Clear").font(type_::LABEL).color(t.text_secondary))
+                    .on_press(|s: &mut State| {
+                        s.selected_tags.clear();
+                        s.selected = 0;
+                    }),
+            ),
+    );
+    for (tag_index, (tag, count)) in tag_counts.iter().enumerate() {
+        let selected = s.selected_tags.contains(tag);
+        let tag_value = tag.clone();
+        collections = collections.child(
+            row()
+                .key(format!("tag-filter-{tag_index}"))
+                .role("button")
+                .label(format!("Filter by tag {tag}"))
+                .w_full()
+                .h(26.0)
+                .px(8.0)
+                .radius(radius::SM)
+                .center_y()
+                .fill(if selected {
+                    accent.alpha(0.18)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |s: &mut State| {
+                    if !s.selected_tags.remove(&tag_value) {
+                        s.selected_tags.insert(tag_value.clone());
+                    }
+                    s.selected = 0;
+                })
+                .child(
+                    text(tag.clone())
+                        .font(type_::BODY)
+                        .color(if selected { t.text } else { t.text_secondary })
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(
+                    text(count.to_string())
+                        .font(type_::LABEL)
+                        .color(t.text_secondary),
+                ),
+        );
+    }
+
     let header = row()
         .key("item-header")
         .w_full()
@@ -2124,7 +2232,13 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(collections)
+        .child(
+            collections
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .min_h(0.0),
+        )
         .child(center)
         .child(detail);
 
@@ -5747,6 +5861,7 @@ second"
             "",
             &BTreeSet::new(),
             None,
+            &BTreeSet::new(),
             &BTreeMap::new(),
         );
         assert_eq!(rows.len(), 1);
@@ -5776,7 +5891,16 @@ second"
             },
         ];
         let expanded = [items[0].id].into_iter().collect::<BTreeSet<_>>();
-        let rows = library_rows(&items, &links, None, "", &expanded, None, &BTreeMap::new());
+        let rows = library_rows(
+            &items,
+            &links,
+            None,
+            "",
+            &expanded,
+            None,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+        );
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].depth, 0);
         assert!(rows[0].has_children);
@@ -5790,13 +5914,23 @@ second"
             "zebra",
             &expanded,
             None,
+            &BTreeSet::new(),
             &BTreeMap::new(),
         );
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].item_index, 2);
 
         let collapsed = BTreeSet::new();
-        let rows = library_rows(&items, &links, None, "", &collapsed, None, &BTreeMap::new());
+        let rows = library_rows(
+            &items,
+            &links,
+            None,
+            "",
+            &collapsed,
+            None,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+        );
         assert_eq!(rows.len(), 1);
     }
 
@@ -6341,6 +6475,7 @@ second"
             "",
             &state.expanded_items,
             Some(&state.saved_searches[0].query),
+            &BTreeSet::new(),
             &state.note_texts,
         );
         assert_eq!(rows.len(), 1);
@@ -6481,6 +6616,7 @@ second"
             "unusual evidence",
             &expanded,
             None,
+            &BTreeSet::new(),
             &note_texts,
         );
         assert_eq!(rows.len(), 2);
@@ -6646,6 +6782,7 @@ second"
             "",
             &BTreeSet::new(),
             None,
+            &BTreeSet::new(),
             &BTreeMap::new(),
         );
         assert_eq!(rows.len(), 2);
@@ -6658,5 +6795,45 @@ second"
         rt.frame(0.0);
         assert!(rt.find("collection-unfiled").is_some());
         assert!(rt.find("collection-duplicates").is_some());
+    }
+    #[test]
+    fn selected_tag_filters_require_all_tags() {
+        let library = studium_core::LibraryId::new();
+        let mut both = Item::new(library, ItemKind::JournalArticle);
+        both.set_field("title", "Both").unwrap();
+        both.tags.insert("systems".to_owned());
+        both.tags.insert("rust".to_owned());
+        let mut systems_only = Item::new(library, ItemKind::JournalArticle);
+        systems_only.set_field("title", "Systems only").unwrap();
+        systems_only.tags.insert("systems".to_owned());
+        let required = ["systems".to_owned(), "rust".to_owned()]
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        let rows = library_rows(
+            &[both, systems_only],
+            &[],
+            None,
+            "",
+            &BTreeSet::new(),
+            None,
+            &required,
+            &BTreeMap::new(),
+        );
+        assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn tag_selector_controls_are_structurally_present() {
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Tagged").unwrap();
+        item.tags.insert("systems".to_owned());
+        let mut state = State::default();
+        state.items = vec![item];
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("tag-selector-header").is_some());
+        assert!(rt.find("tag-filter-0").is_some());
+        assert!(rt.find("tag-filter-clear").is_some());
     }
 }
