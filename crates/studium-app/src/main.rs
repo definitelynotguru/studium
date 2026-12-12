@@ -162,6 +162,9 @@ struct EbookReaderState {
     scroll_max: Live<f32>,
     scroll_fraction: f32,
     pending_restore_fraction: Option<f32>,
+    search: TextEdit,
+    search_matches: Vec<(usize, usize)>,
+    search_cursor: Option<usize>,
 }
 
 struct State {
@@ -1191,6 +1194,44 @@ fn tab_strip(s: &State, dark: bool) -> El {
     strip
 }
 
+fn update_ebook_search(s: &mut State) {
+    let Some(ebook) = s.ebook.as_mut() else {
+        return;
+    };
+    let query = ebook.search.text.trim().to_lowercase();
+    ebook.search_matches.clear();
+    ebook.search_cursor = None;
+    if query.len() < 2 {
+        return;
+    }
+    for section in &ebook.sections {
+        for (paragraph_index, paragraph) in section.text.split("\n\n").enumerate() {
+            if paragraph.to_lowercase().contains(&query) {
+                ebook.search_matches.push((section.order, paragraph_index));
+            }
+        }
+    }
+    if !ebook.search_matches.is_empty() {
+        ebook.search_cursor = Some(0);
+    }
+}
+
+fn navigate_ebook_search(s: &mut State, tx: &mut Tx, direction: i32) {
+    let Some(ebook) = s.ebook.as_mut() else {
+        return;
+    };
+    if ebook.search_matches.is_empty() {
+        return;
+    }
+    let count = ebook.search_matches.len() as i32;
+    let current = ebook.search_cursor.unwrap_or(0) as i32;
+    let next = (current + direction).rem_euclid(count) as usize;
+    ebook.search_cursor = Some(next);
+    let (order, paragraph) = ebook.search_matches[next];
+    tx.scroll_center_in_instant("ebook-scroll", format!("ebook-p-{order}-{paragraph}"));
+    s.status = format!("Match {} of {}", next + 1, ebook.search_matches.len());
+}
+
 fn navigate_ebook_section(s: &mut State, tx: &mut Tx, direction: i32) {
     let Some(ebook) = s.ebook.as_ref() else {
         return;
@@ -1250,6 +1291,37 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .fill(t.control_off)
                 .child(text("Close").font(type_::LABEL).color(t.text))
                 .on_press(|s: &mut State| close_ebook_reader(s)),
+        )
+        .child(
+            text_input(&ebook.search, type_::BODY)
+                .key("ebook-search")
+                .label("Search ebook")
+                .placeholder("Search", t.text_secondary)
+                .single_line()
+                .color(t.text)
+                .w(150.0)
+                .h(28.0)
+                .px(8.0)
+                .radius(radius::SM)
+                .fill(t.card)
+                .border(1.0, t.card_border)
+                .on_edit(|s: &mut State| {
+                    update_ebook_search(s);
+                    &mut s.ebook.as_mut().unwrap().search
+                }),
+        )
+        .child(
+            row()
+                .key("ebook-search-next")
+                .role("button")
+                .label("Next match")
+                .h(28.0)
+                .w(26.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .child(text("v").font(type_::LABEL).color(t.text))
+                .on_press(|s: &mut State, tx: &mut Tx| navigate_ebook_search(s, tx, 1)),
         )
         .child(
             text(ebook.title.clone())
@@ -1335,11 +1407,20 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
         let mut text_col = col().key("ebook-text").w_full().px(48.0).py(24.0).gap(14.0);
         for (section_index, section) in ebook.sections.iter().enumerate() {
             for (paragraph_index, paragraph) in section.text.split("\n\n").enumerate() {
+                let is_match = ebook
+                    .search_matches
+                    .contains(&(section.order, paragraph_index));
+                let is_current = ebook.search_cursor.is_some_and(|cursor| {
+                    ebook.search_matches.get(cursor) == Some(&(section.order, paragraph_index))
+                });
                 text_col = text_col.child(
                     text(paragraph.trim().to_owned())
                         .key(format!("ebook-p-{section_index}-{paragraph_index}"))
-                        .font(TextStyle::new(font_size, 400.0))
-                        .color(t.text)
+                        .font(TextStyle::new(
+                            font_size,
+                            if is_current { 600.0 } else { 400.0 },
+                        ))
+                        .color(if is_match { accent } else { t.text })
                         .w_full(),
                 );
             }
@@ -1379,9 +1460,14 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .fill(t.card)
                 .child(
                     text(format!(
-                        "{} sections · text size {:.0}%",
+                        "{} sections · text size {:.0}%{}",
                         ebook.sections.len(),
-                        ebook.font_scale * 100.0
+                        ebook.font_scale * 100.0,
+                        if ebook.search_matches.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · {} matches", ebook.search_matches.len())
+                        }
                     ))
                     .font(type_::LABEL)
                     .color(t.text_secondary),
@@ -10873,6 +10959,9 @@ fn open_ebook_reader(s: &mut State, attachment: &Attachment, fallback_parent: It
         scroll_offset: Live::new(0.0),
         scroll_max: Live::new(0.0),
         scroll_fraction: 0.0,
+        search: TextEdit::default(),
+        search_matches: Vec::new(),
+        search_cursor: None,
         pending_restore_fraction: Store::open(s.db_path.clone())
             .ok()
             .and_then(|store| {
@@ -19415,6 +19504,91 @@ second"
         assert!(rt.state.ebook.is_none(), "close dismisses the reader");
 
         let _ = std::fs::remove_file(&copy);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ebook_search_finds_and_navigates_matches() {
+        let (path, mut state) = isolated_test_state("ebook-search");
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::Book);
+        parent.set_field("title", "Search book").unwrap();
+        let parent_id = parent.id;
+        let mut attachment_item = Item::new(library, ItemKind::Attachment);
+        attachment_item.set_field("title", "Search book").unwrap();
+        let attachment = studium_core::Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: attachment_item.id,
+            parent_item_id: Some(parent_id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "application/epub+zip".to_owned(),
+            path: "/tmp/none.epub".to_owned(),
+            content_hash: None,
+            title: "Search book".to_owned(),
+        };
+        state.items = vec![parent, attachment_item];
+        open_ebook_reader(&mut state, &attachment, parent_id);
+        let sections = vec![
+            studium_ebook::EpubSection {
+                order: 0,
+                href: "c1".into(),
+                text: "Alpha paragraph.\n\nBeta memory paragraph.".into(),
+            },
+            studium_ebook::EpubSection {
+                order: 1,
+                href: "c2".into(),
+                text: "Gamma.\n\nDelta memory again.".into(),
+            },
+        ];
+        apply_ebook_result(
+            &mut state,
+            Ok((
+                parent_id,
+                attachment.item_id,
+                "Search book".to_owned(),
+                sections,
+            )),
+        );
+
+        state.ebook.as_mut().unwrap().search = TextEdit::new("memory".to_owned());
+        update_ebook_search(&mut state);
+        let ebook = state.ebook.as_ref().unwrap();
+        assert_eq!(
+            ebook.search_matches.len(),
+            2,
+            "both memory paragraphs match"
+        );
+        assert_eq!(ebook.search_matches[0], (0, 1), "first match located");
+        assert_eq!(ebook.search_matches[1], (1, 1), "second match located");
+
+        // navigation through the runtime button with wraparound
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+        let next = rt.find("ebook-search-next").expect("next-match button");
+        rt.pointer_down(next.0, next.1);
+        rt.pointer_up(next.0, next.1);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.ebook.as_ref().unwrap().search_cursor,
+            Some(1),
+            "navigation advances the cursor"
+        );
+        assert!(
+            rt.state.status.contains("Match 2 of 2"),
+            "status: {}",
+            rt.state.status
+        );
+        rt.pointer_down(next.0, next.1);
+        rt.pointer_up(next.0, next.1);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.ebook.as_ref().unwrap().search_cursor,
+            Some(0),
+            "navigation wraps around"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
