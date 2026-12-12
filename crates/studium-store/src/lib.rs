@@ -104,7 +104,119 @@ impl Store {
             "last_ink_epoch_ms",
             "ALTER TABLE attachment_view_states ADD COLUMN last_ink_epoch_ms INTEGER",
         )?;
+        self.ensure_column(
+            "items",
+            "version",
+            "ALTER TABLE items ADD COLUMN version INTEGER NOT NULL DEFAULT 0",
+        )?;
+        self.ensure_column(
+            "items",
+            "unsynced",
+            "ALTER TABLE items ADD COLUMN unsynced INTEGER NOT NULL DEFAULT 1",
+        )?;
+        self.ensure_column(
+            "collections",
+            "version",
+            "ALTER TABLE collections ADD COLUMN version INTEGER NOT NULL DEFAULT 0",
+        )?;
+        self.ensure_column(
+            "collections",
+            "unsynced",
+            "ALTER TABLE collections ADD COLUMN unsynced INTEGER NOT NULL DEFAULT 1",
+        )?;
         Ok(())
+    }
+
+    /// Items with local changes not yet pushed to a sync server.
+    pub fn unsynced_items(&self, library_id: LibraryId) -> Result<Vec<Item>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM items WHERE library_id = ?1 AND unsynced = 1")?;
+        let rows = stmt.query_map(params![library_id.to_string()], |row| {
+            row.get::<_, String>(0)
+        })?;
+        let mut items = Vec::new();
+        for row in rows {
+            if let Some(item) = self.item(ItemId::parse(&row?)?)? {
+                items.push(item);
+            }
+        }
+        Ok(items)
+    }
+
+    /// Collections with local changes not yet pushed to a sync server.
+    pub fn unsynced_collections(&self, library_id: LibraryId) -> Result<Vec<Collection>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM collections WHERE library_id = ?1 AND unsynced = 1")?;
+        let rows = stmt.query_map(params![library_id.to_string()], |row| {
+            row.get::<_, String>(0)
+        })?;
+        let mut collections = Vec::new();
+        for row in rows {
+            let id = CollectionId::parse(&row?)?;
+            if let Some(collection) = self.collection(id)? {
+                collections.push(collection);
+            }
+        }
+        Ok(collections)
+    }
+
+    /// Clear the unsynced flag and record the server-assigned version after a successful push.
+    pub fn mark_objects_synced(
+        &mut self,
+        object_type: &str,
+        versions: &[(String, u64)],
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for (id, version) in versions {
+            match object_type {
+                "item" => {
+                    tx.execute(
+                        "UPDATE items SET unsynced = 0, version = ?1 WHERE id = ?2",
+                        params![*version as i64, id],
+                    )?;
+                }
+                "collection" => {
+                    tx.execute(
+                        "UPDATE collections SET unsynced = 0, version = ?1 WHERE id = ?2",
+                        params![*version as i64, id],
+                    )?;
+                }
+                _ => {}
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Record a remote deletion tombstone so local copies can be removed.
+    pub fn record_sync_deletion(
+        &mut self,
+        object_type: &str,
+        object_id: &str,
+        version: u64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO sync_deletions (object_type, object_id, deleted_at_version) VALUES (?1, ?2, ?3)
+             ON CONFLICT(object_type, object_id) DO UPDATE SET deleted_at_version = excluded.deleted_at_version",
+            params![object_type, object_id, version as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn sync_deletions_since(&self, version: u64) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT object_type, object_id FROM sync_deletions WHERE deleted_at_version > ?1",
+        )?;
+        let rows = stmt.query_map(params![version as i64], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut deletions = Vec::new();
+        for row in rows {
+            deletions.push(row?);
+        }
+        Ok(deletions)
     }
 
     fn ensure_column(&self, table: &str, column: &str, migration: &str) -> Result<()> {
@@ -412,13 +524,14 @@ impl Store {
             params![item.library_id.to_string()],
         )?;
         tx.execute(
-            "INSERT INTO items (id, library_id, kind, created_at, modified_at, deleted)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO items (id, library_id, kind, created_at, modified_at, deleted, unsynced)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)
              ON CONFLICT(id) DO UPDATE SET
                library_id = excluded.library_id,
                kind = excluded.kind,
                modified_at = excluded.modified_at,
-               deleted = excluded.deleted",
+               deleted = excluded.deleted,
+               unsynced = 1",
             params![
                 item.id.to_string(),
                 item.library_id.to_string(),
@@ -1097,11 +1210,12 @@ impl Store {
             params![collection.library_id.to_string()],
         )?;
         tx.execute(
-            "INSERT INTO collections (id, library_id, parent_id, name) VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO collections (id, library_id, parent_id, name, unsynced) VALUES (?1, ?2, ?3, ?4, 1)
              ON CONFLICT(id) DO UPDATE SET
                library_id = excluded.library_id,
                parent_id = excluded.parent_id,
-               name = excluded.name",
+               name = excluded.name,
+               unsynced = 1",
             params![
                 collection.id.to_string(),
                 collection.library_id.to_string(),
@@ -2476,6 +2590,18 @@ CREATE TABLE IF NOT EXISTS feed_entries (
     UNIQUE(feed_id, guid)
 );
 
+CREATE TABLE IF NOT EXISTS sync_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sync_deletions (
+    object_type TEXT NOT NULL,
+    object_id TEXT NOT NULL,
+    deleted_at_version INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (object_type, object_id)
+);
+
 CREATE TABLE IF NOT EXISTS ui_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,
@@ -3476,5 +3602,65 @@ mod tests {
                 .is_none()
         );
         assert_eq!(store.attachments_for_item(primary.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn sync_dirty_tracking_marks_and_clears() {
+        let mut store = Store::in_memory().unwrap();
+        let library = LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Syncable").unwrap();
+        store.upsert_item(&item).unwrap();
+        assert_eq!(
+            store.unsynced_items(library).unwrap().len(),
+            1,
+            "new items start dirty"
+        );
+
+        store
+            .mark_objects_synced("item", &[(item.id.to_string(), 42)])
+            .unwrap();
+        assert!(
+            store.unsynced_items(library).unwrap().is_empty(),
+            "push clears the dirty flag"
+        );
+
+        store
+            .apply(LibraryCommand::UpdateItemFields {
+                item_id: item.id,
+                fields: [("title".to_owned(), MetadataValue::Text("Edited".to_owned()))]
+                    .into_iter()
+                    .collect(),
+            })
+            .unwrap();
+        assert_eq!(
+            store.unsynced_items(library).unwrap().len(),
+            1,
+            "edits dirty the item again"
+        );
+
+        // version is readable through the row
+        let version: i64 = store
+            .conn
+            .query_row(
+                "SELECT version FROM items WHERE id = ?1",
+                params![item.id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, 42, "server version persists");
+
+        store
+            .record_sync_deletion("item", &item.id.to_string(), 50)
+            .unwrap();
+        assert_eq!(
+            store.sync_deletions_since(40).unwrap(),
+            vec![("item".to_owned(), item.id.to_string())],
+            "tombstones query by version"
+        );
+        assert!(
+            store.sync_deletions_since(50).unwrap().is_empty(),
+            "already-seen tombstones excluded"
+        );
     }
 }
