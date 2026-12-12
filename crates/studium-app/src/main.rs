@@ -10470,6 +10470,7 @@ fn detail_pane(
             let reveal_value = attachment.clone();
             let is_web =
                 attachment.path.starts_with("http://") || attachment.path.starts_with("https://");
+            let file_missing = !is_web && !std::path::Path::new(&attachment.path).exists();
             let mut attachment_row = row()
                 .key(format!("detail-attachment-{index}"))
                 .w_full()
@@ -10502,7 +10503,9 @@ fn detail_pane(
                                 .truncate(),
                         )
                         .child(
-                            text(if attachment.content_type == "application/pdf" {
+                            text(if file_missing {
+                                "Missing"
+                            } else if attachment.content_type == "application/pdf" {
                                 "Open"
                             } else if is_web {
                                 "Link"
@@ -10510,7 +10513,11 @@ fn detail_pane(
                                 "File"
                             })
                             .font(type_::LABEL)
-                            .color(secondary),
+                            .color(if file_missing {
+                                Color::srgb(0x7f1d1d)
+                            } else {
+                                secondary
+                            }),
                         ),
                 );
             if !is_web {
@@ -11215,6 +11222,14 @@ fn open_selected_reader(s: &mut State) {
 }
 
 fn open_attachment_row(s: &mut State, tx: &mut Tx, attachment: Attachment) {
+    let is_web = attachment.path.starts_with("http://") || attachment.path.starts_with("https://");
+    if !is_web && !std::path::Path::new(&attachment.path).exists() {
+        s.status = format!(
+            "The file for '{}' is missing at {}",
+            attachment.title, attachment.path
+        );
+        return;
+    }
     if attachment.content_type == "application/epub+zip" {
         open_ebook_reader(
             s,
@@ -19896,6 +19911,48 @@ second"
             "reopening queues position restoration"
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn missing_attachment_files_report_instead_of_opening() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let item_id = item.id;
+        state.items = vec![item];
+        state.selected = 0;
+        state.selected_attachments = vec![Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: ItemId::new(),
+            parent_item_id: Some(item_id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "application/pdf".into(),
+            path: "/definitely/not/here.pdf".into(),
+            content_hash: None,
+            title: "ghost.pdf".into(),
+        }];
+        let mut rt = Runtime::new(state, view, (1180.0, 1400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let open_at = rt
+            .find("detail-attachment-open-0")
+            .expect("open attachment row");
+        rt.pointer_down(open_at.0, open_at.1);
+        rt.pointer_up(open_at.0, open_at.1);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.status.contains("missing"),
+            "missing files report instead of opening: {}",
+            rt.state.status
+        );
+        assert!(
+            rt.state.reader.is_none(),
+            "no reader opens for missing files"
+        );
+        assert!(
+            rt.take_path_requests().is_empty(),
+            "no system open request is issued"
+        );
     }
 
     #[test]
