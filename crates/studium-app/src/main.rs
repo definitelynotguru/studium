@@ -192,6 +192,7 @@ struct State {
         Latest<Result<(ItemId, ItemId, String, Vec<studium_ebook::EpubSection>), String>>,
     reader_tabs: Vec<ItemId>,
     parked_readers: BTreeMap<ItemId, ReaderState>,
+    parked_ebooks: BTreeMap<ItemId, EbookReaderState>,
     db_path: PathBuf,
     primary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
     secondary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
@@ -744,6 +745,7 @@ impl State {
             ebook_results: Latest::default(),
             reader_tabs: Vec::new(),
             parked_readers: BTreeMap::new(),
+            parked_ebooks: BTreeMap::new(),
             db_path: db.clone(),
             primary_pdf_results: Latest::default(),
             secondary_pdf_results: Latest::default(),
@@ -831,13 +833,16 @@ impl State {
                         .and_then(|active| ItemId::parse(active).ok());
                     if let Some(active) = active {
                         if state.reader_tabs.contains(&active) {
-                            let attachment =
-                                store.attachment_by_item_id(active).ok().flatten().filter(
-                                    |attachment| attachment.content_type == "application/pdf",
-                                );
+                            let attachment = store.attachment_by_item_id(active).ok().flatten();
                             if let Some(attachment) = attachment {
                                 let fallback = attachment.parent_item_id.unwrap_or(active);
-                                open_pdf_attachment_reader(&mut state, &attachment, fallback);
+                                if attachment.content_type == "application/pdf" {
+                                    open_pdf_attachment_reader(&mut state, &attachment, fallback);
+                                } else if attachment.content_type == "application/epub+zip" {
+                                    open_ebook_reader(&mut state, &attachment, fallback);
+                                } else if attachment.content_type == "text/html" {
+                                    open_snapshot_reader(&mut state, &attachment, fallback);
+                                }
                             }
                         }
                     }
@@ -1117,7 +1122,7 @@ fn default_db_path() -> PathBuf {
 fn tab_strip(s: &State, dark: bool) -> El {
     let t = tok::theme(dark);
     let accent = tok::accent(0, dark);
-    let library_active = s.reader.is_none();
+    let library_active = s.reader.is_none() && s.ebook.is_none();
     let mut strip = row()
         .key("tab-strip")
         .h(36.0)
@@ -1147,7 +1152,10 @@ fn tab_strip(s: &State, dark: bool) -> El {
         let active = s
             .reader
             .as_ref()
-            .is_some_and(|reader| reader.attachment_item_id == *attachment_id);
+            .is_some_and(|reader| reader.attachment_item_id == *attachment_id)
+            || s.ebook
+                .as_ref()
+                .is_some_and(|ebook| ebook.attachment_item_id == *attachment_id);
         let title = s
             .items
             .iter()
@@ -1291,7 +1299,12 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .radius(radius::SM)
                 .fill(t.control_off)
                 .child(text("Close").font(type_::LABEL).color(t.text))
-                .on_press(|s: &mut State| close_ebook_reader(s)),
+                .on_press(|s: &mut State| {
+                    if let Some(id) = s.ebook.as_ref().map(|ebook| ebook.attachment_item_id) {
+                        close_reader_tab(s, id);
+                        s.status = "Closed document".to_owned();
+                    }
+                }),
         )
         .child(
             text_input(&ebook.search, type_::BODY)
@@ -3072,7 +3085,8 @@ fn persist_expanded_items(s: &State) {
 fn persist_reader_tabs(s: &State) {
     let payload = serde_json::json!({
         "tabs": s.reader_tabs.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
-        "active": s.reader.as_ref().map(|reader| reader.attachment_item_id.to_string()),
+        "active": s.reader.as_ref().map(|reader| reader.attachment_item_id.to_string())
+            .or_else(|| s.ebook.as_ref().map(|ebook| ebook.attachment_item_id.to_string())),
     });
     if let Ok(store) = Store::open(s.db_path.clone()) {
         let _ = store.set_ui_state("reader.tabs", &payload.to_string());
@@ -7476,12 +7490,24 @@ fn park_active_reader(s: &mut State) {
     if let Some(reader) = s.reader.take() {
         s.parked_readers.insert(reader.attachment_item_id, reader);
     }
+    if let Some(ebook) = s.ebook.as_ref() {
+        if let Ok(store) = Store::open(s.db_path.clone()) {
+            let _ = store.set_ui_state(
+                &format!("ebook.scroll.{}", ebook.attachment_item_id),
+                &format!("{:.4}", ebook.scroll_fraction),
+            );
+        }
+    }
+    if let Some(ebook) = s.ebook.take() {
+        s.parked_ebooks.insert(ebook.attachment_item_id, ebook);
+    }
     persist_reader_tabs(s);
 }
 
 fn close_reader_tab(s: &mut State, attachment_id: ItemId) {
     s.reader_tabs.retain(|id| *id != attachment_id);
     s.parked_readers.remove(&attachment_id);
+    s.parked_ebooks.remove(&attachment_id);
     if s.reader
         .as_ref()
         .is_some_and(|reader| reader.attachment_item_id == attachment_id)
@@ -7490,6 +7516,13 @@ fn close_reader_tab(s: &mut State, attachment_id: ItemId) {
         cancel_reader_channels(s);
         s.reader = None;
     }
+    if s.ebook
+        .as_ref()
+        .is_some_and(|ebook| ebook.attachment_item_id == attachment_id)
+    {
+        persist_ebook_position(s);
+        s.ebook = None;
+    }
     persist_reader_tabs(s);
 }
 
@@ -7497,30 +7530,53 @@ fn activate_reader_tab(s: &mut State, attachment_id: ItemId) {
     if s.reader
         .as_ref()
         .is_some_and(|reader| reader.attachment_item_id == attachment_id)
+        || s.ebook
+            .as_ref()
+            .is_some_and(|ebook| ebook.attachment_item_id == attachment_id)
     {
         return;
     }
     if !s.reader_tabs.contains(&attachment_id) {
         return;
     }
+    let attachment = Store::open(s.db_path.clone())
+        .ok()
+        .and_then(|store| store.attachment_by_item_id(attachment_id).ok().flatten());
+    let content_type = attachment
+        .as_ref()
+        .map(|attachment| attachment.content_type.clone())
+        .unwrap_or_default();
+    let fallback = s
+        .items
+        .get(s.selected)
+        .map(|item| item.id)
+        .unwrap_or(attachment_id);
     park_active_reader(s);
+    // parked state is authoritative and needs no store round-trip
+    if let Some(parked) = s.parked_ebooks.remove(&attachment_id) {
+        s.ebook = Some(parked);
+        persist_reader_tabs(s);
+        return;
+    }
     if let Some(parked) = s.parked_readers.remove(&attachment_id) {
         s.reader = Some(parked);
         request_pdf_page(s, ReaderPane::Primary);
         request_pdf_outline(s);
         persist_reader_tabs(s);
-    } else {
-        let fallback = s
-            .items
-            .get(s.selected)
-            .map(|item| item.id)
-            .unwrap_or_else(|| attachment_id);
-        let attachment = Store::open(s.db_path.clone())
-            .ok()
-            .and_then(|store| store.attachment_by_item_id(attachment_id).ok().flatten());
+        return;
+    }
+    if content_type == "application/epub+zip" || content_type == "text/html" {
         if let Some(attachment) = attachment {
-            open_pdf_attachment_reader(s, &attachment, fallback);
+            if content_type == "application/epub+zip" {
+                open_ebook_reader(s, &attachment, fallback);
+            } else {
+                open_snapshot_reader(s, &attachment, fallback);
+            }
         }
+        return;
+    }
+    if let Some(attachment) = attachment {
+        open_pdf_attachment_reader(s, &attachment, fallback);
     }
 }
 
@@ -10986,6 +11042,15 @@ fn open_ebook_reader(s: &mut State, attachment: &Attachment, fallback_parent: It
     let item_id = attachment.parent_item_id.unwrap_or(fallback_parent);
     let attachment_item_id = attachment.item_id;
     park_active_reader(s);
+    if !s.reader_tabs.contains(&attachment_item_id) {
+        s.reader_tabs.push(attachment_item_id);
+    }
+    persist_reader_tabs(s);
+    if let Some(parked) = s.parked_ebooks.remove(&attachment_item_id) {
+        s.ebook = Some(parked);
+        s.status = format!("Opening {}", attachment.title);
+        return;
+    }
     s.ebook = Some(EbookReaderState {
         item_id,
         attachment_item_id,
@@ -11028,6 +11093,15 @@ fn open_snapshot_reader(s: &mut State, attachment: &Attachment, fallback_parent:
     let item_id = attachment.parent_item_id.unwrap_or(fallback_parent);
     let attachment_item_id = attachment.item_id;
     park_active_reader(s);
+    if !s.reader_tabs.contains(&attachment_item_id) {
+        s.reader_tabs.push(attachment_item_id);
+    }
+    persist_reader_tabs(s);
+    if let Some(parked) = s.parked_ebooks.remove(&attachment_item_id) {
+        s.ebook = Some(parked);
+        s.status = format!("Opening {}", attachment.title);
+        return;
+    }
     s.ebook = Some(EbookReaderState {
         item_id,
         attachment_item_id,
@@ -11101,7 +11175,7 @@ fn apply_ebook_result(
     true
 }
 
-fn close_ebook_reader(s: &mut State) {
+fn persist_ebook_position(s: &State) {
     if let Some(ebook) = s.ebook.as_ref() {
         if let Ok(store) = Store::open(s.db_path.clone()) {
             let _ = store.set_ui_state(
@@ -11110,6 +11184,10 @@ fn close_ebook_reader(s: &mut State) {
             );
         }
     }
+}
+
+fn close_ebook_reader(s: &mut State) {
+    persist_ebook_position(s);
     s.ebook = None;
     s.status = "Closed ebook".to_owned();
 }
@@ -19911,6 +19989,75 @@ second"
             Some(0.5),
             "reopening queues position restoration"
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ebooks_participate_in_reader_tabs() {
+        let (path, mut state) = isolated_test_state("ebook-tabs");
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::Book);
+        parent.set_field("title", "Tabbed book").unwrap();
+        let parent_id = parent.id;
+        let mut attachment_item = Item::new(library, ItemKind::Attachment);
+        attachment_item.set_field("title", "Tabbed book").unwrap();
+        let attachment_item_id = attachment_item.id;
+        let attachment = studium_core::Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: attachment_item_id,
+            parent_item_id: Some(parent_id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "application/epub+zip".to_owned(),
+            path: "/tmp/tabbed.epub".to_owned(),
+            content_hash: None,
+            title: "Tabbed book".to_owned(),
+        };
+        state.items = vec![parent, attachment_item];
+
+        // opening registers a tab
+        open_ebook_reader(&mut state, &attachment, parent_id);
+        assert!(
+            state.reader_tabs.contains(&attachment_item_id),
+            "ebook opening registers a reader tab"
+        );
+        assert!(state.ebook.is_some(), "ebook active");
+        apply_ebook_result(
+            &mut state,
+            Ok((
+                parent_id,
+                attachment_item_id,
+                "Tabbed book".to_owned(),
+                vec![studium_ebook::EpubSection {
+                    order: 0,
+                    href: "c1".into(),
+                    text: "Loaded content.".into(),
+                }],
+            )),
+        );
+
+        // parking preserves the loaded state and the tab persists
+        park_active_reader(&mut state);
+        assert!(state.ebook.is_none(), "parking clears the active ebook");
+        assert!(
+            state.parked_ebooks.contains_key(&attachment_item_id),
+            "ebook state parks by attachment"
+        );
+        assert!(
+            state.reader_tabs.contains(&attachment_item_id),
+            "tab survives parking"
+        );
+
+        // reactivating restores sections without re-parsing
+        activate_reader_tab(&mut state, attachment_item_id);
+        let ebook = state.ebook.as_ref().expect("ebook reactivated");
+        assert_eq!(ebook.sections.len(), 1, "parked sections restore");
+        assert_eq!(ebook.sections[0].text, "Loaded content.");
+
+        // closing the tab drops everything
+        close_reader_tab(&mut state, attachment_item_id);
+        assert!(state.ebook.is_none());
+        assert!(!state.reader_tabs.contains(&attachment_item_id));
+        assert!(!state.parked_ebooks.contains_key(&attachment_item_id));
         let _ = std::fs::remove_file(&path);
     }
 
