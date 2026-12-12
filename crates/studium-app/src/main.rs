@@ -185,6 +185,7 @@ struct State {
     note_texts: BTreeMap<ItemId, String>,
     child_links: Vec<ChildItemLink>,
     expanded_items: BTreeSet<ItemId>,
+    context_menu: Option<ItemContextMenu>,
     selected_tags: BTreeSet<String>,
     sort_column: LibrarySortColumn,
     sort_ascending: bool,
@@ -733,6 +734,7 @@ impl State {
             advanced_join_any: false,
             advanced_clauses: vec![AdvancedClauseEditor::default()],
             duplicate_field_choices: BTreeMap::new(),
+            context_menu: None,
         };
         if let Ok(store) = Store::open(db) {
             if let Ok(Some(json)) = store.ui_state("reader.tabs") {
@@ -1136,6 +1138,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .min_h(0.0)
                 .child(content),
         )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ItemContextMenu {
+    item_index: usize,
+    x: f32,
+    y: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2615,6 +2624,15 @@ fn library_row_view(
         .on_press(move |s: &mut State| {
             s.selected = item_index;
             s.refresh_graph_context();
+        })
+        .on_secondary_press(move |s: &mut State, press, _| {
+            s.selected = item_index;
+            s.refresh_graph_context();
+            s.context_menu = Some(ItemContextMenu {
+                item_index,
+                x: press.x,
+                y: press.y,
+            });
         });
     if library_row.has_children {
         row_content = row_content.child(
@@ -2666,6 +2684,108 @@ fn library_row_view(
                 .color(t.text_secondary)
                 .w(160.0)
                 .truncate(),
+        )
+}
+
+fn item_context_menu_overlay(s: &State, dark: bool) -> El {
+    let Some(menu) = s.context_menu else {
+        return el();
+    };
+    let Some(item) = s.items.get(menu.item_index) else {
+        return el();
+    };
+    let t = tok::theme(dark);
+    let in_trash = s.special_view == Some(LibrarySpecialView::Trash);
+    let is_attachment = item.kind == ItemKind::Attachment;
+    let bibliographic = !matches!(
+        item.kind,
+        ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+    );
+
+    let entry = |key: String, label: &'static str| {
+        row()
+            .key(key)
+            .role("button")
+            .label(label)
+            .w_full()
+            .h(28.0)
+            .px(10.0)
+            .center_y()
+            .child(text(label).font(type_::LABEL).color(t.text))
+    };
+    let mut entries: Vec<El> = Vec::new();
+    entries.push(
+        entry("context-open".into(), "Open PDF").on_press(|s: &mut State| {
+            s.context_menu = None;
+            open_selected_reader(s);
+        }),
+    );
+    if bibliographic {
+        entries.push(
+            entry("context-copy-citation".into(), "Copy citation").on_press(
+                |s: &mut State, tx: &mut Tx| {
+                    s.context_menu = None;
+                    copy_selected_citation(s, tx, false);
+                },
+            ),
+        );
+        entries.push(
+            entry("context-copy-bibliography".into(), "Copy bibliography").on_press(
+                |s: &mut State, tx: &mut Tx| {
+                    s.context_menu = None;
+                    copy_selected_citation(s, tx, true);
+                },
+            ),
+        );
+    }
+    if is_attachment {
+        entries.push(entry("context-reveal".into(), "Reveal file").on_press(
+            |s: &mut State, tx: &mut Tx| {
+                s.context_menu = None;
+                let attachment = s.items.get(s.selected).map(|item| item.id).and_then(|id| {
+                    Store::open(s.db_path.clone())
+                        .ok()
+                        .and_then(|store| store.attachment_by_item_id(id).ok().flatten())
+                });
+                if let Some(attachment) = attachment {
+                    reveal_attachment_row(s, tx, &attachment);
+                }
+            },
+        ));
+    }
+    if in_trash {
+        entries.push(
+            entry("context-restore".into(), "Restore to library").on_press(|s: &mut State| {
+                s.context_menu = None;
+                restore_selected_item(s);
+            }),
+        );
+    } else {
+        entries.push(
+            entry("context-trash".into(), "Move to trash").on_press(|s: &mut State| {
+                s.context_menu = None;
+                trash_selected_item(s);
+            }),
+        );
+    }
+
+    el().key("context-menu-layer")
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .on_press(|s: &mut State| {
+            s.context_menu = None;
+        })
+        .child(
+            col()
+                .key("context-menu")
+                .absolute(menu.x, menu.y)
+                .w(200.0)
+                .py(4.0)
+                .radius(radius::SM)
+                .fill(t.card)
+                .border(1.0, t.card_border)
+                .children(entries),
         )
 }
 
@@ -3681,6 +3801,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(toolbar)
         .child(content)
         .child(status)
+        .child(item_context_menu_overlay(s, dark))
 }
 
 fn pdf_search_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
@@ -17416,6 +17537,72 @@ second"
         assert!(
             !handle_library_key(&mut state, &Key::Down),
             "library keys stay inactive while the reader is open"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn right_click_opens_context_menu_and_actions_dismiss_it() {
+        let (path, mut state) = isolated_test_state("context-menu");
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+        }
+        state.items = vec![item];
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let row = rt.find("item-0").expect("row");
+        rt.secondary_down(row.0, row.1);
+        rt.secondary_up(row.0, row.1);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.context_menu.is_some(),
+            "secondary press opens menu"
+        );
+        assert!(rt.find("context-menu").is_some());
+        assert!(rt.find("context-open").is_some());
+        assert!(rt.find("context-copy-citation").is_some());
+        assert!(rt.find("context-trash").is_some());
+        assert_eq!(rt.state.selected, 0, "menu targets the pressed row");
+
+        let action = rt.find("context-trash").expect("trash action");
+        rt.pointer_down(action.0, action.1);
+        rt.pointer_up(action.0, action.1);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.context_menu.is_none(), "action closes the menu");
+        assert!(
+            rt.state.status.contains("rash"),
+            "trash action ran: {}",
+            rt.state.status
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn clicking_away_dismisses_context_menu_without_action() {
+        let (path, mut state) = isolated_test_state("context-dismiss");
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        state.items = vec![item];
+        state.context_menu = Some(ItemContextMenu {
+            item_index: 0,
+            x: 400.0,
+            y: 300.0,
+        });
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("context-menu").is_some());
+        rt.pointer_down(40.0, 700.0);
+        rt.pointer_up(40.0, 700.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.context_menu.is_none(), "click-away dismisses");
+        assert!(
+            !rt.state.status.contains("rash"),
+            "no destructive action ran"
         );
         let _ = std::fs::remove_file(&path);
     }

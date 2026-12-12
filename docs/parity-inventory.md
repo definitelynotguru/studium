@@ -38,7 +38,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Virtualization | Large libraries mount only rows intersecting the viewport plus overscan while preserving hierarchical ordering; keyboard/rubber-band interaction with unmounted rows remains inventory | scenario |
 | Selection | Single, multiple, discontiguous, keyboard and rubber-band selection preserve ordering semantics | inventory |
 | Drag/drop | Items drag into collections, onto parents, out as files or citation data according to payload type | inventory |
-| Context menu | Item actions reflect item kind, attachment availability, selection count and editable state | inventory |
+| Context menu | Right-clicking item rows selects the row and opens a native menu anchored at the pointer with Open PDF, kind-aware citation copying, attachment file reveal and view-aware trash/restore actions plus click-away dismissal; selection-count and editable-state adaptation plus full action breadth remain inventory | scenario |
 | Item hierarchy | Parent rows reveal child attachments and notes with indentation, expansion state and child-aware quick search | scenario |
 | Quick search | Search updates incrementally, handles empty state and preserves selection behavior | inventory |
 | Advanced search | Multi-condition boolean queries with field-specific operators run through CLI/store and a native clause builder with All/Any composition, editing, removal, live filtering and persistence; dropdown ergonomics and query conversion remain inventory | scenario |
