@@ -1514,6 +1514,13 @@ fn import_path(
             }
             continue;
         }
+        if extension == "epub" {
+            match studium_import::persist_epub_import(store, library, &file)? {
+                PdfImportOutcome::Imported { .. } => imported += 1,
+                PdfImportOutcome::Duplicate { .. } => duplicates += 1,
+            }
+            continue;
+        }
         let hash = sha256_file(&file)?;
         if store.attachment_by_hash(&hash)?.is_some() {
             duplicates += 1;

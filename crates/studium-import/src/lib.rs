@@ -134,6 +134,56 @@ pub fn download_pdf(url: &str, target: &Path) -> Result<u64, ImportError> {
     Ok(bytes.len() as u64)
 }
 
+/// Import an EPUB as a book item with metadata plus its attachment rows.
+pub fn persist_epub_import(
+    store: &mut Store,
+    library: LibraryId,
+    path: &Path,
+) -> Result<PdfImportOutcome, ImportError> {
+    let epub =
+        studium_ebook::parse_epub(path).map_err(|error| ImportError::Fetch(error.to_string()))?;
+    let hash = sha256_file(path)?;
+    if let Some(attachment) = store.attachment_by_hash(&hash)? {
+        return Ok(PdfImportOutcome::Duplicate { attachment });
+    }
+    let mut parent_item = studium_ebook::item_from_epub_metadata(library, &epub.metadata)?;
+    if parent_item.fields.get("title").is_none() {
+        parent_item.set_field("title", title_from_filename(path))?;
+    }
+    // index the full book text for search
+    let full_text = epub
+        .sections
+        .iter()
+        .map(|section| section.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if !full_text.trim().is_empty() {
+        parent_item.set_field("_fullText", full_text)?;
+    }
+    let mut attachment_item = Item::new(library, ItemKind::Attachment);
+    attachment_item.set_field("title", parent_item.title())?;
+    let attachment = Attachment {
+        id: AttachmentId::new(),
+        item_id: attachment_item.id,
+        parent_item_id: Some(parent_item.id),
+        link_mode: AttachmentLinkMode::LinkedFile,
+        content_type: "application/epub+zip".to_owned(),
+        path: path.to_string_lossy().into_owned(),
+        content_hash: Some(hash),
+        title: parent_item.title(),
+    };
+    store.apply(LibraryCommand::CreateAttachment {
+        parent_item: parent_item.clone(),
+        attachment_item: attachment_item.clone(),
+        attachment: attachment.clone(),
+    })?;
+    Ok(PdfImportOutcome::Imported {
+        parent_item,
+        attachment_item,
+        attachment,
+    })
+}
+
 fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();

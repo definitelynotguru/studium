@@ -10,6 +10,7 @@ members = [
     "crates/studium-graph",
     "crates/studium-cli",
     "crates/studium-feed",
+    "crates/studium-ebook",
     "crates/studium-app",
 ]
 default-members = [

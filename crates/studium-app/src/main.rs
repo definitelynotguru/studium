@@ -149,6 +149,17 @@ enum LibrarySortColumn {
     Publication,
 }
 
+struct EbookReaderState {
+    item_id: ItemId,
+    attachment_item_id: ItemId,
+    path: PathBuf,
+    title: String,
+    sections: Vec<studium_ebook::EpubSection>,
+    font_scale: f32,
+    loading: bool,
+    error: Option<String>,
+}
+
 struct State {
     items: Vec<Item>,
     workspaces: Vec<Workspace>,
@@ -169,6 +180,9 @@ struct State {
     selected: usize,
     status: String,
     reader: Option<ReaderState>,
+    ebook: Option<EbookReaderState>,
+    ebook_results:
+        Latest<Result<(ItemId, ItemId, String, Vec<studium_ebook::EpubSection>), String>>,
     reader_tabs: Vec<ItemId>,
     parked_readers: BTreeMap<ItemId, ReaderState>,
     db_path: PathBuf,
@@ -718,6 +732,8 @@ impl State {
             selected: 0,
             status,
             reader: None,
+            ebook: None,
+            ebook_results: Latest::default(),
             reader_tabs: Vec::new(),
             parked_readers: BTreeMap::new(),
             db_path: db.clone(),
@@ -1171,8 +1187,146 @@ fn tab_strip(s: &State, dark: bool) -> El {
     strip
 }
 
+fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
+    let dark = cx.system_dark();
+    let t = tok::theme(dark);
+    let accent = tok::accent(0, dark);
+    let Some(ebook) = s.ebook.as_ref() else {
+        return col().key("ebook-empty").w_full().h_full();
+    };
+    let font_size = 16.0 * ebook.font_scale;
+
+    let toolbar = row()
+        .key("ebook-toolbar")
+        .w_full()
+        .h(44.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .fill(t.card)
+        .child(
+            row()
+                .key("ebook-close")
+                .role("button")
+                .label("Close ebook")
+                .h(28.0)
+                .px(8.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .child(text("Close").font(type_::LABEL).color(t.text))
+                .on_press(|s: &mut State| close_ebook_reader(s)),
+        )
+        .child(
+            text(ebook.title.clone())
+                .font(type_::TITLE)
+                .color(t.text)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(
+            row()
+                .key("ebook-zoom-out")
+                .role("button")
+                .label("Decrease text size")
+                .h(28.0)
+                .w(30.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .child(text("A-").font(type_::LABEL).color(t.text))
+                .on_press(|s: &mut State| {
+                    if let Some(ebook) = s.ebook.as_mut() {
+                        ebook.font_scale = (ebook.font_scale - 0.1).max(0.6);
+                    }
+                }),
+        )
+        .child(
+            row()
+                .key("ebook-zoom-in")
+                .role("button")
+                .label("Increase text size")
+                .h(28.0)
+                .w(30.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .child(text("A+").font(type_::LABEL).color(t.text))
+                .on_press(|s: &mut State| {
+                    if let Some(ebook) = s.ebook.as_mut() {
+                        ebook.font_scale = (ebook.font_scale + 0.1).min(2.4);
+                    }
+                }),
+        );
+
+    let body_content: El = if ebook.loading {
+        el().key("ebook-loading").w_full().h(200.0).center().child(
+            text("Loading ebook…")
+                .font(type_::BODY)
+                .color(t.text_secondary),
+        )
+    } else if let Some(error) = &ebook.error {
+        el().key("ebook-error").w_full().h(200.0).center().child(
+            text(format!("Could not read this ebook: {error}"))
+                .font(type_::BODY)
+                .color(t.text_secondary),
+        )
+    } else {
+        let mut text_col = col().key("ebook-text").w_full().px(48.0).py(24.0).gap(14.0);
+        for (section_index, section) in ebook.sections.iter().enumerate() {
+            for (paragraph_index, paragraph) in section.text.split("\n\n").enumerate() {
+                text_col = text_col.child(
+                    text(paragraph.trim().to_owned())
+                        .key(format!("ebook-p-{section_index}-{paragraph_index}"))
+                        .font(TextStyle::new(font_size, 400.0))
+                        .color(t.text)
+                        .w_full(),
+                );
+            }
+        }
+        text_col
+    };
+
+    col()
+        .key("ebook-reader")
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .child(toolbar)
+        .child(
+            col()
+                .key("ebook-scroll")
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .grow(1.0)
+                .min_h(0.0)
+                .child(body_content),
+        )
+        .child(
+            row()
+                .key("ebook-status")
+                .w_full()
+                .h(24.0)
+                .px(10.0)
+                .center_y()
+                .fill(t.card)
+                .child(
+                    text(format!(
+                        "{} sections · text size {:.0}%",
+                        ebook.sections.len(),
+                        ebook.font_scale * 100.0
+                    ))
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+                ),
+        )
+}
+
 fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let content = if s.reader.is_some() {
+    let content = if s.ebook.is_some() {
+        ebook_view(s, cx)
+    } else if s.reader.is_some() {
         reader_view(s, cx)
     } else {
         library_view(s, cx)
@@ -10637,6 +10791,59 @@ fn detail_section(label: &str, value: String, text_color: Color, secondary: Colo
         .child(text(value).font(type_::BODY).color(text_color))
 }
 
+fn open_ebook_reader(s: &mut State, attachment: &Attachment, fallback_parent: ItemId) {
+    let item_id = attachment.parent_item_id.unwrap_or(fallback_parent);
+    let attachment_item_id = attachment.item_id;
+    park_active_reader(s);
+    s.ebook = Some(EbookReaderState {
+        item_id,
+        attachment_item_id,
+        path: PathBuf::from(&attachment.path),
+        title: attachment.title.clone(),
+        sections: Vec::new(),
+        font_scale: 1.0,
+        loading: true,
+        error: None,
+    });
+    let path = PathBuf::from(&attachment.path);
+    s.status = format!("Opening {}…", attachment.title);
+    s.ebook_results.request(
+        (path, item_id, attachment_item_id, attachment.title.clone()),
+        |(path, item_id, attachment_item_id, title)| {
+            studium_ebook::parse_epub(&path)
+                .map(|epub| (item_id, attachment_item_id, title, epub.sections))
+                .map_err(|error| error.to_string())
+        },
+    );
+}
+
+fn apply_ebook_result(
+    s: &mut State,
+    result: Result<(ItemId, ItemId, String, Vec<studium_ebook::EpubSection>), String>,
+) -> bool {
+    let Some(ebook) = s.ebook.as_mut() else {
+        return false;
+    };
+    ebook.loading = false;
+    match result {
+        Ok((_, _, title, sections)) => {
+            let count = sections.len();
+            ebook.sections = sections;
+            s.status = format!("{title}: {count} sections");
+        }
+        Err(error) => {
+            ebook.error = Some(error.clone());
+            s.status = format!("Could not read ebook: {error}");
+        }
+    }
+    true
+}
+
+fn close_ebook_reader(s: &mut State) {
+    s.ebook = None;
+    s.status = "Closed ebook".to_owned();
+}
+
 fn open_pdf_attachment_reader(s: &mut State, attachment: &Attachment, fallback_parent: ItemId) {
     let item_id = attachment.parent_item_id.unwrap_or(fallback_parent);
     let attachment_item_id = attachment.item_id;
@@ -10720,17 +10927,32 @@ fn open_selected_reader(s: &mut State) {
     let attachments = Store::open(s.db_path.clone())
         .and_then(|store| store.attachments_for_item(item.id))
         .unwrap_or_default();
-    let Some(attachment) = attachments
-        .into_iter()
+    if let Some(attachment) = attachments
+        .iter()
         .find(|attachment| attachment.content_type == "application/pdf")
-    else {
-        s.status = "The selected item has no PDF attachment".to_owned();
+    {
+        open_pdf_attachment_reader(s, attachment, item.id);
         return;
-    };
-    open_pdf_attachment_reader(s, &attachment, item.id);
+    }
+    if let Some(attachment) = attachments
+        .iter()
+        .find(|attachment| attachment.content_type == "application/epub+zip")
+    {
+        open_ebook_reader(s, attachment, item.id);
+        return;
+    }
+    s.status = "The selected item has no readable attachment".to_owned();
 }
 
 fn open_attachment_row(s: &mut State, tx: &mut Tx, attachment: Attachment) {
+    if attachment.content_type == "application/epub+zip" {
+        open_ebook_reader(
+            s,
+            &attachment,
+            attachment.parent_item_id.unwrap_or(attachment.item_id),
+        );
+        return;
+    }
     if attachment.content_type == "application/pdf" {
         open_pdf_attachment_reader(
             s,
@@ -13178,6 +13400,10 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let webpage_import = s.webpage_import_results.take();
     if let Some(result) = webpage_import {
         changed |= apply_webpage_import(s, result);
+    }
+    let ebook_result = s.ebook_results.take();
+    if let Some(result) = ebook_result {
+        changed |= apply_ebook_result(s, result);
     }
     if let Some(result) = pdf_import {
         changed |= apply_pdf_import_results(s, result);
@@ -18989,6 +19215,90 @@ second"
         );
         assert_eq!(state.items.len(), 1, "duplicate urls do not re-import");
         assert!(state.status.contains("already in the library"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn epub_attachments_open_in_the_ebook_reader() {
+        let (path, mut state) = isolated_test_state("ebook-reader");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-ebook/tests/fixtures/test.epub");
+        // copy into a temp location so the attachment path is stable
+        let copy =
+            std::env::temp_dir().join(format!("studium-ebook-test-{}.epub", std::process::id()));
+        std::fs::copy(&fixture, &copy).unwrap();
+
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::Book);
+        parent.set_field("title", "Fixture Book").unwrap();
+        let parent_id = parent.id;
+        let mut attachment_item = Item::new(library, ItemKind::Attachment);
+        attachment_item.set_field("title", "Fixture Book").unwrap();
+        let attachment = studium_core::Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: attachment_item.id,
+            parent_item_id: Some(parent_id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "application/epub+zip".to_owned(),
+            path: copy.to_string_lossy().into_owned(),
+            content_hash: None,
+            title: "Fixture Book".to_owned(),
+        };
+        state.items = vec![parent, attachment_item];
+
+        open_ebook_reader(&mut state, &attachment, parent_id);
+        assert!(state.ebook.is_some(), "ebook reader opens");
+        assert!(state.ebook.as_ref().unwrap().loading);
+
+        // drive the background result through apply
+        let epub = studium_ebook::parse_epub(&copy).unwrap();
+        apply_ebook_result(
+            &mut state,
+            Ok((
+                parent_id,
+                attachment.item_id,
+                "Fixture Book".to_owned(),
+                epub.sections,
+            )),
+        );
+        let ebook = state.ebook.as_ref().unwrap();
+        assert_eq!(ebook.sections.len(), 2, "spine sections load");
+        assert!(!ebook.loading);
+        assert!(
+            state.status.contains("2 sections"),
+            "status: {}",
+            state.status
+        );
+
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(
+            rt.find("ebook-reader").is_some(),
+            "ebook reader surface renders"
+        );
+        assert!(rt.find("ebook-p-0-0").is_some(), "paragraph text renders");
+
+        // zoom controls adjust font scale
+        let zoom_in = rt.find("ebook-zoom-in").expect("zoom control");
+        rt.pointer_down(zoom_in.0, zoom_in.1);
+        rt.pointer_up(zoom_in.0, zoom_in.1);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.ebook.as_ref().unwrap().font_scale > 1.0,
+            "zoom increases text scale"
+        );
+
+        // close returns to the library
+        let close = rt.find("ebook-close").expect("close button");
+        rt.pointer_down(close.0, close.1);
+        rt.pointer_up(close.0, close.1);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.ebook.is_none(), "close dismisses the reader");
+
+        let _ = std::fs::remove_file(&copy);
         let _ = std::fs::remove_file(&path);
     }
 

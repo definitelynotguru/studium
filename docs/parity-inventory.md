@@ -116,7 +116,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 
 | Area | Behavior | Status |
 | --- | --- | --- |
-| EPUB navigation | Spine, chapter, page-ish progress, font, spacing and theme controls | inventory |
+| EPUB navigation | EPUB archives import as book items with metadata/creators/full-text indexing, open into a native reading surface rendering spine sections as continuous paragraphs with adjustable text size and close control; chapter navigation, position persistence, spacing/theme controls and tab integration remain inventory | partial |
 | Snapshot rendering | Archived pages render faithfully offline | inventory |
 | Annotations | Location-stable annotations survive reflow where possible | inventory |
 | Text search | Search finds and navigates matches across document structure | inventory |
