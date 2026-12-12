@@ -107,6 +107,7 @@ struct State {
     metadata: MetadataEditorState,
     creator_editor: CreatorEditorState,
     tag_editor: TagEditorState,
+    collection_name: TextEdit,
     note_editor: NoteEditorState,
     annotation_comments: BTreeMap<ItemId, TextEdit>,
     evidence_quotes: BTreeMap<EvidenceId, TextEdit>,
@@ -313,6 +314,7 @@ impl State {
             metadata: MetadataEditorState::default(),
             creator_editor: CreatorEditorState::default(),
             tag_editor: TagEditorState::default(),
+            collection_name: TextEdit::default(),
             note_editor: NoteEditorState::default(),
             annotation_comments: BTreeMap::new(),
             evidence_quotes: BTreeMap::new(),
@@ -630,6 +632,121 @@ fn item_matches_query(item: &Item, query: &str) -> bool {
             .any(|tag| tag.to_lowercase().contains(query))
 }
 
+fn create_collection_from_editor(s: &mut State) {
+    let name = s.collection_name.text.trim().to_owned();
+    if name.is_empty() {
+        return;
+    }
+    let Ok(mut store) = Store::open(default_db_path()) else {
+        s.status = "Could not open library".to_owned();
+        return;
+    };
+    let library_id = match s
+        .items
+        .first()
+        .map(|item| item.library_id)
+        .or_else(|| {
+            s.collections
+                .first()
+                .map(|collection| collection.library_id)
+        })
+        .or_else(|| store.ensure_library("My Library").ok())
+    {
+        Some(library_id) => library_id,
+        None => {
+            s.status = "Could not create library".to_owned();
+            return;
+        }
+    };
+    let parent_id = s
+        .selected_collection
+        .and_then(|index| s.collections.get(index))
+        .map(|collection| collection.id);
+    let collection = Collection {
+        id: studium_core::CollectionId::new(),
+        library_id,
+        parent_id,
+        name: name.clone(),
+        item_ids: Default::default(),
+    };
+    if store
+        .apply(studium_core::LibraryCommand::CreateCollection {
+            collection: collection.clone(),
+        })
+        .is_err()
+    {
+        s.status = "Could not create collection".to_owned();
+        return;
+    }
+    s.collections.push(collection);
+    s.collections
+        .sort_by_key(|collection| collection.name.to_lowercase());
+    s.selected_collection = s
+        .collections
+        .iter()
+        .position(|candidate| candidate.name == name);
+    s.selected_workspace = None;
+    s.collection_name = TextEdit::default();
+    s.status = format!("Created collection {name}");
+}
+
+fn selected_collection_target_item(s: &State) -> Option<ItemId> {
+    let item = s.items.get(s.selected)?;
+    if matches!(
+        item.kind,
+        ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+    ) {
+        if let Some(link) = s
+            .child_links
+            .iter()
+            .find(|link| link.child_item_id == item.id)
+        {
+            return Some(link.parent_item_id);
+        }
+    }
+    Some(item.id)
+}
+
+fn toggle_selected_collection_membership(s: &mut State) {
+    let Some(collection_index) = s.selected_collection else {
+        return;
+    };
+    let Some(collection_id) = s
+        .collections
+        .get(collection_index)
+        .map(|collection| collection.id)
+    else {
+        return;
+    };
+    let Some(item_id) = selected_collection_target_item(s) else {
+        s.status = "Select an item before changing collection membership".to_owned();
+        return;
+    };
+    let currently_member = s.collections[collection_index].item_ids.contains(&item_id);
+    let command = if currently_member {
+        studium_core::LibraryCommand::RemoveItemFromCollection {
+            item_id,
+            collection_id,
+        }
+    } else {
+        studium_core::LibraryCommand::MoveItemToCollection {
+            item_id,
+            collection_id,
+        }
+    };
+    if let Ok(mut store) = Store::open(default_db_path()) {
+        if store.apply(command).is_ok() {
+            if currently_member {
+                s.collections[collection_index].item_ids.remove(&item_id);
+                s.status = "Removed item from collection".to_owned();
+            } else {
+                s.collections[collection_index].item_ids.insert(item_id);
+                s.status = "Added item to collection".to_owned();
+            }
+        }
+    }
+}
+
 fn create_library_item(s: &mut State) {
     let Ok(mut store) = Store::open(default_db_path()) else {
         s.status = "Could not open library".to_owned();
@@ -664,6 +781,57 @@ fn create_library_item(s: &mut State) {
     s.selected_workspace = None;
     s.refresh_graph_context();
     s.status = format!("Created item {item_id}");
+}
+
+fn create_child_note_for_selected(s: &mut State) {
+    let Some(parent) = s.items.get(s.selected).cloned() else {
+        return;
+    };
+    if parent.kind == ItemKind::Attachment {
+        s.status = "Select a research item or note before creating a child note".to_owned();
+        return;
+    }
+    let mut note_item = Item::new(parent.library_id, ItemKind::Note);
+    if note_item.set_field("title", "New note").is_err() {
+        return;
+    }
+    let note = Note {
+        id: studium_core::NoteId::new(),
+        item_id: note_item.id,
+        parent_item_id: Some(parent.id),
+        title: "New note".into(),
+        html: plaintext_to_html(""),
+        plain_text: String::new(),
+    };
+    let note_item_id = note_item.id;
+    let parent_id = parent.id;
+    if let Ok(mut store) = Store::open(default_db_path()) {
+        if store
+            .apply(studium_core::LibraryCommand::CreateNote {
+                item: note_item.clone(),
+                note,
+            })
+            .is_err()
+        {
+            s.status = "Could not create note".to_owned();
+            return;
+        }
+    } else {
+        s.status = "Could not open library".to_owned();
+        return;
+    }
+    s.child_links.push(ChildItemLink {
+        child_item_id: note_item_id,
+        parent_item_id: parent_id,
+        kind: studium_core::ChildItemKind::Note,
+    });
+    s.expanded_items.insert(parent_id);
+    s.items.push(note_item);
+    s.selected = s.items.len() - 1;
+    s.selected_workspace = None;
+    s.selected_collection = None;
+    s.refresh_graph_context();
+    s.status = "Created child note".to_owned();
 }
 
 fn trash_selected_item(s: &mut State) {
@@ -737,6 +905,18 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(text("New item").font(type_::LABEL).color(t.text))
         .on_press(|s: &mut State| create_library_item(s));
 
+    let new_note_button = row()
+        .key("new-child-note")
+        .role("button")
+        .label("New child note")
+        .h(32.0)
+        .px(10.0)
+        .center()
+        .radius(radius::SM)
+        .fill(t.control_off)
+        .child(text("New note").font(type_::LABEL).color(t.text))
+        .on_press(|s: &mut State| create_child_note_for_selected(s));
+
     let trash_button = row()
         .key("trash-selected")
         .role("button")
@@ -780,6 +960,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         )
         .child(search)
         .child(new_item_button)
+        .child(new_note_button)
         .child(trash_button)
         .child(read_button);
 
@@ -832,6 +1013,44 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 .color(t.text_secondary)
                 .px(8.0)
                 .py(6.0),
+        )
+        .child(
+            row()
+                .key("collection-create-row")
+                .w_full()
+                .h(30.0)
+                .px(4.0)
+                .gap(4.0)
+                .center_y()
+                .child(
+                    text_input(&s.collection_name, type_::BODY)
+                        .key("collection-new-name")
+                        .label("New collection")
+                        .placeholder("New collection", t.text_secondary)
+                        .color(t.text)
+                        .w(150.0)
+                        .h(26.0)
+                        .px(6.0)
+                        .radius(radius::SM)
+                        .fill(t.card)
+                        .border(1.0, t.card_border)
+                        .single_line()
+                        .on_edit(|s: &mut State| &mut s.collection_name)
+                        .on_submit(|s: &mut State, _| create_collection_from_editor(s)),
+                )
+                .child(
+                    row()
+                        .key("collection-create")
+                        .role("button")
+                        .label("Create collection")
+                        .h(24.0)
+                        .px(6.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(t.control_off)
+                        .child(text("New").font(type_::LABEL).color(t.text))
+                        .on_press(|s: &mut State| create_collection_from_editor(s)),
+                ),
         );
     for (collection_index, collection) in s.collections.iter().enumerate() {
         let selected = s.selected_collection == Some(collection_index);
@@ -2936,6 +3155,39 @@ fn detail_pane(
             .font(type_::BODY)
             .color(secondary),
     );
+    if let Some(collection_index) = state.selected_collection {
+        if let Some(collection) = state.collections.get(collection_index) {
+            if let Some(target_item_id) = selected_collection_target_item(state) {
+                let member = collection.item_ids.contains(&target_item_id);
+                pane = pane.child(
+                    row()
+                        .key("collection-membership-toggle")
+                        .role("button")
+                        .label(if member {
+                            "Remove from selected collection"
+                        } else {
+                            "Add to selected collection"
+                        })
+                        .h(28.0)
+                        .px(9.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(secondary.alpha(0.14))
+                        .on_press(|s: &mut State| toggle_selected_collection_membership(s))
+                        .child(
+                            text(if member {
+                                format!("Remove from {}", collection.name)
+                            } else {
+                                format!("Add to {}", collection.name)
+                            })
+                            .font(type_::LABEL)
+                            .color(text_color)
+                            .truncate(),
+                        ),
+                );
+            }
+        }
+    }
     if item.kind != ItemKind::Note {
         pane = pane
             .child(metadata_input(
@@ -3680,7 +3932,10 @@ mod tests {
         assert!(rt.find("search").is_some());
         assert!(rt.find("read-selected").is_some());
         assert!(rt.find("new-item").is_some());
+        assert!(rt.find("new-child-note").is_some());
         assert!(rt.find("trash-selected").is_some());
+        assert!(rt.find("collection-new-name").is_some());
+        assert!(rt.find("collection-create").is_some());
     }
 
     #[test]
@@ -3950,6 +4205,26 @@ second"
         assert!(rt.find("collection-0").is_some());
         assert!(rt.find("item-0").is_some());
         assert!(rt.find("item-1").is_none());
+        assert!(rt.find("collection-membership-toggle").is_some());
+    }
+
+    #[test]
+    fn collection_membership_targets_parent_for_child_rows() {
+        let library = studium_core::LibraryId::new();
+        let parent = Item::new(library, ItemKind::JournalArticle);
+        let note = Item::new(library, ItemKind::Note);
+        let mut state = State::default();
+        state.items = vec![parent, note];
+        state.child_links = vec![ChildItemLink {
+            child_item_id: state.items[1].id,
+            parent_item_id: state.items[0].id,
+            kind: studium_core::ChildItemKind::Note,
+        }];
+        state.selected = 1;
+        assert_eq!(
+            selected_collection_target_item(&state),
+            Some(state.items[0].id)
+        );
     }
 
     #[test]

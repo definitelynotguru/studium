@@ -22,7 +22,8 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Area | Behavior | Status |
 | --- | --- | --- |
 | Collection tree | Shows personal library, collections, subcollections, saved searches, feeds, duplicates, trash and group sections | inventory |
-| Collection operations | Create, rename, delete, nest, drag, expand, collapse, select and persist state | inventory |
+| Collection creation/membership | Create root or nested collections in the shell and add/remove the selected item through typed commands | scenario |
+| Collection operations | Rename, delete, drag, expand/collapse persistence and complete context actions | inventory |
 | Membership | One item can belong to multiple collections; child items do not acquire incorrect independent membership | inventory |
 | Saved searches | Search objects are editable, named, persisted and re-evaluated | inventory |
 | Trash | Deleted items move to trash, restore correctly and retain relationships | inventory |
@@ -54,7 +55,8 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Creator ordering/modes | Reorder creators and switch person/organization modes without manual field rewriting | inventory |
 | Tag editing | Add, deduplicate and remove tags in-place through the shared command executor | scenario |
 | Tag autocomplete/colors | Autocomplete, color assignment and filtering interactions | inventory |
-| Notes list | Child notes display, open, create and update ordering | inventory |
+| Notes list | Child notes display, open and update ordering | inventory |
+| Child-note creation | Child notes create backing item and note row atomically from CLI or shell | scenario |
 | Attachments list | Files, links and snapshots display type-specific icons and actions | inventory |
 | Related items | User-created and imported relationships navigate both directions | inventory |
 | Info sections | Abstract, extra, dates, identifiers, rights and library catalog fields preserve formatting | inventory |

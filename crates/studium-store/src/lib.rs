@@ -122,6 +122,12 @@ impl Store {
                 self.upsert_item(&item)?;
                 Ok(LibraryEvent::ItemUpdated { item_id })
             }
+            LibraryCommand::CreateCollection { collection } => {
+                self.upsert_collection(&collection)?;
+                Ok(LibraryEvent::CollectionCreated {
+                    collection_id: collection.id,
+                })
+            }
             LibraryCommand::MoveItemToCollection {
                 item_id,
                 collection_id,
@@ -149,6 +155,11 @@ impl Store {
                 };
                 self.add_graph_edge(&edge)?;
                 Ok(event)
+            }
+            LibraryCommand::CreateNote { item, note } => {
+                let item_id = note.item_id;
+                self.create_note(&item, &note)?;
+                Ok(LibraryEvent::NoteUpdated { item_id })
             }
             LibraryCommand::UpsertNote { note } => {
                 let item_id = note.item_id;
@@ -190,6 +201,15 @@ impl Store {
     pub fn upsert_item(&mut self, item: &Item) -> Result<LibraryEvent> {
         item.validate()?;
         let tx = self.conn.transaction()?;
+        Self::upsert_item_tx(&tx, item)?;
+        tx.commit()?;
+        Ok(LibraryEvent::ItemCreated {
+            item_id: item.id,
+            library_id: item.library_id,
+        })
+    }
+
+    fn upsert_item_tx(tx: &Connection, item: &Item) -> Result<()> {
         tx.execute(
             "INSERT INTO libraries (id, name, kind)
              SELECT ?1, 'My Library', 'user'
@@ -256,12 +276,8 @@ impl Store {
                 params![item.id.to_string(), tag],
             )?;
         }
-        Self::reindex_item_tx(&tx, item)?;
-        tx.commit()?;
-        Ok(LibraryEvent::ItemCreated {
-            item_id: item.id,
-            library_id: item.library_id,
-        })
+        Self::reindex_item_tx(tx, item)?;
+        Ok(())
     }
 
     fn reindex_item_tx(tx: &Connection, item: &Item) -> Result<()> {
@@ -412,6 +428,38 @@ impl Store {
             }
         }
         Ok(items)
+    }
+
+    pub fn upsert_collection(&mut self, collection: &Collection) -> Result<()> {
+        if collection.name.trim().is_empty() {
+            return Err(studium_core::Error::invalid("collection", "name cannot be empty").into());
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO collections (id, library_id, parent_id, name) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+               library_id = excluded.library_id,
+               parent_id = excluded.parent_id,
+               name = excluded.name",
+            params![
+                collection.id.to_string(),
+                collection.library_id.to_string(),
+                collection.parent_id.map(|parent| parent.to_string()),
+                collection.name.trim(),
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM collection_items WHERE collection_id = ?1",
+            params![collection.id.to_string()],
+        )?;
+        for item_id in &collection.item_ids {
+            tx.execute(
+                "INSERT INTO collection_items (collection_id, item_id) VALUES (?1, ?2)",
+                params![collection.id.to_string(), item_id.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn create_collection(
@@ -600,8 +648,24 @@ impl Store {
         Ok(links)
     }
 
-    pub fn upsert_note(&self, note: &Note) -> Result<()> {
-        self.conn.execute(
+    pub fn create_note(&mut self, item: &Item, note: &Note) -> Result<()> {
+        item.validate()?;
+        if item.id != note.item_id {
+            return Err(studium_core::Error::invalid(
+                "note",
+                "backing item does not match note item",
+            )
+            .into());
+        }
+        let tx = self.conn.transaction()?;
+        Self::upsert_item_tx(&tx, item)?;
+        Self::upsert_note_tx(&tx, note)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn upsert_note_tx(tx: &Connection, note: &Note) -> Result<()> {
+        tx.execute(
             "INSERT INTO notes (id, item_id, parent_item_id, title, html, plain_text)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(id) DO UPDATE SET
@@ -620,6 +684,10 @@ impl Store {
             ],
         )?;
         Ok(())
+    }
+
+    pub fn upsert_note(&self, note: &Note) -> Result<()> {
+        Self::upsert_note_tx(&self.conn, note)
     }
 
     pub fn notes_for_item(&self, item_id: ItemId) -> Result<Vec<Note>> {
@@ -1499,5 +1567,58 @@ mod tests {
             .apply(LibraryCommand::RestoreItem { item_id: item.id })
             .unwrap();
         assert_eq!(store.search("Command", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn create_note_and_collection_commands_are_typed_and_persistent() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("test").unwrap();
+        let parent = Item::new(library, ItemKind::JournalArticle);
+        store
+            .apply(LibraryCommand::CreateItem {
+                item: parent.clone(),
+            })
+            .unwrap();
+        let mut note_item = Item::new(library, ItemKind::Note);
+        note_item.set_field("title", "Evidence note").unwrap();
+        let note = studium_core::Note {
+            id: studium_core::NoteId::new(),
+            item_id: note_item.id,
+            parent_item_id: Some(parent.id),
+            title: "Evidence note".into(),
+            html: "<p>Evidence</p>".into(),
+            plain_text: "Evidence".into(),
+        };
+        store
+            .apply(LibraryCommand::CreateNote {
+                item: note_item.clone(),
+                note: note.clone(),
+            })
+            .unwrap();
+        assert_eq!(store.notes_for_item(parent.id).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .child_item_links()
+                .unwrap()
+                .iter()
+                .filter(|link| link.child_item_id == note_item.id)
+                .count(),
+            1
+        );
+        let collection = studium_core::Collection {
+            id: studium_core::CollectionId::new(),
+            library_id: library,
+            parent_id: None,
+            name: "Evidence".into(),
+            item_ids: [parent.id].into_iter().collect(),
+        };
+        store
+            .apply(LibraryCommand::CreateCollection {
+                collection: collection.clone(),
+            })
+            .unwrap();
+        let collections = store.list_collections(library).unwrap();
+        assert_eq!(collections.len(), 1);
+        assert!(collections[0].item_ids.contains(&parent.id));
     }
 }

@@ -674,7 +674,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let parent = load_item(&store, &item_id)?;
                 let mut note_item = Item::new(parent.library_id, ItemKind::Note);
                 note_item.set_field("title", title.clone())?;
-                store.upsert_item(&note_item)?;
+                // The backing item and note row are created atomically below.
                 let note = Note {
                     id: NoteId::new(),
                     item_id: note_item.id,
@@ -689,8 +689,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ),
                     plain_text: text,
                 };
-                store.upsert_note(&note)?;
-                println!("{}	{}", note_item.id, title);
+                store.apply(LibraryCommand::CreateNote {
+                    item: note_item.clone(),
+                    note,
+                })?;
+                println!("{}\t{}", note_item.id, title);
             }
             NoteCommands::List { item_id, json } => {
                 let item_id = ItemId::parse(&item_id)?;
@@ -729,8 +732,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let parent = parent
                     .map(|value| studium_core::CollectionId::parse(&value))
                     .transpose()?;
-                let id = store.create_collection(library, &name, parent)?;
-                println!("{id}\t{name}");
+                let collection = studium_core::Collection {
+                    id: studium_core::CollectionId::new(),
+                    library_id: library,
+                    parent_id: parent,
+                    name: name.clone(),
+                    item_ids: Default::default(),
+                };
+                store.apply(LibraryCommand::CreateCollection {
+                    collection: collection.clone(),
+                })?;
+                println!("{}\t{}", collection.id, name);
             }
             CollectionCommands::Add {
                 collection_id,
