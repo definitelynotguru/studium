@@ -213,6 +213,7 @@ struct ReaderState {
     document_search_query: Option<String>,
     document_matches: BTreeMap<u32, Vec<Range<usize>>>,
     search_error: Option<String>,
+    placing_text_annotation: bool,
 }
 
 impl ReaderState {
@@ -229,6 +230,7 @@ impl ReaderState {
             document_search_query: None,
             document_matches: BTreeMap::new(),
             search_error: None,
+            placing_text_annotation: false,
         }
     }
 
@@ -2075,6 +2077,13 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             tx.clear_text_selection();
         },
     );
+    let text_note = reader_button("reader-text-note", "Text note", t.control_off, t.text).on_press(
+        |s: &mut State| {
+            if let Some(reader) = s.reader.as_mut() {
+                reader.placing_text_annotation = !reader.placing_text_annotation;
+            }
+        },
+    );
     let zoom_out = reader_button("reader-zoom-out", "−", t.control_off, t.text).on_press(
         |s: &mut State, tx: &mut Tx| {
             if let Some(reader) = s.reader.as_mut() {
@@ -2182,6 +2191,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(next)
         .child(highlight)
         .child(underline)
+        .child(text_note)
         .child(zoom_out)
         .child(
             text(format!("{:.0}%", active.zoom.get() * 100.0))
@@ -2209,6 +2219,8 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         format!("{total} document matches; {search_match_count} visible here")
     } else if !trimmed_query.is_empty() {
         format!("{search_match_count} visible matches; press Return for document search")
+    } else if reader.placing_text_annotation {
+        "Click the PDF page to place a text annotation".to_owned()
     } else if active.loading {
         "Rendering page…".to_owned()
     } else if active.selected_text.is_empty() {
@@ -2341,6 +2353,48 @@ fn pdf_pane_view(
             }
             layer
         });
+    if reader.placing_text_annotation {
+        page = page.child(
+            el().key(format!("text-annotation-target-{suffix}"))
+                .absolute(0.0, 0.0)
+                .size(width, height)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Some(point) = tx.press_point() {
+                        create_text_annotation_at(s, pane_kind, point.x, point.y, width, height);
+                    }
+                }),
+        );
+    }
+    for (annotation_index, annotation) in pane.annotations.iter().enumerate() {
+        if annotation.kind != AnnotationKind::Text {
+            continue;
+        }
+        let Some(x_pdf) = annotation
+            .position
+            .get("x")
+            .and_then(|value| value.as_f64())
+        else {
+            continue;
+        };
+        let Some(y_pdf) = annotation
+            .position
+            .get("y")
+            .and_then(|value| value.as_f64())
+        else {
+            continue;
+        };
+        let x = x_pdf as f32 / pane.page_width.max(1.0) * width;
+        let y = y_pdf as f32 / pane.page_height.max(1.0) * height;
+        page = page.child(
+            el().key(format!("text-note-{suffix}-{annotation_index}"))
+                .absolute((x - 7.0).max(0.0), (y - 7.0).max(0.0))
+                .size(14.0, 14.0)
+                .center()
+                .radius(7.0)
+                .fill(Color::srgb(0xf97316))
+                .child(text("T").font(type_::LABEL).color(Color::WHITE)),
+        );
+    }
     for (annotation_index, rects) in pane.underline_rects.iter().enumerate() {
         for (rect_index, rect) in rects.iter().enumerate() {
             let x = rect[0] / pane.page_width.max(1.0) * width;
@@ -2552,6 +2606,9 @@ fn delete_reader_annotation(s: &mut State, annotation_id: ItemId) {
             remove_annotation_from_pane(pane, annotation_id);
         }
     }
+    s.items.retain(|item| item.id != annotation_id);
+    s.child_links
+        .retain(|link| link.child_item_id != annotation_id);
     s.annotation_comments.remove(&annotation_id);
 }
 
@@ -4631,6 +4688,82 @@ fn range_from_position(position: &serde_json::Value) -> Option<Range<usize>> {
     Some(range.first()?.as_u64()? as usize..range.get(1)?.as_u64()? as usize)
 }
 
+fn create_text_annotation_at(
+    s: &mut State,
+    pane_kind: ReaderPane,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) {
+    let Some((library_id, attachment_item_id, page, page_width, page_height)) = ({
+        let Some(reader) = s.reader.as_ref() else {
+            return;
+        };
+        let pane = reader.pane(pane_kind);
+        let Some(item) = s.items.iter().find(|item| item.id == reader.item_id) else {
+            return;
+        };
+        Some((
+            item.library_id,
+            reader.attachment_item_id,
+            pane.page,
+            pane.page_width,
+            pane.page_height,
+        ))
+    }) else {
+        return;
+    };
+    let pdf_x = (x / width.max(1.0) * page_width).clamp(0.0, page_width);
+    let pdf_y = (y / height.max(1.0) * page_height).clamp(0.0, page_height);
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        return;
+    };
+    let mut annotation_item = Item::new(library_id, ItemKind::Annotation);
+    if annotation_item
+        .set_field("title", "Text annotation")
+        .is_err()
+    {
+        return;
+    }
+    let annotation = Annotation {
+        id: annotation_item.id,
+        attachment_item_id,
+        kind: AnnotationKind::Text,
+        page_label: (page + 1).to_string(),
+        sort_index: format!("{:05}|{:08.2}|{:08.2}", page + 1, pdf_y, pdf_x),
+        position: serde_json::json!({ "page": page, "x": pdf_x, "y": pdf_y }),
+        text: None,
+        comment: None,
+        color: "#f97316".to_owned(),
+    };
+    let annotation_id = annotation.id;
+    let backing_item = annotation_item.clone();
+    if store
+        .apply(studium_core::LibraryCommand::CreateAnnotation {
+            item: annotation_item,
+            annotation: annotation.clone(),
+        })
+        .is_err()
+    {
+        return;
+    }
+    if let Some(reader) = s.reader.as_mut() {
+        reader.placing_text_annotation = false;
+        reader.pane_mut(pane_kind).annotations.push(annotation);
+    }
+    s.items.push(backing_item);
+    s.child_links.push(studium_core::ChildItemLink {
+        child_item_id: annotation_id,
+        parent_item_id: attachment_item_id,
+        kind: studium_core::ChildItemKind::Annotation,
+    });
+    s.annotation_comments
+        .entry(annotation_id)
+        .or_insert_with(|| TextEdit::new(""));
+    s.status = "Text annotation saved; edit its comment in the sidebar".to_owned();
+}
+
 fn create_annotation(s: &mut State, kind: AnnotationKind) {
     let Some((library_id, attachment_item_id, page, range, selected_text, rects)) = ({
         let Some(reader) = s.reader.as_ref() else {
@@ -4672,14 +4805,6 @@ fn create_annotation(s: &mut State, kind: AnnotationKind) {
             selected_text.clone()
         },
     );
-    if store
-        .apply(studium_core::LibraryCommand::CreateItem {
-            item: annotation_item.clone(),
-        })
-        .is_err()
-    {
-        return;
-    }
     let annotation = Annotation {
         id: annotation_item.id,
         attachment_item_id,
@@ -4695,8 +4820,10 @@ fn create_annotation(s: &mut State, kind: AnnotationKind) {
             _ => "#ffd400".to_owned(),
         },
     };
+    let backing_item = annotation_item.clone();
     if store
-        .apply(studium_core::LibraryCommand::UpsertAnnotation {
+        .apply(studium_core::LibraryCommand::CreateAnnotation {
+            item: annotation_item,
             annotation: annotation.clone(),
         })
         .is_ok()
@@ -4714,6 +4841,12 @@ fn create_annotation(s: &mut State, kind: AnnotationKind) {
             pane.selection_range = None;
             pane.selected_text.clear();
         }
+        s.items.push(backing_item);
+        s.child_links.push(studium_core::ChildItemLink {
+            child_item_id: annotation.id,
+            parent_item_id: attachment_item_id,
+            kind: studium_core::ChildItemKind::Annotation,
+        });
         s.annotation_comments
             .entry(annotation.id)
             .or_insert_with(|| TextEdit::new(""));
@@ -5970,5 +6103,84 @@ second"
             &note_texts,
         );
         assert_eq!(rows.len(), 2);
+    }
+    #[test]
+    fn text_annotation_creation_persists_position_and_child_link() {
+        let (path, _) = isolated_test_state("text-annotation");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut document = Item::new(library, ItemKind::JournalArticle);
+        document.set_field("title", "Document").unwrap();
+        let mut attachment = Item::new(library, ItemKind::Attachment);
+        attachment.set_field("title", "PDF").unwrap();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&document).unwrap();
+            store.upsert_item(&attachment).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.reader = Some(ReaderState::new(
+            document.id,
+            attachment.id,
+            path.join("paper.pdf"),
+        ));
+        if let Some(reader) = state.reader.as_mut() {
+            reader.placing_text_annotation = true;
+            reader.primary.page_width = 600.0;
+            reader.primary.page_height = 800.0;
+        }
+        create_text_annotation_at(&mut state, ReaderPane::Primary, 150.0, 100.0, 300.0, 400.0);
+        let reader = state.reader.as_ref().unwrap();
+        assert!(!reader.placing_text_annotation);
+        assert_eq!(reader.primary.annotations.len(), 1);
+        let annotation = &reader.primary.annotations[0];
+        assert_eq!(annotation.kind, AnnotationKind::Text);
+        assert_eq!(annotation.position["x"], serde_json::json!(300.0));
+        assert_eq!(annotation.position["y"], serde_json::json!(200.0));
+        assert!(state.child_links.iter().any(|link| {
+            link.child_item_id == annotation.id
+                && link.parent_item_id == attachment.id
+                && link.kind == studium_core::ChildItemKind::Annotation
+        }));
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store
+                .annotations_for_attachment(attachment.id)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            store
+                .child_item_links()
+                .unwrap()
+                .iter()
+                .any(|link| link.kind == studium_core::ChildItemKind::Annotation)
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn text_annotation_control_is_structurally_present() {
+        let (path, _) = isolated_test_state("text-annotation-control");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut document = Item::new(library, ItemKind::JournalArticle);
+        document.set_field("title", "Document").unwrap();
+        let attachment = Item::new(library, ItemKind::Attachment);
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&document).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.items.push(document.clone());
+        state.reader = Some(ReaderState::new(document.id, attachment.id, path));
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("reader-text-note").is_some());
     }
 }

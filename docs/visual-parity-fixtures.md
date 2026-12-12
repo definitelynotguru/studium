@@ -48,6 +48,7 @@ Required surfaces:
 - `pdf-pane-primary` / `pdf-pane-secondary`: independently focused split-screen page panes
 - `reader-search`: PDF text search input
 - `reader-search-go` / `reader-search-next`: document-wide search execution and hit navigation
+- `reader-text-note`: click-to-place text annotation mode
 - `reader-status`: loading/search/selection/status feedback
 
 Behavioral fixtures extending this baseline:
@@ -59,6 +60,7 @@ Behavioral fixtures extending this baseline:
 - `pdf_search_ranges_are_case_insensitive_and_byte_accurate` verifies visible-page search highlighting ranges
 - `real_pdf_document_search_finds_fixture_text_off_ui_thread_path` verifies asynchronous-search extraction logic against real PDFium output
 - `reader_annotation_sidebar_renders_comment_editor_and_delete_control` verifies annotation inspection controls
+- `text_annotation_creation_persists_position_and_child_link` verifies coordinate conversion, atomic persistence and hierarchy linking
 - `deleting_annotation_rebuilds_page_visuals` verifies annotation deletion updates highlight/underline overlays
 
 ## Golden-image policy

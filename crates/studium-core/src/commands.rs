@@ -60,6 +60,10 @@ pub enum LibraryCommand {
     UpsertNote {
         note: Note,
     },
+    CreateAnnotation {
+        item: Item,
+        annotation: Annotation,
+    },
     UpsertAnnotation {
         annotation: Annotation,
     },

@@ -499,6 +499,7 @@ pub struct ReaderViewState {
 pub enum ChildItemKind {
     Attachment,
     Note,
+    Annotation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

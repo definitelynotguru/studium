@@ -209,6 +209,11 @@ impl Store {
                 self.upsert_note(&note)?;
                 Ok(LibraryEvent::NoteUpdated { item_id })
             }
+            LibraryCommand::CreateAnnotation { item, annotation } => {
+                let item_id = annotation.id;
+                self.create_annotation(&item, &annotation)?;
+                Ok(LibraryEvent::AnnotationUpdated { item_id })
+            }
             LibraryCommand::UpsertAnnotation { annotation } => {
                 let item_id = annotation.id;
                 self.upsert_annotation(&annotation)?;
@@ -849,7 +854,9 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT item_id, parent_item_id, 'attachment' AS kind FROM attachments WHERE parent_item_id IS NOT NULL
              UNION ALL
-             SELECT item_id, parent_item_id, 'note' AS kind FROM notes WHERE parent_item_id IS NOT NULL",
+             SELECT item_id, parent_item_id, 'note' AS kind FROM notes WHERE parent_item_id IS NOT NULL
+             UNION ALL
+             SELECT item_id, attachment_item_id, 'annotation' AS kind FROM annotations",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok((
@@ -864,10 +871,11 @@ impl Store {
             links.push(ChildItemLink {
                 child_item_id: ItemId::parse(&child)?,
                 parent_item_id: ItemId::parse(&parent)?,
-                kind: if kind == "attachment" {
-                    ChildItemKind::Attachment
-                } else {
-                    ChildItemKind::Note
+                kind: match kind.as_str() {
+                    "attachment" => ChildItemKind::Attachment,
+                    "note" => ChildItemKind::Note,
+                    "annotation" => ChildItemKind::Annotation,
+                    _ => ChildItemKind::Note,
                 },
             });
         }
@@ -1035,8 +1043,35 @@ impl Store {
             .map_err(Into::into)
     }
 
+    pub fn create_annotation(&mut self, item: &Item, annotation: &Annotation) -> Result<()> {
+        item.validate()?;
+        if item.id != annotation.id {
+            return Err(studium_core::Error::invalid(
+                "annotation",
+                "backing item does not match annotation item",
+            )
+            .into());
+        }
+        if item.kind != ItemKind::Annotation {
+            return Err(studium_core::Error::invalid(
+                "annotation",
+                "backing item must have annotation kind",
+            )
+            .into());
+        }
+        let tx = self.conn.transaction()?;
+        Self::upsert_item_tx(&tx, item)?;
+        Self::upsert_annotation_tx(&tx, annotation)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn upsert_annotation(&self, annotation: &Annotation) -> Result<()> {
-        self.conn.execute(
+        Self::upsert_annotation_tx(&self.conn, annotation)
+    }
+
+    fn upsert_annotation_tx(tx: &Connection, annotation: &Annotation) -> Result<()> {
+        tx.execute(
             "INSERT INTO annotations (item_id, attachment_item_id, kind, page_label, sort_index, position_json, text, comment, color)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(item_id) DO UPDATE SET
@@ -2102,5 +2137,54 @@ mod tests {
                 .iter()
                 .all(|item| item.id != note_item.id)
         );
+    }
+    #[test]
+    fn create_annotation_command_is_atomic() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("My Library").unwrap();
+        let attachment = Item::new(library, ItemKind::Attachment);
+        store.upsert_item(&attachment).unwrap();
+        let annotation_item = Item::new(library, ItemKind::Annotation);
+        let annotation = Annotation {
+            id: annotation_item.id,
+            attachment_item_id: attachment.id,
+            kind: AnnotationKind::Text,
+            page_label: "1".into(),
+            sort_index: "00001".into(),
+            position: serde_json::json!({"page": 0, "x": 10.0, "y": 20.0}),
+            text: None,
+            comment: None,
+            color: "#f97316".into(),
+        };
+        store
+            .apply(LibraryCommand::CreateAnnotation {
+                item: annotation_item.clone(),
+                annotation: annotation.clone(),
+            })
+            .unwrap();
+        assert_eq!(
+            store.item(annotation_item.id).unwrap().unwrap().kind,
+            ItemKind::Annotation
+        );
+        assert_eq!(
+            store
+                .annotations_for_attachment(attachment.id)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let mismatched_item = Item::new(library, ItemKind::Annotation);
+        let mut mismatched = annotation.clone();
+        mismatched.id = ItemId::new();
+        assert!(
+            store
+                .apply(LibraryCommand::CreateAnnotation {
+                    item: mismatched_item.clone(),
+                    annotation: mismatched,
+                })
+                .is_err()
+        );
+        assert!(store.item(mismatched_item.id).unwrap().is_none());
     }
 }
