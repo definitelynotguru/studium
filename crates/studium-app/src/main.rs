@@ -239,6 +239,8 @@ struct State {
     open_menu: Option<&'static str>,
     extra_columns: BTreeSet<LibrarySortColumn>,
     column_picker_open: bool,
+    /// None follows the system theme; Some(true) forces dark, Some(false) light.
+    theme_override: Option<bool>,
     empty_trash_armed: bool,
     selection: BTreeSet<ItemId>,
     undo_stack: Vec<UndoEntry>,
@@ -838,6 +840,14 @@ impl State {
                 })
                 .unwrap_or_default(),
             column_picker_open: false,
+            theme_override: Store::open(db)
+                .ok()
+                .and_then(|store| store.ui_state("ui.theme").ok().flatten())
+                .and_then(|value| match value.as_str() {
+                    "dark" => Some(true),
+                    "light" => Some(false),
+                    _ => None,
+                }),
             empty_trash_armed: false,
             selection: BTreeSet::new(),
             undo_stack: Vec::new(),
@@ -1316,7 +1326,7 @@ fn navigate_ebook_section(s: &mut State, tx: &mut Tx, direction: i32) {
 }
 
 fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
-    let dark = cx.system_dark();
+    let dark = effective_dark(s, cx);
     let t = tok::theme(dark);
     let accent = tok::accent(0, dark);
     let Some(ebook) = s.ebook.as_ref() else {
@@ -1545,8 +1555,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("app-shell")
         .w_full()
         .h_full()
-        .child(menu_bar(s, cx.system_dark()))
-        .child(tab_strip(s, cx.system_dark()))
+        .child(menu_bar(s, effective_dark(s, cx)))
+        .child(tab_strip(s, effective_dark(s, cx)))
         .child(
             col()
                 .key("tab-content")
@@ -1555,7 +1565,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .min_h(0.0)
                 .child(content),
         )
-        .child(menu_bar_overlay(s, cx.system_dark()))
+        .child(menu_bar_overlay(s, effective_dark(s, cx)))
 }
 
 /// Application menu definitions: (menu key, trigger label, entries).
@@ -1598,6 +1608,9 @@ fn menu_definitions() -> [(
                 ("view-unfiled", "Unfiled Items"),
                 ("view-duplicates", "Duplicate Items"),
                 ("view-trash", "Trash"),
+                ("view-theme-system", "Theme: System"),
+                ("view-theme-dark", "Theme: Dark"),
+                ("view-theme-light", "Theme: Light"),
             ],
         ),
         (
@@ -1690,6 +1703,9 @@ fn run_menu_command(s: &mut State, tx: &mut Tx, command: &str) {
             s.special_view = Some(LibrarySpecialView::Trash);
             s.selected = 0;
         }
+        "view-theme-system" => set_theme_override(s, None),
+        "view-theme-dark" => set_theme_override(s, Some(true)),
+        "view-theme-light" => set_theme_override(s, Some(false)),
         "tools-sync" => request_sync(s),
         "tools-empty-trash" => empty_trash(s),
         _ => {}
@@ -3499,6 +3515,22 @@ fn toggle_extra_column(s: &mut State, column: LibrarySortColumn) {
     persist_extra_columns(s);
 }
 
+fn effective_dark(s: &State, cx: &Cx<State>) -> bool {
+    s.theme_override.unwrap_or_else(|| cx.system_dark())
+}
+
+fn set_theme_override(s: &mut State, theme: Option<bool>) {
+    s.theme_override = theme;
+    let value = match theme {
+        Some(true) => "dark",
+        Some(false) => "light",
+        None => "system",
+    };
+    if let Ok(store) = Store::open(s.db_path.clone()) {
+        let _ = store.set_ui_state("ui.theme", value);
+    }
+}
+
 fn persist_expanded_items(s: &State) {
     let ids = s
         .expanded_items
@@ -4130,7 +4162,7 @@ fn feed_entries_pane(s: &State, feed_index: usize, t: tok::Theme, accent: Color)
 }
 
 fn library_view(s: &State, cx: &mut Cx<State>) -> El {
-    let dark = cx.system_dark();
+    let dark = effective_dark(s, cx);
     let t = tok::theme(dark);
     let accent = tok::accent(0, dark);
     let query = s.filter.text.trim().to_lowercase();
@@ -5497,7 +5529,7 @@ fn apply_reader_fit(s: &mut State, fit_page: bool) {
 }
 
 fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
-    let dark = cx.system_dark();
+    let dark = effective_dark(s, cx);
     let t = tok::theme(dark);
     let accent = tok::accent(0, dark);
     let Some(reader) = s.reader.as_ref() else {
@@ -21949,6 +21981,40 @@ second"
     }
 
     #[test]
+    #[test]
+    fn theme_override_persists_and_overrides_system() {
+        let (path, _) = isolated_test_state("theme-override");
+        {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap();
+        }
+        let mut state = State::with_db(&path);
+        assert_eq!(state.theme_override, None, "system theme by default");
+
+        set_theme_override(&mut state, Some(true));
+        let reloaded = State::with_db(&path);
+        assert_eq!(
+            reloaded.theme_override,
+            Some(true),
+            "dark override persists"
+        );
+
+        set_theme_override(&mut state, Some(false));
+        assert_eq!(
+            State::with_db(&path).theme_override,
+            Some(false),
+            "light persists"
+        );
+
+        set_theme_override(&mut state, None);
+        assert_eq!(
+            State::with_db(&path).theme_override,
+            None,
+            "system restore persists"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn optional_columns_toggle_render_and_persist() {
         let (path, _) = isolated_test_state("extra-columns");
