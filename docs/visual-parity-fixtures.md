@@ -34,7 +34,8 @@ Required surfaces:
 - `pdf-page`: bitmap page surface
 - `pdf-text-layer-primary` / `pdf-text-layer-secondary`: selectable positioned-text layers aligned with each bitmap pane
 - `pdf-pane-primary` / `pdf-pane-secondary`: independently focused split-screen page panes
-- `reader-search`: visible-page text search input
+- `reader-search`: PDF text search input
+- `reader-search-go` / `reader-search-next`: document-wide search execution and hit navigation
 - `reader-status`: loading/search/selection/status feedback
 
 Behavioral fixtures extending this baseline:
@@ -44,6 +45,7 @@ Behavioral fixtures extending this baseline:
 - byte-budgeted page cache tests in `crates/studium-pdf/tests/pdfium.rs`
 - `out_of_range_pdf_result_restores_last_valid_page` verifies restored positions clamp to the last valid page
 - `pdf_search_ranges_are_case_insensitive_and_byte_accurate` verifies visible-page search highlighting ranges
+- `real_pdf_document_search_finds_fixture_text_off_ui_thread_path` verifies asynchronous-search extraction logic against real PDFium output
 
 ## Golden-image policy
 

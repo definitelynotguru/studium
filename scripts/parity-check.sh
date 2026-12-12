@@ -4,6 +4,11 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
+PDFIUM_PATH="$ROOT/vendor/pdfium/linux-x64/lib/libpdfium.so"
+if [[ -f "$PDFIUM_PATH" ]]; then
+  export STUDIUM_PDFIUM_LIBRARY="$PDFIUM_PATH"
+fi
+
 echo "[parity] running workspace tests"
 cargo test --workspace --quiet
 

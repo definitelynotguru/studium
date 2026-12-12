@@ -89,6 +89,8 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Zoom | Zoom in/out, fit width, fit page, actual size and smooth trackpad zoom preserve focal point | inventory |
 | Scrolling | Continuous scroll, page scroll, keyboard navigation and split panes behave consistently | inventory |
 | Text layer | Selection, copying and search align with rendered glyphs | inventory |
+| PDF search | Visible matches paint byte-accurately and document-wide asynchronous search navigates matching pages | scenario |
+
 | Outline | Document outline navigates and reflects current page | inventory |
 | Thumbnails | Page thumbnails render lazily and cache independently | inventory |
 | Annotations | Highlight, underline, ink, text, image and note annotations render and edit at content coordinates | inventory |

@@ -5,7 +5,7 @@ use rune::{
     AppSpec, Color, Cx, El, Latest, Live, Pixels, PositionedText, ScrollSpec, TextEdit,
     TextHighlight, Tx, col, el, positioned_text, row, text, text_input,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -41,6 +41,7 @@ struct State {
     reader: Option<ReaderState>,
     primary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
     secondary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
+    pdf_search_results: Latest<Result<PdfDocumentSearch, String>>,
     graph_nodes: Vec<GraphNodeView>,
     selected_attachments: Vec<Attachment>,
     selected_notes: Vec<Note>,
@@ -119,6 +120,10 @@ struct ReaderState {
     secondary: Option<Box<PdfPaneState>>,
     active_pane: ReaderPane,
     search: TextEdit,
+    searching_document: bool,
+    document_search_query: Option<String>,
+    document_matches: BTreeMap<u32, Vec<Range<usize>>>,
+    search_error: Option<String>,
 }
 
 impl ReaderState {
@@ -131,6 +136,10 @@ impl ReaderState {
             secondary: None,
             active_pane: ReaderPane::Primary,
             search: TextEdit::default(),
+            searching_document: false,
+            document_search_query: None,
+            document_matches: BTreeMap::new(),
+            search_error: None,
         }
     }
 
@@ -155,6 +164,12 @@ impl ReaderState {
     fn active_mut(&mut self) -> &mut PdfPaneState {
         self.pane_mut(self.active_pane)
     }
+}
+
+struct PdfDocumentSearch {
+    item_id: ItemId,
+    query: String,
+    matches: BTreeMap<u32, Vec<Range<usize>>>,
 }
 
 struct LoadedPdfPage {
@@ -215,6 +230,7 @@ impl State {
             reader: None,
             primary_pdf_results: Latest::default(),
             secondary_pdf_results: Latest::default(),
+            pdf_search_results: Latest::default(),
             graph_nodes: Vec::new(),
             selected_attachments: Vec::new(),
             selected_notes: Vec::new(),
@@ -915,6 +931,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             persist_reader_view_state(s);
             s.primary_pdf_results.cancel();
             s.secondary_pdf_results.cancel();
+            s.pdf_search_results.cancel();
             s.reader = None;
         });
     let previous = reader_button("reader-previous", "Previous", t.control_off, t.text)
@@ -1008,6 +1025,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(t.bg)
         .border(1.0, t.card_border)
         .focus_border(accent)
+        .on_submit(|s: &mut State, _| request_pdf_document_search(s))
         .on_edit(|s: &mut State| {
             let reader = s
                 .reader
@@ -1056,6 +1074,14 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
     }
     toolbar = toolbar
         .child(search_field)
+        .child(
+            reader_button("reader-search-go", "Search", t.control_off, t.text)
+                .on_press(|s: &mut State| request_pdf_document_search(s)),
+        )
+        .child(
+            reader_button("reader-search-next", "Next hit", t.control_off, t.text)
+                .on_press(|s: &mut State| go_to_next_search_match(s)),
+        )
         .child(previous)
         .child(text(page_label).font(type_::LABEL).color(t.text_secondary))
         .child(next)
@@ -1070,10 +1096,24 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(zoom_in);
 
     let search_match_count = pdf_search_ranges(&active.page_text, &reader.search.text).len();
+    let trimmed_query = reader.search.text.trim();
     let status = if let Some(error) = &active.error {
         error.clone()
-    } else if !reader.search.text.trim().is_empty() {
-        format!("{search_match_count} matches on the visible page")
+    } else if let Some(error) = &reader.search_error {
+        format!("Search failed: {error}")
+    } else if reader.searching_document {
+        "Searching document…".to_owned()
+    } else if !trimmed_query.is_empty()
+        && reader.document_search_query.as_deref() == Some(trimmed_query)
+    {
+        let total = reader
+            .document_matches
+            .values()
+            .map(Vec::len)
+            .sum::<usize>();
+        format!("{total} document matches; {search_match_count} visible here")
+    } else if !trimmed_query.is_empty() {
+        format!("{search_match_count} visible matches; press Return for document search")
     } else if active.loading {
         "Rendering page…".to_owned()
     } else if active.selected_text.is_empty() {
@@ -1279,6 +1319,107 @@ fn apply_pdf_selection(
             state.selection_range = None;
             state.selected_text.clear();
         }
+    }
+}
+
+fn request_pdf_document_search(s: &mut State) {
+    let Some((path, item_id, query)) = s.reader.as_ref().map(|reader| {
+        (
+            reader.path.clone(),
+            reader.item_id,
+            reader.search.text.trim().to_owned(),
+        )
+    }) else {
+        return;
+    };
+    if query.is_empty() {
+        if let Some(reader) = s.reader.as_mut() {
+            reader.searching_document = false;
+            reader.document_search_query = None;
+            reader.document_matches.clear();
+            reader.search_error = None;
+        }
+        return;
+    }
+    if let Some(reader) = s.reader.as_mut() {
+        reader.searching_document = true;
+        reader.search_error = None;
+    }
+    s.pdf_search_results
+        .request((path, item_id, query), |(path, item_id, query)| {
+            search_pdf_document(path, item_id, query)
+        });
+}
+
+fn search_pdf_document(
+    path: PathBuf,
+    item_id: ItemId,
+    query: String,
+) -> Result<PdfDocumentSearch, String> {
+    let mut engine = PdfiumEngine;
+    let page_count = engine
+        .page_count(&path)
+        .map_err(|error| error.to_string())?;
+    let mut matches = BTreeMap::new();
+    for page in 0..page_count {
+        let Ok(glyphs) = engine.extract_text_positions(&path, page) else {
+            continue;
+        };
+        let text = glyphs
+            .iter()
+            .map(|glyph| glyph.character)
+            .collect::<String>();
+        let page_matches = pdf_search_ranges(&text, &query);
+        if !page_matches.is_empty() {
+            matches.insert(page, page_matches);
+        }
+    }
+    Ok(PdfDocumentSearch {
+        item_id,
+        query,
+        matches,
+    })
+}
+
+fn go_to_next_search_match(s: &mut State) {
+    let Some((pane_kind, current_page, pages)) = s.reader.as_ref().and_then(|reader| {
+        let query = reader.search.text.trim();
+        if reader.document_search_query.as_deref() != Some(query)
+            || reader.document_matches.is_empty()
+        {
+            return None;
+        }
+        Some((
+            reader.active_pane,
+            reader.active().page,
+            reader.document_matches.keys().copied().collect::<Vec<_>>(),
+        ))
+    }) else {
+        return;
+    };
+    let Some(target_page) = pages
+        .iter()
+        .copied()
+        .find(|page| *page > current_page)
+        .or_else(|| pages.first().copied())
+    else {
+        return;
+    };
+    let mut should_request = false;
+    if let Some(reader) = s.reader.as_mut() {
+        let pane = reader.pane_mut(pane_kind);
+        if pane.page != target_page {
+            pane.page = target_page;
+            pane.loading = true;
+            pane.error = None;
+            pane.selection_range = None;
+            pane.selected_text.clear();
+            should_request = true;
+        }
+    }
+    if should_request {
+        request_pdf_page(s, pane_kind);
+        persist_reader_view_state(s);
     }
 }
 
@@ -2117,12 +2258,14 @@ fn positioned_from_glyphs(
 
 fn setup(s: &mut State, waker: rune::Waker) {
     s.primary_pdf_results.set_waker(waker.clone());
-    s.secondary_pdf_results.set_waker(waker);
+    s.secondary_pdf_results.set_waker(waker.clone());
+    s.pdf_search_results.set_waker(waker);
 }
 
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let primary = s.primary_pdf_results.take();
     let secondary = s.secondary_pdf_results.take();
+    let search = s.pdf_search_results.take();
     let mut changed = false;
     if let Some(result) = primary {
         changed |= apply_pdf_result(s, result, ReaderPane::Primary);
@@ -2130,10 +2273,36 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     if let Some(result) = secondary {
         changed |= apply_pdf_result(s, result, ReaderPane::Secondary);
     }
+    if let Some(result) = search {
+        changed |= apply_pdf_search_result(s, result);
+    }
     if changed {
         tx.instant();
     }
     changed
+}
+
+fn apply_pdf_search_result(s: &mut State, result: Result<PdfDocumentSearch, String>) -> bool {
+    let Some(reader) = s.reader.as_mut() else {
+        return true;
+    };
+    match result {
+        Ok(result) if result.item_id == reader.item_id => {
+            if result.query != reader.search.text.trim() {
+                return false;
+            }
+            reader.document_matches = result.matches;
+            reader.document_search_query = Some(result.query);
+            reader.searching_document = false;
+            reader.search_error = None;
+        }
+        Ok(_) => return false,
+        Err(error) => {
+            reader.searching_document = false;
+            reader.search_error = Some(error);
+        }
+    }
+    true
 }
 
 fn apply_pdf_result(
@@ -2480,6 +2649,37 @@ mod tests {
     }
 
     #[test]
+    fn real_pdf_document_search_finds_fixture_text_off_ui_thread_path() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-pdf/tests/fixtures/text.pdf");
+        if !path.exists() || std::env::var("STUDIUM_PDFIUM_LIBRARY").is_err() {
+            return;
+        }
+        let result = search_pdf_document(path, ItemId::new(), "memory safety".to_owned()).unwrap();
+        assert!(result.matches.contains_key(&0));
+        assert!(!result.matches[&0].is_empty());
+    }
+
+    #[test]
+    fn document_search_result_applies_only_for_current_query() {
+        let item_id = ItemId::new();
+        let mut state = State::default();
+        let mut reader = ReaderState::new(item_id, ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.search = TextEdit::new("memory");
+        state.reader = Some(reader);
+        let result = PdfDocumentSearch {
+            item_id,
+            query: "memory".into(),
+            matches: [(2u32, vec![0..6])].into_iter().collect(),
+        };
+        assert!(apply_pdf_search_result(&mut state, Ok(result)));
+        let reader = state.reader.as_ref().unwrap();
+        assert!(!reader.searching_document);
+        assert_eq!(reader.document_matches.len(), 1);
+        assert_eq!(reader.document_search_query.as_deref(), Some("memory"));
+    }
+
+    #[test]
     fn real_pdf_page_result_populates_reader_pane() {
         if PdfiumEngine::availability().is_err() {
             return;
@@ -2592,6 +2792,8 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("reader-toolbar").is_some());
         assert!(rt.find("reader-search").is_some());
+        assert!(rt.find("reader-search-go").is_some());
+        assert!(rt.find("reader-search-next").is_some());
         assert!(rt.find("pdf-page-primary").is_some());
         assert!(rt.find("pdf-text-layer-primary").is_some());
         assert!(rt.find("pdf-pane-primary").is_some());
