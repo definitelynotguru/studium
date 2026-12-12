@@ -3907,6 +3907,229 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         )
 }
 
+fn continuous_pdf_page_view(
+    reader: &ReaderState,
+    pane_kind: ReaderPane,
+    page_number: u32,
+    width: f32,
+    accent: Color,
+    secondary: Color,
+    border: Color,
+) -> El {
+    let pane = reader.pane(pane_kind);
+    let suffix = pane_kind.suffix();
+    let content = pane.continuous_pages.get(&page_number);
+    let page_width = content
+        .map(|content| content.page_width)
+        .unwrap_or(pane.page_width);
+    let page_height = content
+        .map(|content| content.page_height)
+        .unwrap_or(pane.page_height);
+    let ratio = if page_height > 0.0 {
+        page_width / page_height
+    } else {
+        612.0 / 792.0
+    };
+    let height = width / ratio.max(0.1);
+    let is_current = page_number == pane.page;
+    let page_key = if is_current {
+        format!("pdf-page-{suffix}")
+    } else {
+        format!("continuous-page-content-{suffix}-{page_number}")
+    };
+    let text_key = if is_current {
+        format!("pdf-text-layer-{suffix}")
+    } else {
+        format!("pdf-text-layer-{suffix}-{page_number}")
+    };
+    let empty = PositionedText::new("", Vec::new()).view_box(page_width, page_height);
+    let positioned = content.map(|content| &content.positioned).unwrap_or(&empty);
+    let bitmap = content.map(|content| &content.bitmap);
+    let page_annotations = reader
+        .document_annotations
+        .iter()
+        .filter(|annotation| annotation.page_label == (page_number + 1).to_string())
+        .cloned()
+        .collect::<Vec<_>>();
+    let (highlights, underline_rects) = annotation_visuals(&page_annotations);
+    let mut page = el()
+        .key(page_key)
+        .size(width, height)
+        .origin(0.0, 0.0)
+        .live_scale(&pane.zoom)
+        .fill(Color::WHITE)
+        .child({
+            let mut layer = positioned_text(positioned)
+                .key(text_key)
+                .w_full()
+                .h_full()
+                .selection_color(accent.alpha(0.3));
+            for highlight in highlights {
+                layer = layer.text_highlight(highlight);
+            }
+            if let Some(content) = content {
+                for range in pdf_search_ranges(&content.page_text, &reader.search.text) {
+                    layer =
+                        layer.text_highlight(TextHighlight::new(range, search_highlight_color()));
+                }
+            }
+            if reader.ink_tool_active || reader.eraser_tool_active {
+                let eraser_active = reader.eraser_tool_active;
+                let tool = if eraser_active { "eraser" } else { "ink" };
+                let target_key = if is_current {
+                    format!("{tool}-target-{suffix}")
+                } else {
+                    format!("{tool}-target-{suffix}-{page_number}")
+                };
+                el().key(target_key)
+                    .w_full()
+                    .h_full()
+                    .selection_enabled(false)
+                    .cursor(Cursor::Crosshair)
+                    .on_drag(move |s: &mut State, drag, _| {
+                        if eraser_active {
+                            handle_eraser_drag(
+                                s,
+                                pane_kind,
+                                page_number,
+                                page_width,
+                                page_height,
+                                width,
+                                height,
+                                drag,
+                            );
+                        } else {
+                            handle_ink_drag(
+                                s,
+                                pane_kind,
+                                page_number,
+                                page_width,
+                                page_height,
+                                width,
+                                height,
+                                drag,
+                            );
+                        }
+                    })
+                    .child(layer)
+            } else {
+                layer
+            }
+        });
+    if let Some(bitmap) = bitmap {
+        page = page.pixels(bitmap);
+    } else {
+        page = page.child(
+            text(format!("Rendering page {}…", page_number + 1))
+                .font(type_::LABEL)
+                .color(secondary),
+        );
+    }
+    if let Some(shape) = ink_overlay_shape(
+        reader,
+        pane_kind,
+        page_number,
+        &page_annotations,
+        page_width,
+        page_height,
+        width,
+        height,
+    ) {
+        let overlay_key = if is_current {
+            format!("ink-overlay-{suffix}")
+        } else {
+            format!("ink-overlay-{suffix}-{page_number}")
+        };
+        page = page.child(
+            canvas(shape)
+                .key(overlay_key)
+                .absolute(0.0, 0.0)
+                .size(width, height),
+        );
+    }
+    if reader.placing_text_annotation {
+        page = page.child(
+            el().key(format!("text-annotation-target-{suffix}-{page_number}"))
+                .absolute(0.0, 0.0)
+                .size(width, height)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Some(point) = tx.press_point() {
+                        create_text_annotation_at(
+                            s,
+                            pane_kind,
+                            page_number,
+                            point.x,
+                            point.y,
+                            width,
+                            height,
+                        );
+                    }
+                }),
+        );
+    }
+    for (annotation_index, annotation) in page_annotations.iter().enumerate() {
+        if annotation.kind != AnnotationKind::Text {
+            continue;
+        }
+        let Some(x_pdf) = annotation
+            .position
+            .get("x")
+            .and_then(|value| value.as_f64())
+        else {
+            continue;
+        };
+        let Some(y_pdf) = annotation
+            .position
+            .get("y")
+            .and_then(|value| value.as_f64())
+        else {
+            continue;
+        };
+        let x = x_pdf as f32 / page_width.max(1.0) * width;
+        let y = y_pdf as f32 / page_height.max(1.0) * height;
+        page = page.child(
+            el().key(format!(
+                "continuous-text-note-{suffix}-{page_number}-{annotation_index}"
+            ))
+            .absolute((x - 7.0).max(0.0), (y - 7.0).max(0.0))
+            .size(14.0, 14.0)
+            .center()
+            .radius(7.0)
+            .fill(annotation_color(annotation, 0xff))
+            .child(text("T").font(type_::LABEL).color(Color::WHITE)),
+        );
+    }
+    for (annotation_index, (color, rects)) in underline_rects.iter().enumerate() {
+        for (rect_index, rect) in rects.iter().enumerate() {
+            let x = rect[0] / page_width.max(1.0) * width;
+            let y = (rect[1] + rect[3]) / page_height.max(1.0) * height - 2.0;
+            let w = (rect[2] / page_width.max(1.0) * width).max(1.0);
+            page = page.child(
+                el().key(format!(
+                    "continuous-underline-{suffix}-{page_number}-{annotation_index}-{rect_index}"
+                ))
+                .absolute(x, y.max(0.0))
+                .size(w, 2.0)
+                .fill(*color),
+            );
+        }
+    }
+    let frame_key = if is_current {
+        format!("pdf-page-frame-{suffix}")
+    } else {
+        format!("continuous-frame-{suffix}-{page_number}")
+    };
+    el().key(frame_key)
+        .size(width, height)
+        .clip_soft(0.0)
+        .radius(radius::SM)
+        .border(
+            if is_current { 2.0 } else { 1.0 },
+            if is_current { accent } else { border },
+        )
+        .child(page)
+}
+
 fn continuous_pdf_pane_view(
     reader: &ReaderState,
     pane_kind: ReaderPane,
@@ -3919,224 +4142,31 @@ fn continuous_pdf_pane_view(
     let pane = reader.pane(pane_kind);
     let suffix = pane_kind.suffix();
     let active = reader.active_pane == pane_kind;
-    let mut continuous = col()
+    let estimated_height = continuous_page_height(pane, width);
+    let continuous = col()
         .key(format!("continuous-pages-{suffix}"))
         .w(width)
-        .gap(CONTINUOUS_PAGE_GAP);
-    for page_number in 0..pane.page_count {
-        let content = pane.continuous_pages.get(&page_number);
-        let page_width = content
-            .map(|content| content.page_width)
-            .unwrap_or(pane.page_width);
-        let page_height = content
-            .map(|content| content.page_height)
-            .unwrap_or(pane.page_height);
-        let ratio = if page_height > 0.0 {
-            page_width / page_height
-        } else {
-            612.0 / 792.0
-        };
-        let height = width / ratio.max(0.1);
-        let is_current = page_number == pane.page;
-        let page_key = if is_current {
-            format!("pdf-page-{suffix}")
-        } else {
-            format!("continuous-page-{suffix}-{page_number}")
-        };
-        let text_key = if is_current {
-            format!("pdf-text-layer-{suffix}")
-        } else {
-            format!("pdf-text-layer-{suffix}-{page_number}")
-        };
-        let empty = PositionedText::new("", Vec::new()).view_box(page_width, page_height);
-        let positioned = content.map(|content| &content.positioned).unwrap_or(&empty);
-        let bitmap = content.map(|content| &content.bitmap);
-        let page_annotations = reader
-            .document_annotations
-            .iter()
-            .filter(|annotation| annotation.page_label == (page_number + 1).to_string())
-            .cloned()
-            .collect::<Vec<_>>();
-        let (highlights, underline_rects) = annotation_visuals(&page_annotations);
-        let mut page = el()
-            .key(page_key)
-            .size(width, height)
-            .origin(0.0, 0.0)
-            .live_scale(&pane.zoom)
-            .fill(Color::WHITE)
-            .child({
-                let mut layer = positioned_text(positioned)
-                    .key(text_key)
-                    .w_full()
-                    .h_full()
-                    .selection_color(accent.alpha(0.3));
-                for highlight in highlights {
-                    layer = layer.text_highlight(highlight);
-                }
-                if let Some(content) = content {
-                    for range in pdf_search_ranges(&content.page_text, &reader.search.text) {
-                        layer = layer
-                            .text_highlight(TextHighlight::new(range, search_highlight_color()));
-                    }
-                }
-                if reader.ink_tool_active || reader.eraser_tool_active {
-                    let eraser_active = reader.eraser_tool_active;
-                    let tool = if eraser_active { "eraser" } else { "ink" };
-                    let target_key = if is_current {
-                        format!("{tool}-target-{suffix}")
-                    } else {
-                        format!("{tool}-target-{suffix}-{page_number}")
-                    };
-                    el().key(target_key)
-                        .w_full()
-                        .h_full()
-                        .selection_enabled(false)
-                        .cursor(Cursor::Crosshair)
-                        .on_drag(move |s: &mut State, drag, _| {
-                            if eraser_active {
-                                handle_eraser_drag(
-                                    s,
-                                    pane_kind,
-                                    page_number,
-                                    page_width,
-                                    page_height,
-                                    width,
-                                    height,
-                                    drag,
-                                );
-                            } else {
-                                handle_ink_drag(
-                                    s,
-                                    pane_kind,
-                                    page_number,
-                                    page_width,
-                                    page_height,
-                                    width,
-                                    height,
-                                    drag,
-                                );
-                            }
-                        })
-                        .child(layer)
-                } else {
-                    layer
-                }
-            });
-        if let Some(bitmap) = bitmap {
-            page = page.pixels(bitmap);
-        } else {
-            page = page.child(
-                text(format!("Rendering page {}…", page_number + 1))
-                    .font(type_::LABEL)
-                    .color(secondary),
-            );
-        }
-        if let Some(shape) = ink_overlay_shape(
-            reader,
-            pane_kind,
-            page_number,
-            &page_annotations,
-            page_width,
-            page_height,
-            width,
-            height,
-        ) {
-            let overlay_key = if is_current {
-                format!("ink-overlay-{suffix}")
-            } else {
-                format!("ink-overlay-{suffix}-{page_number}")
-            };
-            page = page.child(
-                canvas(shape)
-                    .key(overlay_key)
-                    .absolute(0.0, 0.0)
-                    .size(width, height),
-            );
-        }
-        if reader.placing_text_annotation {
-            page = page.child(
-                el().key(format!("text-annotation-target-{suffix}-{page_number}"))
-                    .absolute(0.0, 0.0)
-                    .size(width, height)
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        if let Some(point) = tx.press_point() {
-                            create_text_annotation_at(
-                                s,
-                                pane_kind,
-                                page_number,
-                                point.x,
-                                point.y,
-                                width,
-                                height,
-                            );
-                        }
-                    }),
-            );
-        }
-        for (annotation_index, annotation) in page_annotations.iter().enumerate() {
-            if annotation.kind != AnnotationKind::Text {
-                continue;
-            }
-            let Some(x_pdf) = annotation
-                .position
-                .get("x")
-                .and_then(|value| value.as_f64())
-            else {
-                continue;
-            };
-            let Some(y_pdf) = annotation
-                .position
-                .get("y")
-                .and_then(|value| value.as_f64())
-            else {
-                continue;
-            };
-            let x = x_pdf as f32 / page_width.max(1.0) * width;
-            let y = y_pdf as f32 / page_height.max(1.0) * height;
-            page = page.child(
-                el().key(format!(
-                    "continuous-text-note-{suffix}-{page_number}-{annotation_index}"
-                ))
-                .absolute((x - 7.0).max(0.0), (y - 7.0).max(0.0))
-                .size(14.0, 14.0)
-                .center()
-                .radius(7.0)
-                .fill(annotation_color(annotation, 0xff))
-                .child(text("T").font(type_::LABEL).color(Color::WHITE)),
-            );
-        }
-        for (annotation_index, (color, rects)) in underline_rects.iter().enumerate() {
-            for (rect_index, rect) in rects.iter().enumerate() {
-                let x = rect[0] / page_width.max(1.0) * width;
-                let y = (rect[1] + rect[3]) / page_height.max(1.0) * height - 2.0;
-                let w = (rect[2] / page_width.max(1.0) * width).max(1.0);
-                page = page.child(
-                    el().key(format!(
-                        "continuous-underline-{suffix}-{page_number}-{annotation_index}-{rect_index}"
-                    ))
-                    .absolute(x, y.max(0.0))
-                    .size(w, 2.0)
-                    .fill(*color),
-                );
-            }
-        }
-        let frame_key = if is_current {
-            format!("pdf-page-frame-{suffix}")
-        } else {
-            format!("continuous-frame-{suffix}-{page_number}")
-        };
-        continuous = continuous.child(
-            el().key(frame_key)
-                .size(width, height)
-                .clip_soft(0.0)
-                .radius(radius::SM)
-                .border(
-                    if is_current { 2.0 } else { 1.0 },
-                    if is_current { accent } else { border },
+        .gap(CONTINUOUS_PAGE_GAP)
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            pane.page_count as usize,
+            estimated_height,
+            move |_: &State, page_index| format!("continuous-page-{suffix}-{page_index}").into(),
+            move |s: &State, page_index| {
+                let Some(reader) = s.reader.as_ref() else {
+                    return el();
+                };
+                continuous_pdf_page_view(
+                    reader,
+                    pane_kind,
+                    page_index as u32,
+                    width,
+                    accent,
+                    secondary,
+                    border,
                 )
-                .child(page),
+            },
         );
-    }
 
     col()
         .key(format!("pdf-pane-{suffix}"))
@@ -9043,27 +9073,40 @@ fn continuous_display_width(reader: &ReaderState) -> f32 {
     }
 }
 
-fn continuous_page_height(pane: &PdfPaneState, width: f32) -> f32 {
-    let ratio = if pane.page_height > 0.0 {
-        pane.page_width / pane.page_height
+fn continuous_page_height_for(pane: &PdfPaneState, page: u32, width: f32) -> f32 {
+    let content = pane.continuous_pages.get(&page);
+    let page_width = content
+        .map(|content| content.page_width)
+        .unwrap_or(pane.page_width);
+    let page_height = content
+        .map(|content| content.page_height)
+        .unwrap_or(pane.page_height);
+    let ratio = if page_height > 0.0 {
+        page_width / page_height
     } else {
         612.0 / 792.0
     };
     width / ratio.max(0.1)
 }
 
+fn continuous_page_height(pane: &PdfPaneState, width: f32) -> f32 {
+    continuous_page_height_for(pane, pane.page, width)
+}
+
 fn continuous_page_at_offset(pane: &PdfPaneState, width: f32, offset: f32) -> u32 {
     if pane.page_count == 0 {
         return 0;
     }
-    let stride = continuous_page_height(pane, width) + CONTINUOUS_PAGE_GAP;
     let content_offset = (offset - CONTINUOUS_TOP_PADDING).max(0.0);
-    (((content_offset + stride * 0.45) / stride).floor().max(0.0) as u32).min(pane.page_count - 1)
-}
-
-fn continuous_offset_for_page(pane: &PdfPaneState, width: f32, page: u32) -> f32 {
-    let stride = continuous_page_height(pane, width) + CONTINUOUS_PAGE_GAP;
-    CONTINUOUS_TOP_PADDING + page as f32 * stride
+    let mut top = 0.0;
+    for page in 0..pane.page_count {
+        let stride = continuous_page_height_for(pane, page, width) + CONTINUOUS_PAGE_GAP;
+        if content_offset < top + stride * 0.55 {
+            return page;
+        }
+        top += stride;
+    }
+    pane.page_count - 1
 }
 
 fn copy_continuous_page_into_pane(pane: &mut PdfPaneState, page: u32) -> bool {
@@ -9118,9 +9161,9 @@ fn sync_continuous_scroll(s: &mut State, tx: &mut Tx) -> bool {
         if let Some(reader) = s.reader.as_mut() {
             for (pane_kind, page) in programmatic {
                 let pane = reader.pane_mut(pane_kind);
-                let y = continuous_offset_for_page(pane, width, page);
                 pane.scroll_synced_page = Some(page);
-                tx.scroll_to_instant("reader-viewport", 0.0, y);
+                let key = format!("continuous-page-{}-{page}", pane_kind.suffix());
+                tx.scroll_key_to(&key, 0.0);
                 changed = true;
             }
         }
@@ -12123,7 +12166,8 @@ second"
             },
         );
         let width = continuous_display_width(&reader);
-        let target = continuous_offset_for_page(&reader.primary, width, 1);
+        let target = CONTINUOUS_TOP_PADDING
+            + (continuous_page_height(&reader.primary, width) + CONTINUOUS_PAGE_GAP);
         reader.continuous_scroll_offset.set(target);
         reader.continuous_scroll_source.set(1.0);
         state.reader = Some(reader);
@@ -12139,6 +12183,70 @@ second"
     }
 
     #[test]
+    fn continuous_scroll_offset_uses_variable_page_heights() {
+        let mut pane = PdfPaneState::default();
+        pane.page_count = 200;
+        pane.page_width = 612.0;
+        pane.page_height = 792.0;
+        let width = 612.0;
+        let mut offset = CONTINUOUS_TOP_PADDING;
+        for page in 0..100 {
+            pane.continuous_pages.insert(
+                page,
+                ContinuousPdfPage {
+                    bitmap: Pixels::new(),
+                    positioned: PositionedText::new("", Vec::new()),
+                    page_text: String::new(),
+                    glyphs: vec![],
+                    page_width: 6120.0,
+                    page_height: 792.0,
+                },
+            );
+            offset += continuous_page_height_for(&pane, page, width) + CONTINUOUS_PAGE_GAP;
+        }
+        assert_eq!(continuous_page_at_offset(&pane, width, offset + 1.0), 100);
+    }
+
+    #[test]
+    fn continuous_navigation_reaches_virtualized_variable_height_pages() {
+        let mut state = State::default();
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.primary.loading = false;
+        reader.primary.page_count = 200;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        for page in 0..100 {
+            reader.primary.continuous_pages.insert(
+                page,
+                ContinuousPdfPage {
+                    bitmap: Pixels::new(),
+                    positioned: PositionedText::new("", Vec::new()),
+                    page_text: String::new(),
+                    glyphs: vec![],
+                    page_width: 6120.0,
+                    page_height: 792.0,
+                },
+            );
+        }
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for _ in 0..8 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.find("continuous-page-primary-100").is_none());
+        rt.update(|s, tx| {
+            go_to_reader_page(s, 100);
+            sync_continuous_scroll(s, tx);
+        });
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.reader.as_ref().unwrap().primary.page, 100);
+        assert!(rt.find("continuous-page-primary-100").is_some());
+    }
+
+    #[test]
     fn continuous_scroll_mode_control_and_page_stack_are_structurally_present() {
         let mut state = State::default();
         let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
@@ -12147,6 +12255,9 @@ second"
         state.reader = Some(reader);
         let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
         rt.frame(0.0);
+        for _ in 0..8 {
+            rt.frame(1.0 / 60.0);
+        }
         assert!(rt.find("reader-scroll-mode").is_some());
         assert!(rt.find("continuous-pages-primary").is_some());
         assert!(rt.find("continuous-page-primary-1").is_some());
@@ -12161,6 +12272,29 @@ second"
         );
         assert!(rt.find("continuous-pages-primary").is_none());
         assert!(rt.find("pdf-page-primary").is_some());
+    }
+
+    #[test]
+    fn continuous_pdf_pages_virtualize_large_documents() {
+        let mut state = State::default();
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.primary.loading = false;
+        reader.primary.page_count = 500;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for _ in 0..8 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.find("pdf-page-primary").is_some());
+        assert!(rt.find("continuous-page-primary-499").is_none());
+        assert!(
+            rt.stats.layout_nodes < 2_000,
+            "500-page continuous reader should virtualize page nodes: {}",
+            rt.stats.layout_nodes
+        );
     }
 
     #[test]

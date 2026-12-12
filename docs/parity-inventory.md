@@ -92,7 +92,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 
 | Area | Behavior | Status |
 | --- | --- | --- |
-| Rendering | Pages render asynchronously through latest-wins background work, and continuous mode incrementally prefetches a bounded nearby-page window through the byte-budgeted cache; large-document virtualization remains inventory | scenario |
+| Rendering | Pages render asynchronously through latest-wins background work, continuous mode incrementally prefetches a bounded nearby-page window through the byte-budgeted cache, and large documents virtualize page frames while key-based navigation reaches unmounted variable-height pages | scenario |
 | Zoom | Toolbar and command-key zoom in/out/reset preserve per-attachment state; fit width, fit page, actual size and smooth focal trackpad zoom remain inventory | scenario |
 | Scrolling | Continuous vertical scrolling and single-page mode persist per attachment, scroll position synchronizes the current page, and keyboard navigation programmatically reveals pages; fully independent split-pane scroll physics and mixed-size page-offset precision remain inventory | scenario |
 | Text layer | Selection, copying and search align with rendered glyphs | inventory |
