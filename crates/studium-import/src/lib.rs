@@ -30,6 +30,8 @@ pub enum PdfImportOutcome {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
+    #[error("fetch failed: {0}")]
+    Fetch(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -138,6 +140,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn extracts_highwire_metadata() {
+        let html = r#"<html><head>
+<meta name="citation_title" content="Memory safety in practice">
+<meta name="citation_author" content="Ada Lovelace">
+<meta name="citation_author" content="Alan Turing">
+<meta name="citation_doi" content="10.1234/test">
+<meta name="citation_journal_title" content="Systems Journal">
+<meta name="citation_publication_date" content="2024-01-15">
+<meta name="citation_pdf_url" content="https://example.com/paper.pdf">
+<meta name='citation_abstract' content='An abstract with &amp; entities'>
+</head><body>page</body></html>"#;
+        let meta = extract_webpage_metadata(html);
+        assert_eq!(meta.title.as_deref(), Some("Memory safety in practice"));
+        assert_eq!(meta.authors, vec!["Ada Lovelace", "Alan Turing"]);
+        assert_eq!(meta.doi.as_deref(), Some("10.1234/test"));
+        assert_eq!(meta.journal.as_deref(), Some("Systems Journal"));
+        assert_eq!(
+            meta.pdf_url.as_deref(),
+            Some("https://example.com/paper.pdf")
+        );
+        assert_eq!(
+            meta.abstract_text.as_deref(),
+            Some("An abstract with & entities")
+        );
+        assert_eq!(meta.kind, Some(ItemKind::JournalArticle));
+    }
+
+    #[test]
+    fn falls_back_to_dublin_core_and_opengraph() {
+        let html = r#"<html><head>
+<meta property="og:title" content="OG page">
+<meta name="dc.creator" content="Grace Hopper">
+<meta name="dc.description" content="DC abstract">
+</head></html>"#;
+        let meta = extract_webpage_metadata(html);
+        assert_eq!(meta.title.as_deref(), Some("OG page"));
+        assert_eq!(meta.authors, vec!["Grace Hopper"]);
+        assert_eq!(meta.abstract_text.as_deref(), Some("DC abstract"));
+        assert_eq!(meta.kind, None, "plain webpages stay webpages");
+    }
+
+    #[test]
+    fn builds_items_from_metadata() {
+        let meta = WebpageMetadata {
+            title: Some("Paper".into()),
+            authors: vec!["Ada Lovelace".into()],
+            doi: Some("10.1/x".into()),
+            journal: None,
+            date: Some("2024".into()),
+            pdf_url: None,
+            abstract_text: None,
+            kind: Some(ItemKind::JournalArticle),
+        };
+        let item = item_from_webpage_metadata(LibraryId::new(), "https://x", &meta).unwrap();
+        assert_eq!(item.kind, ItemKind::JournalArticle);
+        assert_eq!(item.creators.len(), 1);
+        assert_eq!(item.creators[0].name.display(), "Lovelace, Ada");
+    }
+
+    #[test]
     fn import_persists_parent_child_and_detects_duplicate() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../studium-pdf/tests/fixtures/text.pdf");
@@ -167,4 +229,215 @@ mod tests {
             PdfImportOutcome::Duplicate { .. }
         ));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Webpage metadata import (HighWire citation_*, Dublin Core, Open Graph)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WebpageMetadata {
+    pub title: Option<String>,
+    pub authors: Vec<String>,
+    pub doi: Option<String>,
+    pub journal: Option<String>,
+    pub date: Option<String>,
+    pub pdf_url: Option<String>,
+    pub abstract_text: Option<String>,
+    pub kind: Option<ItemKind>,
+}
+
+/// Parse HTML attributes from a tag body into (lowercased name, value) pairs,
+/// handling single/double quotes and attribute order.
+fn parse_attributes(tag: &str) -> Vec<(String, String)> {
+    let mut attrs = Vec::new();
+    let bytes = tag.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'>' || bytes[i] == b'/' {
+            break;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i] != b'=' && !(bytes[i] as char).is_whitespace() {
+            i += 1;
+        }
+        let name = tag[start..i].to_lowercase();
+        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            if !name.is_empty() {
+                attrs.push((name, String::new()));
+            }
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let quote = bytes[i];
+        if quote == b'"' || quote == b'\'' {
+            i += 1;
+            let value_start = i;
+            while i < bytes.len() && bytes[i] != quote {
+                i += 1;
+            }
+            attrs.push((name, tag[value_start..i].to_string()));
+            i += 1;
+        } else {
+            let value_start = i;
+            while i < bytes.len() && !(bytes[i] as char).is_whitespace() && bytes[i] != b'>' {
+                i += 1;
+            }
+            attrs.push((name, tag[value_start..i].to_string()));
+        }
+    }
+    attrs
+}
+
+fn decode_entities(text: &str) -> String {
+    text.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&#x27;", "'")
+}
+
+/// Extract bibliographic metadata from a webpage's HTML head. HighWire
+/// `citation_*` tags win, Dublin Core and Open Graph fill gaps.
+pub fn extract_webpage_metadata(html: &str) -> WebpageMetadata {
+    let mut meta = WebpageMetadata::default();
+    let mut og_title = None::<String>;
+    let mut dc = std::collections::BTreeMap::<String, Vec<String>>::new();
+    let mut citation = std::collections::BTreeMap::<String, Vec<String>>::new();
+
+    let lower = html.to_lowercase();
+    let mut search_from = 0usize;
+    while let Some(offset) = lower[search_from..].find("<meta") {
+        let start = search_from + offset;
+        let Some(end_offset) = lower[start..].find('>') else {
+            break;
+        };
+        let tag = &html[start..start + end_offset + 1];
+        search_from = start + end_offset + 1;
+        let attrs = parse_attributes(&tag[5..tag.len().saturating_sub(1)]);
+        let get = |key: &str| {
+            attrs
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| decode_entities(value))
+        };
+        let name = get("name").unwrap_or_default().to_lowercase();
+        let property = get("property").unwrap_or_default().to_lowercase();
+        let content = get("content").unwrap_or_default();
+        if content.is_empty() {
+            continue;
+        }
+        if let Some(key) = name.strip_prefix("citation_") {
+            citation
+                .entry(key.to_string())
+                .or_default()
+                .push(content.clone());
+        } else if let Some(key) = name.strip_prefix("dc.") {
+            dc.entry(key.to_string()).or_default().push(content.clone());
+        } else if property == "og:title" {
+            og_title = Some(content.clone());
+        }
+    }
+
+    let first = |key: &str| citation.get(key).and_then(|values| values.first()).cloned();
+    meta.title = first("title").or_else(|| {
+        dc.get("title")
+            .and_then(|values| values.first())
+            .cloned()
+            .or(og_title)
+    });
+    meta.authors = citation
+        .get("author")
+        .cloned()
+        .unwrap_or_else(|| dc.get("creator").cloned().unwrap_or_default());
+    meta.doi = first("doi");
+    meta.journal = first("journal_title").or_else(|| first("conference_title"));
+    meta.date = first("publication_date")
+        .or_else(|| first("online_date"))
+        .or_else(|| first("date"));
+    meta.pdf_url = first("pdf_url");
+    meta.abstract_text = first("abstract").or_else(|| {
+        dc.get("description")
+            .and_then(|values| values.first())
+            .cloned()
+    });
+    if first("journal_title").is_some() || first("doi").is_some() {
+        meta.kind = Some(ItemKind::JournalArticle);
+    }
+    meta
+}
+
+/// Split a display name into (first, last) using the final whitespace boundary.
+fn split_full_name(name: &str) -> studium_core::CreatorName {
+    let trimmed = name.trim();
+    match trimmed.rsplit_once(char::is_whitespace) {
+        Some((first, last)) if !first.trim().is_empty() => studium_core::CreatorName::Person {
+            first: first.trim().to_string(),
+            last: last.trim().to_string(),
+        },
+        _ => studium_core::CreatorName::Person {
+            first: String::new(),
+            last: trimmed.to_string(),
+        },
+    }
+}
+
+/// Build a library item from extracted webpage metadata.
+pub fn item_from_webpage_metadata(
+    library: LibraryId,
+    url: &str,
+    meta: &WebpageMetadata,
+) -> studium_core::Result<Item> {
+    let mut item = Item::new(library, meta.kind.unwrap_or(ItemKind::Webpage));
+    if let Some(title) = &meta.title {
+        item.set_field("title", title.clone())?;
+    } else {
+        item.set_field("title", url.to_string())?;
+    }
+    item.set_field("url", url.to_string())?;
+    if let Some(doi) = &meta.doi {
+        item.set_field("DOI", doi.clone())?;
+    }
+    if let Some(journal) = &meta.journal {
+        item.set_field("publication", journal.clone())?;
+    }
+    if let Some(date) = &meta.date {
+        item.set_field("date", date.clone())?;
+    }
+    if let Some(abstract_text) = &meta.abstract_text {
+        item.set_field("abstract", abstract_text.clone())?;
+    }
+    for (order, author) in meta.authors.iter().enumerate() {
+        item.creators.push(studium_core::Creator {
+            name: split_full_name(author),
+            role: studium_core::CreatorRole::Author,
+            order: order as u32,
+        });
+    }
+    Ok(item)
+}
+
+/// Fetch a webpage and extract its bibliographic metadata.
+pub fn fetch_webpage_metadata(url: &str) -> Result<WebpageMetadata, ImportError> {
+    let body = ureq::get(url)
+        .call()
+        .map_err(|error| ImportError::Fetch(error.to_string()))?
+        .into_body()
+        .read_to_string()
+        .map_err(|error| ImportError::Fetch(error.to_string()))?;
+    Ok(extract_webpage_metadata(&body))
 }

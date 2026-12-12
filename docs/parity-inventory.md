@@ -129,7 +129,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Folder import | CLI folder import creates parent/child PDF structures, indexes extracted text and avoids duplicates; native multi-file picking and PDF drag-and-drop import batches atomically per file; metadata extraction and folder picking remain inventory | scenario |
 | Clipboard import | Supported bibliographic text imports from clipboard | inventory |
 | Identifier lookup | DOI, PMID and arXiv identifiers fetch OpenAlex metadata asynchronously in the shell and through the CLI with duplicate detection; ISBN and general URL identifiers remain inventory | scenario |
-| Web translation | Browser/page metadata import preserves translator extensibility concept without relying on legacy runtime | inventory |
+| Web translation | HighWire citation_*, Dublin Core and Open Graph metadata extract into typed items through CLI import-url and the native identifier input accepting URLs, with duplicate-URL detection; site-specific translator breadth and automatic PDF attachment download remain inventory | partial |
 | PDF metadata | Title, author, DOI and references are extracted conservatively with provenance | inventory |
 | Errors | Malformed input reports actionable errors and never partially commits silent corruption | inventory |
 

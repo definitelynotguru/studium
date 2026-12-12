@@ -50,6 +50,11 @@ enum Commands {
         /// File or directory to import
         path: PathBuf,
     },
+    /// Import a webpage by URL, extracting embedded citation metadata
+    ImportUrl {
+        /// Webpage URL
+        url: String,
+    },
     /// Search the local library
     Search {
         /// Quick search text; optional when --clause is used
@@ -606,6 +611,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     match cli.command {
         Commands::Import { path } => import_path(&mut store, library, &path)?,
+        Commands::ImportUrl { url } => {
+            let meta = studium_import::fetch_webpage_metadata(&url)
+                .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;
+            let item = studium_import::item_from_webpage_metadata(library, &url, &meta)
+                .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;
+            let title = item
+                .fields
+                .get("title")
+                .map(|v| v.as_text())
+                .unwrap_or_default();
+            store.apply(LibraryCommand::CreateItem { item: item.clone() })?;
+            println!("Imported '{}' as {}", title, item.id);
+            if let Some(pdf_url) = &meta.pdf_url {
+                println!("PDF available at {pdf_url}");
+            }
+        }
         Commands::Search {
             query,
             clauses,

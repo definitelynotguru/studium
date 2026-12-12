@@ -183,6 +183,7 @@ struct State {
     rotating_pdf: bool,
     enrichment_results: Latest<Result<ItemEnrichment, String>>,
     identifier_lookup_results: Latest<Result<ExternalWork, String>>,
+    webpage_import_results: Latest<Result<(String, studium_import::WebpageMetadata), String>>,
     enriching_item: Option<ItemId>,
     graph_nodes: Vec<GraphNodeView>,
     selected_graph_edges: Vec<GraphEdge>,
@@ -722,6 +723,7 @@ impl State {
             rotating_pdf: false,
             enrichment_results: Latest::default(),
             identifier_lookup_results: Latest::default(),
+            webpage_import_results: Latest::default(),
             enriching_item: None,
             graph_nodes: Vec::new(),
             selected_graph_edges: Vec::new(),
@@ -3281,7 +3283,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     let identifier_input = text_input(&s.identifier_input, type_::BODY)
         .key("identifier-input")
         .label("Lookup item by identifier")
-        .placeholder("DOI/PMID/arXiv", t.text_secondary)
+        .placeholder("DOI/PMID/arXiv/URL", t.text_secondary)
         .single_line()
         .color(t.text)
         .w(150.0)
@@ -6504,10 +6506,33 @@ fn apply_pdf_selection(
     }
 }
 
+fn state_library_id(s: &State) -> Option<studium_core::LibraryId> {
+    s.items
+        .first()
+        .map(|item| item.library_id)
+        .or_else(|| {
+            s.collections
+                .first()
+                .map(|collection| collection.library_id)
+        })
+        .or_else(|| s.saved_searches.first().map(|search| search.library_id))
+        .or_else(|| s.feeds.first().map(|feed| feed.library_id))
+        .or_else(|| open_store(s).and_then(|store| store.ensure_library("My Library").ok()))
+}
+
 fn request_identifier_lookup(s: &mut State) {
     let identifier = s.identifier_input.text.trim().to_owned();
     if identifier.is_empty() {
         s.status = "Enter a DOI, PMID, or arXiv id before lookup".to_owned();
+        return;
+    }
+    if identifier.starts_with("http://") || identifier.starts_with("https://") {
+        s.status = format!("Importing webpage {identifier}…");
+        s.webpage_import_results.request(identifier.clone(), |url| {
+            studium_import::fetch_webpage_metadata(&url)
+                .map(|meta| (url, meta))
+                .map_err(|error| error.to_string())
+        });
         return;
     }
     s.status = format!("Looking up {identifier}…");
@@ -6515,6 +6540,61 @@ fn request_identifier_lookup(s: &mut State) {
         .request(identifier, |identifier| {
             lookup_identifier_background(identifier)
         });
+}
+
+fn apply_webpage_import(
+    s: &mut State,
+    result: Result<(String, studium_import::WebpageMetadata), String>,
+) -> bool {
+    let (url, meta) = match result {
+        Ok(pair) => pair,
+        Err(error) => {
+            s.status = format!("Webpage import failed: {error}");
+            return true;
+        }
+    };
+    if let Some(existing) = s.items.iter().find(|item| {
+        item.fields
+            .get("url")
+            .map(|value| value.as_text() == url)
+            .unwrap_or(false)
+    }) {
+        s.status = format!("'{}' is already in the library", existing.title());
+        return true;
+    }
+    let Some(library_id) = state_library_id(s) else {
+        s.status = "Could not determine library for webpage import".to_owned();
+        return true;
+    };
+    let item = match studium_import::item_from_webpage_metadata(library_id, &url, &meta) {
+        Ok(item) => item,
+        Err(error) => {
+            s.status = format!("Webpage metadata was invalid: {error}");
+            return true;
+        }
+    };
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library".to_owned();
+        return true;
+    };
+    if store
+        .apply(studium_core::LibraryCommand::CreateItem { item: item.clone() })
+        .is_err()
+    {
+        s.status = "Could not save webpage item".to_owned();
+        return true;
+    }
+    let title = item.title();
+    s.items.insert(0, item);
+    s.selected = 0;
+    s.selected_workspace = None;
+    s.selected_collection = None;
+    s.selected_saved_search = None;
+    s.special_view = None;
+    s.identifier_input = TextEdit::default();
+    s.refresh_graph_context();
+    s.status = format!("Imported '{title}' from webpage");
+    true
 }
 
 fn lookup_identifier_background(identifier: String) -> Result<ExternalWork, String> {
@@ -6639,17 +6719,7 @@ fn apply_identifier_lookup(s: &mut State, result: Result<ExternalWork, String>) 
             return true;
         }
     }
-    let Some(library_id) = s
-        .items
-        .first()
-        .map(|item| item.library_id)
-        .or_else(|| {
-            s.collections
-                .first()
-                .map(|collection| collection.library_id)
-        })
-        .or_else(|| s.saved_searches.first().map(|search| search.library_id))
-    else {
+    let Some(library_id) = state_library_id(s) else {
         s.status = "Could not determine library for identifier import".to_owned();
         return true;
     };
@@ -13053,6 +13123,10 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     if let Some(result) = identifier_lookup {
         changed |= apply_identifier_lookup(s, result);
     }
+    let webpage_import = s.webpage_import_results.take();
+    if let Some(result) = webpage_import {
+        changed |= apply_webpage_import(s, result);
+    }
     if let Some(result) = pdf_import {
         changed |= apply_pdf_import_results(s, result);
     }
@@ -18812,6 +18886,57 @@ second"
             "cleared selection exports the whole library"
         );
         let _ = std::fs::remove_file(&export_path);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn webpage_import_creates_items_with_metadata() {
+        let (path, mut state) = isolated_test_state("webpage-import");
+        let meta = studium_import::WebpageMetadata {
+            title: Some("Web paper".into()),
+            authors: vec!["Ada Lovelace".into()],
+            doi: Some("10.1/web".into()),
+            journal: Some("Web journal".into()),
+            date: Some("2024".into()),
+            pdf_url: None,
+            abstract_text: None,
+            kind: Some(ItemKind::JournalArticle),
+        };
+        assert!(apply_webpage_import(
+            &mut state,
+            Ok(("https://example.com/paper".to_owned(), meta)),
+        ));
+        assert_eq!(state.items.len(), 1, "import creates the item");
+        assert_eq!(
+            state.items[0]
+                .fields
+                .get("title")
+                .map(|v| v.as_text())
+                .as_deref(),
+            Some("Web paper")
+        );
+        assert_eq!(state.items[0].creators.len(), 1);
+        {
+            let store = Store::open(&path).unwrap();
+            let stored = store.item(state.items[0].id).unwrap().unwrap();
+            assert_eq!(
+                stored.fields.get("url").map(|v| v.as_text()).as_deref(),
+                Some("https://example.com/paper"),
+                "url persists"
+            );
+        }
+
+        // duplicate url rejected
+        let meta2 = studium_import::WebpageMetadata {
+            title: Some("Same page".into()),
+            ..Default::default()
+        };
+        apply_webpage_import(
+            &mut state,
+            Ok(("https://example.com/paper".to_owned(), meta2)),
+        );
+        assert_eq!(state.items.len(), 1, "duplicate urls do not re-import");
+        assert!(state.status.contains("already in the library"));
         let _ = std::fs::remove_file(&path);
     }
 

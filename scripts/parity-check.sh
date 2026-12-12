@@ -286,6 +286,28 @@ else
   echo "[parity] skipping local API smoke check; curl is not installed"
 fi
 
+# --- webpage metadata import ---
+if command -v python3 >/dev/null 2>&1; then
+  WEB_DIR=$(mktemp -d /tmp/studium-web.XXXXXX)
+  cat > "$WEB_DIR/paper.html" <<'HTML'
+<html><head>
+<meta name="citation_title" content="Parity web paper">
+<meta name="citation_author" content="Ada Lovelace">
+<meta name="citation_doi" content="10.9999/parity">
+<meta name="citation_journal_title" content="Parity Journal">
+</head><body>paper</body></html>
+HTML
+  python3 -m http.server 18933 --directory "$WEB_DIR" >/dev/null 2>&1 &
+  WEB_SERVER_PID=$!
+  sleep 1
+  out=$($BIN --db "$DB" import-url http://127.0.0.1:18933/paper.html)
+  need "$out" "Imported 'Parity web paper'" "webpage metadata import"
+  results=$($BIN --db "$DB" search "Parity web paper")
+  need "$results" "Parity web paper" "webpage import searchable"
+  kill "$WEB_SERVER_PID" 2>/dev/null || true
+  rm -rf "$WEB_DIR"
+fi
+
 # --- feed subscription lifecycle ---
 FEED_DIR=$(mktemp -d /tmp/studium-feed.XXXXXX)
 cat > "$FEED_DIR/feed.xml" <<'XML'
