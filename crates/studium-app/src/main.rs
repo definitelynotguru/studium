@@ -4461,6 +4461,16 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             stick_bottom: false,
         })
         .scroll_xy()
+        .on_magnify(|s: &mut State, event, _| {
+            let factor = (1.0 + event.delta).clamp(0.25, 4.0);
+            let zoom = s
+                .reader
+                .as_ref()
+                .map(|reader| reader.active().zoom.get() * factor)
+                .unwrap_or(1.0);
+            set_active_reader_zoom(s, zoom);
+            true
+        })
         .on_scroll_offset(move |pos: rune::ScrollPos| {
             continuous_scroll_offset.set(pos.offset[1]);
             continuous_scroll_source.set(match pos.source {
@@ -17761,6 +17771,56 @@ second"
         assert!(
             !rt.state.status.contains("rash"),
             "no destructive action ran"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn pinch_magnify_zooms_reader_viewport() {
+        let (path, mut state) = isolated_test_state("pinch-zoom");
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.primary.loading = false;
+        reader.primary.page_count = 1;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let viewport = rt.find("reader-viewport").expect("viewport");
+        rt.magnify_event(
+            rune::MagnifyEvent::new(0.0)
+                .at(viewport.0, viewport.1)
+                .phase(rune::GesturePhase::Began),
+        );
+        rt.frame(1.0 / 60.0);
+        rt.magnify_event(
+            rune::MagnifyEvent::new(0.5)
+                .at(viewport.0, viewport.1)
+                .phase(rune::GesturePhase::Moved),
+        );
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.reader.as_ref().unwrap().primary.zoom.get(),
+            1.5,
+            "pinch multiplies the active zoom"
+        );
+        rt.magnify_event(
+            rune::MagnifyEvent::new(0.5)
+                .at(viewport.0, viewport.1)
+                .phase(rune::GesturePhase::Moved),
+        );
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.reader.as_ref().unwrap().primary.zoom.get(), 2.25);
+        rt.magnify_event(
+            rune::MagnifyEvent::new(-0.9)
+                .at(viewport.0, viewport.1)
+                .phase(rune::GesturePhase::Moved),
+        );
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.reader.as_ref().unwrap().primary.zoom.get() >= 0.5,
+            "zoom clamps at the lower bound: {}",
+            rt.state.reader.as_ref().unwrap().primary.zoom.get()
         );
         let _ = std::fs::remove_file(&path);
     }
