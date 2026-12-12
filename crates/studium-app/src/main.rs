@@ -4121,6 +4121,27 @@ fn kind_badge(kind: &ItemKind) -> (&'static str, &'static str) {
     (PALETTE[index].0, PALETTE[index].1)
 }
 
+/// The file an item row drags out to the OS: the attachment's own file for
+/// attachment rows, or the first file-backed child attachment for bibliographic rows.
+fn drag_out_file_for_item(s: &State, item_id: ItemId) -> Option<std::path::PathBuf> {
+    let item = s.items.iter().find(|item| item.id == item_id)?;
+    let store = open_store(s)?;
+    let attachments = if item.kind == ItemKind::Attachment {
+        store
+            .attachment_by_item_id(item_id)
+            .ok()
+            .flatten()
+            .into_iter()
+            .collect::<Vec<_>>()
+    } else {
+        store.attachments_for_item(item_id).unwrap_or_default()
+    };
+    attachments
+        .into_iter()
+        .map(|attachment| std::path::PathBuf::from(attachment.path))
+        .find(|path| path.is_file())
+}
+
 fn library_row_view(
     s: &State,
     library_row: LibraryRow,
@@ -4208,6 +4229,9 @@ fn library_row_view(
             if let Some(dragged) = payload.downcast_ref::<ItemId>() {
                 drop_child_on_item(s, *dragged, item_index);
             }
+        })
+        .drag_out(move |s: &State| {
+            drag_out_file_for_item(s, item_id).map(|path| rune::DragItem::new().file(path))
         });
     if library_row.has_children {
         row_content = row_content.child(
@@ -21799,6 +21823,53 @@ second"
         });
         rt.frame(0.1);
         assert!(rt.find_by_role("button", "Move 2 items to trash").is_ok());
+    }
+
+    #[test]
+    fn drag_out_resolves_files_for_attachments_and_parents() {
+        let (path, mut state) = isolated_test_state("drag-out");
+        let library = studium_core::LibraryId::new();
+        let file = std::env::temp_dir().join(format!("studium-dragout-{}.pdf", std::process::id()));
+        std::fs::write(&file, b"%PDF-1.4 fake").unwrap();
+        let mut parent = Item::new(library, ItemKind::JournalArticle);
+        parent.set_field("title", "Paper").unwrap();
+        let parent_id = parent.id;
+        let mut attachment_item = Item::new(library, ItemKind::Attachment);
+        attachment_item.set_field("title", "paper.pdf").unwrap();
+        let attachment_item_id = attachment_item.id;
+        let attachment = studium_core::Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: attachment_item_id,
+            parent_item_id: Some(parent_id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "application/pdf".to_owned(),
+            path: file.to_string_lossy().into_owned(),
+            content_hash: None,
+            title: "paper.pdf".to_owned(),
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store
+                .create_attachment(&parent, &attachment_item, &attachment)
+                .unwrap();
+        }
+        state.items = vec![parent, attachment_item];
+        // attachment rows drag out their own file
+        assert_eq!(
+            drag_out_file_for_item(&state, attachment_item_id),
+            Some(file.clone()),
+            "attachment rows resolve their backing file"
+        );
+        // bibliographic rows resolve their first file-backed child
+        assert_eq!(
+            drag_out_file_for_item(&state, parent_id),
+            Some(file.clone()),
+            "parent rows resolve the child attachment file"
+        );
+        // missing files do not drag out
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(drag_out_file_for_item(&state, parent_id), None);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
