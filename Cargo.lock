@@ -4410,6 +4410,7 @@ version = "0.1.0"
 dependencies = [
  "lopdf",
  "pdfium-render",
+ "sha2",
 ]
 
 [[package]]

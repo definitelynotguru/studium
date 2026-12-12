@@ -186,3 +186,13 @@ A golden image is evidence, not the specification. The structural keys and behav
 - `identifier-input` — compact DOI/PMID/arXiv entry in the library toolbar.
 - `identifier-lookup` — starts asynchronous metadata lookup without blocking library interaction.
 - Successful imports select the new collected item; repeated DOI imports report duplication instead of creating copies.
+
+## Bitmap regression goldens
+
+`crates/studium-pdf/tests/golden/` stores SHA-256 digests of committed reference renders (`rendered_pages_match_committed_goldens_when_engine_is_available` in `crates/studium-pdf/tests/pdfium.rs`). The test renders fixture pages through real PDFium at fixed widths and fails when output diverges. When a rendering change is intentional, regenerate with:
+
+```
+STUDIUM_UPDATE_GOLDENS=1 STUDIUM_PDFIUM_LIBRARY=vendor/pdfium/linux-x64/lib/libpdfium.so cargo test -p studium-pdf
+```
+
+and commit the updated digests alongside the rendering change. Digests are environment-stable for the vendored PDFium build; if the PDFium version is upgraded, regenerate goldens in the same commit.

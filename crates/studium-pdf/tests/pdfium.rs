@@ -221,3 +221,46 @@ fn render_service_returns_page_when_engine_is_available() {
         page.width as usize * page.height as usize * 4
     );
 }
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn assert_golden_render(
+    engine: &mut PdfiumEngine,
+    path: &Path,
+    page: u32,
+    width: u32,
+    golden_name: &str,
+) {
+    let image = engine.render_page(path, page, width).unwrap();
+    let digest = sha256_hex(&image.rgba);
+    let golden_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden")
+        .join(format!("{golden_name}.sha256"));
+    if std::env::var("STUDIUM_UPDATE_GOLDENS").is_ok() {
+        std::fs::create_dir_all(golden_path.parent().unwrap()).unwrap();
+        std::fs::write(&golden_path, format!("{digest}\n")).unwrap();
+    }
+    let expected = std::fs::read_to_string(&golden_path).unwrap_or_else(|_| {
+        panic!("missing golden {golden_path:?}; regenerate with STUDIUM_UPDATE_GOLDENS=1")
+    });
+    assert_eq!(
+        digest,
+        expected.trim(),
+        "rendered page diverged from committed golden; if this change is intentional regenerate with STUDIUM_UPDATE_GOLDENS=1"
+    );
+}
+
+#[test]
+fn rendered_pages_match_committed_goldens_when_engine_is_available() {
+    let Some(mut engine) = engine_or_skip() else {
+        eprintln!("skipping: PDFium is not available");
+        return;
+    };
+    assert_golden_render(&mut engine, fixture(), 0, 512, "text-page0-512");
+    assert_golden_render(&mut engine, fixture(), 0, 128, "text-page0-128");
+    assert_golden_render(&mut engine, outline_fixture(), 0, 512, "outline-page0-512");
+}

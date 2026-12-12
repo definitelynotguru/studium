@@ -6,5 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+sha2.workspace = true
 pdfium-render.workspace = true
 lopdf.workspace = true
