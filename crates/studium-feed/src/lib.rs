@@ -105,3 +105,103 @@ mod tests {
         assert!(parse_feed("<html><body>nope</body></html>").is_err());
     }
 }
+
+/// Parse an OPML subscription list into `(title, xml_url)` pairs.
+pub fn parse_opml(body: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = body;
+    while let Some(start) = rest.find("<outline") {
+        rest = &rest[start + 8..];
+        let end = rest.find('>').unwrap_or(rest.len());
+        let tag = &rest[..end.min(rest.len())];
+        rest = &rest[end.min(rest.len())..];
+        let xml_url = attr(tag, "xmlUrl").or_else(|| attr(tag, "xmlurl"));
+        if let Some(url) = xml_url {
+            let title = attr(tag, "title")
+                .or_else(|| attr(tag, "text"))
+                .unwrap_or_else(|| url.clone());
+            out.push((title, url));
+        }
+    }
+    out
+}
+
+fn attr(tag: &str, name: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        let needle = format!("{name}={quote}");
+        if let Some(pos) = tag.find(&needle) {
+            let value_start = pos + needle.len();
+            let rest = &tag[value_start..];
+            if let Some(end) = rest.find(quote) {
+                return Some(unescape_xml(&rest[..end]));
+            }
+        }
+    }
+    None
+}
+
+/// Generate an OPML subscription list document.
+pub fn generate_opml(title: &str, feeds: &[(String, String)]) -> String {
+    let mut out = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n<head><title>{}</title></head>\n<body>\n",
+        escape_xml(title)
+    );
+    for (feed_title, url) in feeds {
+        out.push_str(&format!(
+            "<outline type=\"rss\" text=\"{}\" title=\"{}\" xmlUrl=\"{}\"/>\n",
+            escape_xml(feed_title),
+            escape_xml(feed_title),
+            escape_xml(url)
+        ));
+    }
+    out.push_str("</body>\n</opml>\n");
+    out
+}
+
+fn unescape_xml(value: &str) -> String {
+    value
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
+}
+
+fn escape_xml(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod opml_tests {
+    use super::*;
+
+    #[test]
+    fn opml_round_trips_subscriptions() {
+        let feeds = vec![
+            (
+                "Nature News".to_string(),
+                "https://nature.com/feed".to_string(),
+            ),
+            (
+                "arXiv CS".to_string(),
+                "https://arxiv.org/rss/cs".to_string(),
+            ),
+        ];
+        let opml = generate_opml("My subscriptions", &feeds);
+        let parsed = parse_opml(&opml);
+        assert_eq!(parsed, feeds, "subscriptions round-trip");
+    }
+
+    #[test]
+    fn opml_escapes_special_characters() {
+        let feeds = vec![(
+            "A & B <Feed>".to_string(),
+            "https://x.com/f?a=1&b=2".to_string(),
+        )];
+        let parsed = parse_opml(&generate_opml("t", &feeds));
+        assert_eq!(parsed, feeds);
+    }
+}

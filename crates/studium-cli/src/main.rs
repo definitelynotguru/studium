@@ -192,6 +192,17 @@ enum FeedCommands {
         /// Feed URL
         url: String,
     },
+    /// Import subscriptions from an OPML file
+    ImportOpml {
+        /// OPML file path
+        path: PathBuf,
+    },
+    /// Export subscriptions as OPML
+    ExportOpml {
+        /// Output file; stdout when omitted
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
     /// List subscribed feeds with unread counts
     List,
     /// Refresh feeds, fetching new entries
@@ -940,6 +951,61 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     feed.title,
                     parsed.entries.len()
                 );
+            }
+            FeedCommands::ImportOpml { path } => {
+                let body = std::fs::read_to_string(&path)
+                    .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;
+                let subscriptions = studium_feed::parse_opml(&body);
+                if subscriptions.is_empty() {
+                    println!("No subscriptions found in OPML");
+                    return Ok(());
+                }
+                let existing: std::collections::BTreeSet<String> = store
+                    .list_feeds(library)?
+                    .iter()
+                    .map(|feed| feed.url.clone())
+                    .collect();
+                let mut added = 0usize;
+                let mut failed = 0usize;
+                for (_title, url) in subscriptions {
+                    if existing.contains(&url) {
+                        continue;
+                    }
+                    match studium_feed::fetch_feed(&url) {
+                        Ok(parsed) => {
+                            let feed = studium_core::Feed {
+                                id: studium_core::FeedId::new(),
+                                library_id: library,
+                                url: url.clone(),
+                                title: parsed.title.clone(),
+                                last_refreshed: None,
+                            };
+                            store.upsert_feed(&feed)?;
+                            let _ = refresh_feed_entries(&mut store, &feed, &parsed);
+                            added += 1;
+                        }
+                        Err(_) => {
+                            failed += 1;
+                        }
+                    }
+                }
+                println!("Imported {added} subscriptions ({failed} unreachable)");
+            }
+            FeedCommands::ExportOpml { output } => {
+                let feeds: Vec<(String, String)> = store
+                    .list_feeds(library)?
+                    .iter()
+                    .map(|feed| (feed.title.clone(), feed.url.clone()))
+                    .collect();
+                let opml = studium_feed::generate_opml("Studium subscriptions", &feeds);
+                match output {
+                    Some(path) => {
+                        std::fs::write(&path, &opml)
+                            .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;
+                        println!("Exported {} subscriptions", feeds.len());
+                    }
+                    None => print!("{opml}"),
+                }
             }
             FeedCommands::List => {
                 for feed in store.list_feeds(library)? {

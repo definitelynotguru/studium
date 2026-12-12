@@ -331,6 +331,16 @@ if command -v python3 >/dev/null 2>&1; then
   need "$out" "Converted to item" "feed entry conversion"
   unread=$($BIN --db "$DB" feed entries "$feed_id" --unread | wc -l)
   if [ "$unread" -ne 0 ]; then echo "[parity] FAILED: converted entries leave the unread list" >&2; exit 1; fi
+  # OPML round trip: export then reimport into a fresh database
+  opml=$($BIN --db "$DB" feed export-opml)
+  need "$opml" "Parity Feed" "opml export contains feed"
+  need "$opml" "xmlUrl" "opml export structure"
+  OPML_FILE=$(mktemp /tmp/studium-feeds.XXXXXX.opml)
+  echo "$opml" > "$OPML_FILE"
+  DB3=$(mktemp /tmp/studium-parity-opml.XXXXXX.db)
+  out=$($BIN --db "$DB3" feed import-opml "$OPML_FILE")
+  need "$out" "Imported 1 subscriptions" "opml import subscribes"
+  rm -f "$DB3" "$DB3-shm" "$DB3-wal" "$OPML_FILE"
   kill "$FEED_SERVER_PID" 2>/dev/null || true
   rm -rf "$FEED_DIR"
 fi
