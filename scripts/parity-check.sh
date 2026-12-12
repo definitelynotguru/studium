@@ -159,6 +159,16 @@ if [[ -f "$ROOT/vendor/pdfium/linux-x64/lib/libpdfium.so" ]]; then
   need "$pdf_search" "text" "PDF extracted-text search"
   duplicate=$($BIN --db "$DB" import "$ROOT/crates/studium-pdf/tests/fixtures/text.pdf")
   need "$duplicate" "duplicates=1" "PDF duplicate detection"
+  ROTATED_PDF=$(mktemp /tmp/studium-rotate.XXXXXX.pdf)
+  cp "$ROOT/crates/studium-pdf/tests/fixtures/text.pdf" "$ROTATED_PDF"
+  rotated=$($BIN --db "$DB" pdf rotate "$ROTATED_PDF" --pages 0 --degrees 90)
+  need "$rotated" "rotated" "PDF rotation command"
+  need "$rotated" "degrees=90" "PDF rotation degree reporting"
+  if $BIN --db "$DB" pdf rotate "$ROTATED_PDF" --pages 0 --degrees 45 >/dev/null 2>&1; then
+    echo "[parity] FAIL PDF rotation accepted a non-quarter-turn angle" >&2
+    exit 1
+  fi
+  rm -f "$ROTATED_PDF"
 else
   echo "[parity] skipping PDF import smoke check; vendor PDFium is not installed"
 fi

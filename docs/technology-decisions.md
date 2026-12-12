@@ -91,6 +91,11 @@ Constraints:
 
 Decision: use `pdfium-render` behind the narrow `studium-pdf` seam. The first implementation must detect and report engine availability explicitly. Package a known PDFium binary per platform rather than relying on whatever the host happens to provide.
 
+
+## `lopdf` for page-structure edits
+
+PDFium is a rendering and inspection engine in this architecture, not the writer used for document-structure edits. Page rotation therefore uses `lopdf` inside the same narrow `studium-pdf` seam: it edits only intrinsic page rotation entries, stages the rewritten bytes beside the original file and atomically replaces the user-visible path after flushing. PDFium remains the behavioral oracle for whether the edited document renders and measures correctly.
+
 ## Hayagriva
 
 Sources: [Hayagriva repository](https://github.com/typst/hayagriva), [format documentation](https://github.com/typst/hayagriva/blob/main/docs/file-format.md), and [crate documentation](https://docs.rs/hayagriva/latest/hayagriva/).

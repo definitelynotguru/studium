@@ -22,6 +22,7 @@ use studium_graph::{
     work_by_identifier,
 };
 use studium_import::{PdfImportOutcome, persist_pdf_import, prepare_pdf_import};
+use studium_pdf::rotate_pdf_pages;
 use studium_store::Store;
 use walkdir::WalkDir;
 
@@ -108,6 +109,11 @@ enum Commands {
         #[command(subcommand)]
         command: WorkspaceCommands,
     },
+    /// Inspect or edit PDF documents
+    Pdf {
+        #[command(subcommand)]
+        command: PdfCommands,
+    },
     /// Run the programmable local HTTP API on localhost
     Serve {
         /// Listen address; keep loopback-only unless you understand the exposure
@@ -136,6 +142,21 @@ enum Commands {
         /// Neighborhood depth
         #[arg(long, default_value_t = 1)]
         depth: u8,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PdfCommands {
+    /// Rotate pages clockwise in-place by 90, 180, or 270 degrees
+    Rotate {
+        /// PDF file to edit
+        path: PathBuf,
+        /// Zero-based page indexes; comma-separated or repeated
+        #[arg(long, value_delimiter = ',', required = true)]
+        pages: Vec<u32>,
+        /// Clockwise degrees: 90, 180, or 270
+        #[arg(long, default_value_t = 90)]
+        degrees: u16,
     },
 }
 
@@ -475,8 +496,36 @@ enum ExportFormat {
     Ris,
 }
 
+fn run_pdf_command(command: PdfCommands) -> Result<(), Box<dyn std::error::Error>> {
+    match command {
+        PdfCommands::Rotate {
+            path,
+            pages,
+            degrees,
+        } => {
+            rotate_pdf_pages(&path, &pages, degrees)?;
+            println!(
+                "rotated\t{}\tpages={}\tdegrees={degrees}",
+                path.display(),
+                pages
+                    .iter()
+                    .map(|page| page.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
+    if matches!(&cli.command, Commands::Pdf { .. }) {
+        let Commands::Pdf { command } = cli.command else {
+            unreachable!()
+        };
+        return run_pdf_command(command);
+    }
     let db = cli.db.unwrap_or_else(default_db_path);
     if let Some(parent) = db.parent() {
         std::fs::create_dir_all(parent)?;
@@ -1017,6 +1066,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("deleted\t{collection_id}\twith_items={with_items}");
             }
         },
+        Commands::Pdf { .. } => unreachable!("PDF commands do not open the library database"),
         Commands::Serve { addr } => {
             api::serve(store, library, &addr)?;
             return Ok(());

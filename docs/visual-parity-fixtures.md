@@ -114,6 +114,10 @@ Behavioral fixtures extending this baseline:
 - `adjacent_continuous_pdf_result_caches_without_changing_current_page` verifies background continuous-page caching cannot hijack the current page
 - `continuous_scroll_offset_syncs_current_page_and_copies_cached_content` verifies continuous scroll positions synchronize current-page state and reuse cached glyphs/bitmaps
 - `continuous_scroll_mode_control_and_page_stack_are_structurally_present` verifies mode toggling and continuous/single-page structural surfaces
+- `reader-rotate-left` / `reader-rotate-right`: in-place counterclockwise/clockwise page-rotation controls
+- `rotating_pages_updates_intrinsic_rotation_atomically` verifies durable quarter-turns, dimensions, text preservation and rotation-aware glyph coordinates across 90/180/270/360 degrees
+- `rotation_request_edits_pdf_off_ui_thread_and_reloads_reader` verifies asynchronous UI editing and document reload
+- `successful_rotation_persists_transformed_annotation_positions` verifies annotation coordinates remain aligned after rotation
 - `local_attachment_rows_queue_open_and_reveal_system_path_requests` verifies native open/reveal path requests
 - `dropping_pdf_files_on_library_starts_batch_import` verifies drag-and-drop PDF import starts from the library surface
 - `batch_pdf_import_results_create_all_hierarchical_items` verifies multi-file import results all persist as parent/attachment hierarchies

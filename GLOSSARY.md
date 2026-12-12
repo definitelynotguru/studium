@@ -34,7 +34,7 @@ Rich text written by the user. Notes can stand alone or attach to an item, attac
 
 ## Annotation
 
-A positioned mark or comment on a document, image, PDF page, EPUB location or snapshot. Its coordinates belong to the annotated content and must survive zooming and rendering-scale changes.
+A positioned mark or comment on a document, image, PDF page, EPUB location or snapshot. Its coordinates belong to the annotated content and must survive zooming, rendering-scale changes and page rotation.
 
 ## Relationship
 
@@ -67,6 +67,10 @@ An ordered set of items, priorities and reading states inside a workspace.
 ## Reader scroll mode
 
 How a document reader moves through pages: continuously as a vertical flow, or one page at a time. The mode is part of reading position because returning to a document should preserve how it was being read.
+
+## Intrinsic page rotation
+
+A clockwise quarter-turn stored in a PDF page itself. Rotating a page changes the document content for every future viewer; it is not a temporary zoom or viewing preference.
 
 ## Evidence
 

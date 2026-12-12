@@ -126,6 +126,87 @@ fn pdfium_extracts_hierarchical_outline_destinations() {
 }
 
 #[test]
+fn rotating_pages_updates_intrinsic_rotation_atomically() {
+    let Some(mut engine) = engine_or_skip() else {
+        eprintln!("skipping: PDFium is not available");
+        return;
+    };
+    let directory =
+        std::env::temp_dir().join(format!("studium-rotate-test-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("rotated.pdf");
+    std::fs::copy(fixture(), &path).unwrap();
+    let original = engine.page_size(&path, 0).unwrap();
+    let original_glyph = engine.extract_text_positions(&path, 0).unwrap()[0].clone();
+
+    studium_pdf::rotate_pdf_pages(&path, &[0], 90).unwrap();
+    let clockwise = engine.page_size(&path, 0).unwrap();
+    assert_eq!(clockwise.width, original.height);
+    assert_eq!(clockwise.height, original.width);
+    let rotated_glyph = engine.extract_text_positions(&path, 0).unwrap()[0].clone();
+    let expected_x = original.height - (original_glyph.y + original_glyph.height);
+    assert!((rotated_glyph.x - expected_x).abs() < 0.01);
+    assert!((rotated_glyph.y - original_glyph.x).abs() < 0.01);
+    assert!((rotated_glyph.width - original_glyph.height).abs() < 0.01);
+    assert!((rotated_glyph.height - original_glyph.width).abs() < 0.01);
+
+    studium_pdf::rotate_pdf_pages(&path, &[0], 90).unwrap();
+    let upside_down = engine.page_size(&path, 0).unwrap();
+    assert_eq!(upside_down.width, original.width);
+    assert_eq!(upside_down.height, original.height);
+    let upside_down_glyph = engine.extract_text_positions(&path, 0).unwrap()[0].clone();
+    let expected_x = original.width - (original_glyph.x + original_glyph.width);
+    let expected_y = original.height - (original_glyph.y + original_glyph.height);
+    assert!((upside_down_glyph.x - expected_x).abs() < 0.01);
+    assert!((upside_down_glyph.y - expected_y).abs() < 0.01);
+    assert!((upside_down_glyph.width - original_glyph.width).abs() < 0.01);
+    assert!((upside_down_glyph.height - original_glyph.height).abs() < 0.01);
+
+    studium_pdf::rotate_pdf_pages(&path, &[0], 90).unwrap();
+    let counterclockwise_glyph = engine.extract_text_positions(&path, 0).unwrap()[0].clone();
+    let expected_x = original_glyph.y;
+    let expected_y = original.width - (original_glyph.x + original_glyph.width);
+    assert!((counterclockwise_glyph.x - expected_x).abs() < 0.01);
+    assert!((counterclockwise_glyph.y - expected_y).abs() < 0.01);
+
+    studium_pdf::rotate_pdf_pages(&path, &[0], 90).unwrap();
+    let restored_glyph = engine.extract_text_positions(&path, 0).unwrap()[0].clone();
+    assert!((restored_glyph.x - original_glyph.x).abs() < 0.01);
+    assert!((restored_glyph.y - original_glyph.y).abs() < 0.01);
+    assert!((restored_glyph.width - original_glyph.width).abs() < 0.01);
+    assert!((restored_glyph.height - original_glyph.height).abs() < 0.01);
+
+    assert!(
+        engine
+            .extract_text(&path, 0)
+            .unwrap()
+            .contains("Memory safety")
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn invalid_rotation_requests_leave_the_pdf_unchanged() {
+    let directory =
+        std::env::temp_dir().join(format!("studium-rotate-invalid-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("rotated.pdf");
+    std::fs::copy(fixture(), &path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    assert!(matches!(
+        studium_pdf::rotate_pdf_pages(&path, &[0], 45),
+        Err(studium_pdf::PdfError::InvalidRotation { degrees: 45 })
+    ));
+    assert!(matches!(
+        studium_pdf::rotate_pdf_pages(&path, &[], 90),
+        Err(studium_pdf::PdfError::EmptyPageSelection)
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
 fn render_service_returns_page_when_engine_is_available() {
     if engine_or_skip().is_none() {
         eprintln!("skipping: PDFium is not available");

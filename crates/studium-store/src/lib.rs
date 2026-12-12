@@ -1518,6 +1518,15 @@ impl Store {
         Self::upsert_annotation_tx(&self.conn, annotation)
     }
 
+    pub fn upsert_annotations(&mut self, annotations: &[Annotation]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for annotation in annotations {
+            Self::upsert_annotation_tx(&tx, annotation)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     fn upsert_annotation_tx(tx: &Connection, annotation: &Annotation) -> Result<()> {
         tx.execute(
             "INSERT INTO annotations (item_id, attachment_item_id, kind, page_label, sort_index, position_json, text, comment, color)

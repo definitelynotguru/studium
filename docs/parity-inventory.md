@@ -109,7 +109,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | State restore | Sidebar state and complete tab/window reader restoration match reference behavior | inventory |
 | Reading position | Last read page, zoom and continuous/single-page mode restore per attachment and persist across navigation | scenario |
 
-| Rotation | Page rotation transforms selection and annotation coordinates correctly | inventory |
+| Rotation | Pages rotate left/right in-place through asynchronous quarter-turn edits, with rotation-aware text coordinates, persisted annotation-position transforms, CLI access and document reload; encrypted/password PDFs and nonstandard page-box edge cases remain inventory | scenario |
 | Read aloud | Future parity item: voice, rate, highlighting and stopping behavior | inventory |
 
 ## EPUB and snapshot reader

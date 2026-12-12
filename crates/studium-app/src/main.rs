@@ -23,6 +23,7 @@ use studium_graph::{
 use studium_import::{PdfImportOutcome, PreparedPdfImport, persist_pdf_import, prepare_pdf_import};
 use studium_pdf::{
     PageImageCache, PdfEngine, PdfOutlineEntry, PdfPageImage, PdfTextGlyph, PdfiumEngine,
+    rotate_pdf_pages,
 };
 use studium_store::Store;
 
@@ -159,6 +160,8 @@ struct State {
     pdf_outline_results: Latest<Result<PdfDocumentOutline, String>>,
     pdf_thumbnail_results: Latest<Result<PdfThumbnailStrip, String>>,
     pdf_import_results: Latest<Vec<Result<PreparedPdfImport, String>>>,
+    pdf_rotation_results: Latest<Result<PdfRotationResult, String>>,
+    rotating_pdf: bool,
     enrichment_results: Latest<Result<ItemEnrichment, String>>,
     identifier_lookup_results: Latest<Result<ExternalWork, String>>,
     enriching_item: Option<ItemId>,
@@ -395,6 +398,15 @@ struct PdfDocumentSearch {
     matches: BTreeMap<u32, Vec<Range<usize>>>,
 }
 
+struct PdfRotationResult {
+    item_id: ItemId,
+    attachment_item_id: ItemId,
+    page_indexes: Vec<u32>,
+    degrees: u16,
+    page_width: f32,
+    page_height: f32,
+}
+
 struct LoadedPdfPage {
     item_id: ItemId,
     pane: ReaderPane,
@@ -588,6 +600,8 @@ impl State {
             pdf_outline_results: Latest::default(),
             pdf_thumbnail_results: Latest::default(),
             pdf_import_results: Latest::default(),
+            pdf_rotation_results: Latest::default(),
+            rotating_pdf: false,
             enrichment_results: Latest::default(),
             identifier_lookup_results: Latest::default(),
             enriching_item: None,
@@ -3587,6 +3601,14 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                 t.text,
             )
             .on_press(|s: &mut State| toggle_reader_scroll_mode(s)),
+        )
+        .child(
+            reader_button("reader-rotate-left", "Rotate left", t.control_off, t.text)
+                .on_press(|s: &mut State| request_pdf_rotation(s, 270)),
+        )
+        .child(
+            reader_button("reader-rotate-right", "Rotate right", t.control_off, t.text)
+                .on_press(|s: &mut State| request_pdf_rotation(s, 90)),
         )
         .child(search_field)
         .child(
@@ -9287,6 +9309,7 @@ fn setup(s: &mut State, waker: rune::Waker) {
     s.pdf_search_results.set_waker(waker.clone());
     s.pdf_outline_results.set_waker(waker.clone());
     s.pdf_thumbnail_results.set_waker(waker.clone());
+    s.pdf_rotation_results.set_waker(waker.clone());
     s.enrichment_results.set_waker(waker.clone());
     s.identifier_lookup_results.set_waker(waker.clone());
     s.pdf_import_results.set_waker(waker);
@@ -9298,6 +9321,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let search = s.pdf_search_results.take();
     let outline = s.pdf_outline_results.take();
     let thumbnails = s.pdf_thumbnail_results.take();
+    let rotation = s.pdf_rotation_results.take();
     let enrichment = s.enrichment_results.take();
     let identifier_lookup = s.identifier_lookup_results.take();
     let pdf_import = s.pdf_import_results.take();
@@ -9317,6 +9341,9 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     if let Some(result) = thumbnails {
         changed |= apply_pdf_thumbnail_result(s, result);
     }
+    if let Some(result) = rotation {
+        changed |= apply_pdf_rotation_result(s, result);
+    }
     if let Some(result) = enrichment {
         changed |= apply_item_enrichment(s, result);
     }
@@ -9330,6 +9357,269 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         tx.instant();
     }
     changed
+}
+
+fn request_pdf_rotation(s: &mut State, degrees: u16) {
+    if s.rotating_pdf {
+        s.status = "A PDF rotation is already running".to_owned();
+        return;
+    }
+    let Some((path, item_id, attachment_item_id, page, page_width, page_height)) =
+        s.reader.as_ref().and_then(|reader| {
+            let active = reader.active();
+            if active.page_count == 0 || active.loading {
+                return None;
+            }
+            Some((
+                reader.path.clone(),
+                reader.item_id,
+                reader.attachment_item_id,
+                active.page,
+                active.page_width,
+                active.page_height,
+            ))
+        })
+    else {
+        s.status = "Wait for the PDF page to load before rotating it".to_owned();
+        return;
+    };
+    s.rotating_pdf = true;
+    s.status = format!("Rotating page {}…", page + 1);
+    let key = (
+        path,
+        vec![page],
+        degrees,
+        item_id,
+        attachment_item_id,
+        page_width,
+        page_height,
+    );
+    s.pdf_rotation_results.request(
+        key,
+        |(path, page_indexes, degrees, item_id, attachment_item_id, page_width, page_height)| {
+            rotate_pdf_pages(&path, &page_indexes, degrees)
+                .map(|_| PdfRotationResult {
+                    item_id,
+                    attachment_item_id,
+                    page_indexes,
+                    degrees,
+                    page_width,
+                    page_height,
+                })
+                .map_err(|error| error.to_string())
+        },
+    );
+}
+
+fn rotate_display_point_clockwise(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    degrees: u16,
+) -> (f32, f32) {
+    match degrees {
+        90 => (height - y, x),
+        180 => (width - x, height - y),
+        270 => (y, width - x),
+        _ => (x, y),
+    }
+}
+
+fn rotate_display_rect_clockwise(
+    rect: [f32; 4],
+    width: f32,
+    height: f32,
+    degrees: u16,
+) -> [f32; 4] {
+    let corners = [(rect[0], rect[1]), (rect[0] + rect[2], rect[1] + rect[3])]
+        .into_iter()
+        .map(|(x, y)| rotate_display_point_clockwise(x, y, width, height, degrees))
+        .collect::<Vec<_>>();
+    let min_x = corners
+        .iter()
+        .map(|(x, _)| *x)
+        .fold(f32::INFINITY, f32::min);
+    let max_x = corners
+        .iter()
+        .map(|(x, _)| *x)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let min_y = corners
+        .iter()
+        .map(|(_, y)| *y)
+        .fold(f32::INFINITY, f32::min);
+    let max_y = corners
+        .iter()
+        .map(|(_, y)| *y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    [min_x, min_y, max_x - min_x, max_y - min_y]
+}
+
+fn rotate_annotation_position(
+    position: &serde_json::Value,
+    degrees: u16,
+    page_width: f32,
+    page_height: f32,
+) -> serde_json::Value {
+    let mut rotated = position.clone();
+    if let Some(object) = rotated.as_object_mut() {
+        if let (Some(x), Some(y)) = (
+            object.get("x").and_then(|value| value.as_f64()),
+            object.get("y").and_then(|value| value.as_f64()),
+        ) {
+            let (x, y) = rotate_display_point_clockwise(
+                x as f32,
+                y as f32,
+                page_width,
+                page_height,
+                degrees,
+            );
+            object.insert("x".to_owned(), serde_json::json!(x));
+            object.insert("y".to_owned(), serde_json::json!(y));
+        }
+        if let Some(rects) = object
+            .get("rects")
+            .and_then(|value| value.as_array())
+            .cloned()
+        {
+            let rotated_rects = rects
+                .iter()
+                .filter_map(|rect| {
+                    let rect = rect.as_array()?;
+                    let values = [
+                        rect.first()?.as_f64()? as f32,
+                        rect.get(1)?.as_f64()? as f32,
+                        rect.get(2)?.as_f64()? as f32,
+                        rect.get(3)?.as_f64()? as f32,
+                    ];
+                    Some(rotate_display_rect_clockwise(
+                        values,
+                        page_width,
+                        page_height,
+                        degrees,
+                    ))
+                })
+                .collect::<Vec<_>>();
+            object.insert("rects".to_owned(), serde_json::json!(rotated_rects));
+        }
+    }
+    rotated
+}
+
+fn persist_rotated_annotation_positions(s: &mut State, result: &PdfRotationResult) {
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        return;
+    };
+    let Ok(annotations) = store.annotations_for_attachment(result.attachment_item_id) else {
+        return;
+    };
+    let rotated_annotations = annotations
+        .into_iter()
+        .filter_map(|mut annotation| {
+            let page = annotation
+                .position
+                .get("page")
+                .and_then(|value| value.as_u64())
+                .map(|page| page as u32)?;
+            if !result.page_indexes.contains(&page) {
+                return None;
+            }
+            let rotated = rotate_annotation_position(
+                &annotation.position,
+                result.degrees,
+                result.page_width,
+                result.page_height,
+            );
+            if rotated == annotation.position {
+                return None;
+            }
+            annotation.position = rotated;
+            Some(annotation)
+        })
+        .collect::<Vec<_>>();
+    if rotated_annotations.is_empty() || store.upsert_annotations(&rotated_annotations).is_err() {
+        return;
+    }
+    if let Some(reader) = s.reader.as_mut() {
+        for annotation in &rotated_annotations {
+            upsert_document_annotation(reader, annotation);
+        }
+    }
+}
+
+fn reset_pdf_pane_after_document_edit(pane: &mut PdfPaneState) {
+    pane.bitmap = Pixels::new();
+    pane.positioned = PositionedText::new("", Vec::new());
+    pane.page_text.clear();
+    pane.glyphs.clear();
+    pane.highlights.clear();
+    pane.underline_rects.clear();
+    pane.continuous_pages.clear();
+    pane.continuous_loading_page = None;
+    pane.scroll_synced_page = None;
+    pane.selection_range = None;
+    pane.selected_text.clear();
+    pane.error = None;
+    pane.loading = true;
+}
+
+fn apply_pdf_rotation_result(s: &mut State, result: Result<PdfRotationResult, String>) -> bool {
+    s.rotating_pdf = false;
+    let result = match result {
+        Ok(result) => result,
+        Err(error) => {
+            s.status = format!("Could not rotate PDF pages: {error}");
+            return true;
+        }
+    };
+    let applies = s.reader.as_ref().is_some_and(|reader| {
+        reader.item_id == result.item_id && reader.attachment_item_id == result.attachment_item_id
+    });
+    persist_rotated_annotation_positions(s, &result);
+    if applies {
+        s.primary_pdf_results.cancel();
+        s.secondary_pdf_results.cancel();
+        s.pdf_search_results.cancel();
+        s.pdf_thumbnail_results.cancel();
+        if let Some(reader) = s.reader.as_mut() {
+            reset_pdf_pane_after_document_edit(&mut reader.primary);
+            if let Some(secondary) = reader.secondary.as_deref_mut() {
+                reset_pdf_pane_after_document_edit(secondary);
+            }
+            reader.thumbnails.clear();
+            reader.document_matches.clear();
+            reader.document_search_query = None;
+            reader.searching_document = false;
+            reader.search_error = None;
+        }
+        request_pdf_page(s, ReaderPane::Primary);
+        if s.reader
+            .as_ref()
+            .is_some_and(|reader| reader.secondary.is_some())
+        {
+            request_pdf_page(s, ReaderPane::Secondary);
+        }
+        request_pdf_thumbnails(s);
+        if s.reader
+            .as_ref()
+            .is_some_and(|reader| !reader.search.text.trim().is_empty())
+        {
+            request_pdf_document_search(s);
+        }
+    }
+    let direction = if result.degrees == 270 {
+        "counterclockwise"
+    } else {
+        "clockwise"
+    };
+    let pages = result
+        .page_indexes
+        .iter()
+        .map(|page| (page + 1).to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    s.status = format!("Rotated page {pages} {direction}");
+    true
 }
 
 fn apply_pdf_thumbnail_result(s: &mut State, result: Result<PdfThumbnailStrip, String>) -> bool {
@@ -10978,6 +11268,177 @@ second"
         );
         assert!(rt.find("continuous-pages-primary").is_none());
         assert!(rt.find("pdf-page-primary").is_some());
+    }
+
+    #[test]
+    fn reader_rotation_controls_are_structurally_present() {
+        let mut state = State::default();
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.primary.loading = false;
+        reader.primary.page_count = 2;
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("reader-rotate-left").is_some());
+        assert!(rt.find("reader-rotate-right").is_some());
+    }
+
+    #[test]
+    fn successful_rotation_invalidates_rendered_pages_and_document_search() {
+        let mut state = State::default();
+        let item_id = ItemId::new();
+        let attachment_item_id = ItemId::new();
+        let mut reader = ReaderState::new(item_id, attachment_item_id, PathBuf::from("paper.pdf"));
+        reader.primary.page_count = 2;
+        reader.primary.loading = false;
+        reader.primary.continuous_pages.insert(
+            0,
+            ContinuousPdfPage {
+                bitmap: Pixels::new(),
+                positioned: PositionedText::new("", Vec::new()),
+                page_text: "stale".into(),
+                glyphs: vec![],
+                page_width: 612.0,
+                page_height: 792.0,
+            },
+        );
+        reader.document_matches.insert(0, vec![0..1]);
+        reader.document_search_query = Some("stale".into());
+        state.reader = Some(reader);
+        assert!(apply_pdf_rotation_result(
+            &mut state,
+            Ok(PdfRotationResult {
+                item_id,
+                attachment_item_id,
+                page_indexes: vec![0],
+                degrees: 90,
+                page_width: 612.0,
+                page_height: 792.0,
+            })
+        ));
+        let reader = state.reader.as_ref().unwrap();
+        assert!(reader.primary.loading);
+        assert!(reader.primary.continuous_pages.is_empty());
+        assert!(reader.document_matches.is_empty());
+        assert!(reader.document_search_query.is_none());
+        assert!(state.status.contains("Rotated"));
+    }
+
+    #[test]
+    fn rotation_request_edits_pdf_off_ui_thread_and_reloads_reader() {
+        if PdfiumEngine::availability().is_err() {
+            eprintln!("skipping: PDFium is not available");
+            return;
+        }
+        let directory =
+            std::env::temp_dir().join(format!("studium-ui-rotate-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let pdf_path = directory.join("reader.pdf");
+        std::fs::copy(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../studium-pdf/tests/fixtures/text.pdf"),
+            &pdf_path,
+        )
+        .unwrap();
+        let (_db_path, mut state) = isolated_test_state("rotate-request");
+        let item_id = ItemId::new();
+        let attachment_item_id = ItemId::new();
+        let mut reader = ReaderState::new(item_id, attachment_item_id, pdf_path.clone());
+        reader.primary.page_count = 1;
+        reader.primary.loading = false;
+        state.reader = Some(reader);
+
+        request_pdf_rotation(&mut state, 90);
+        assert!(state.rotating_pdf);
+        let mut result = None;
+        for _ in 0..100 {
+            if let Some(landed) = state.pdf_rotation_results.take() {
+                result = Some(landed);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let result = result.expect("rotation result").expect("rotation success");
+        assert!(apply_pdf_rotation_result(&mut state, Ok(result)));
+        assert!(!state.rotating_pdf);
+        assert!(state.status.contains("Rotated page 1 clockwise"));
+
+        let mut engine = PdfiumEngine;
+        let size = engine.page_size(&pdf_path, 0).unwrap();
+        assert_eq!(size.width, 792.0);
+        assert_eq!(size.height, 612.0);
+        assert!(state.reader.as_ref().unwrap().primary.loading);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn successful_rotation_persists_transformed_annotation_positions() {
+        let (path, mut state) = isolated_test_state("rotate-annotations");
+        let mut store = Store::open(&path).unwrap();
+        let library = store.ensure_library("My Library").unwrap();
+        let attachment_item = Item::new(library, ItemKind::Attachment);
+        let attachment_item_id = attachment_item.id;
+        store.upsert_item(&attachment_item).unwrap();
+        let backing_item = Item::new(library, ItemKind::Annotation);
+        store.upsert_item(&backing_item).unwrap();
+        let annotation = Annotation {
+            id: backing_item.id,
+            attachment_item_id,
+            kind: AnnotationKind::Underline,
+            page_label: "1".into(),
+            sort_index: "00001".into(),
+            position: serde_json::json!({
+                "page": 0,
+                "range": [0, 1],
+                "rects": [[10.0, 20.0, 30.0, 10.0]]
+            }),
+            text: Some("evidence".into()),
+            comment: None,
+            color: "#2ea8ff".into(),
+        };
+        store.upsert_annotation(&annotation).unwrap();
+        assert!(apply_pdf_rotation_result(
+            &mut state,
+            Ok(PdfRotationResult {
+                item_id: ItemId::new(),
+                attachment_item_id,
+                page_indexes: vec![0],
+                degrees: 90,
+                page_width: 100.0,
+                page_height: 200.0,
+            })
+        ));
+        let store = Store::open(&path).unwrap();
+        let persisted = store
+            .annotations_for_attachment(attachment_item_id)
+            .unwrap()
+            .into_iter()
+            .find(|persisted| persisted.id == annotation.id)
+            .unwrap();
+        let rect = persisted.position["rects"][0].as_array().unwrap();
+        assert_eq!(rect[0].as_f64().unwrap(), 170.0);
+        assert_eq!(rect[1].as_f64().unwrap(), 10.0);
+        assert_eq!(rect[2].as_f64().unwrap(), 10.0);
+        assert_eq!(rect[3].as_f64().unwrap(), 30.0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn clockwise_rotation_transforms_display_relative_annotation_positions() {
+        let position = serde_json::json!({
+            "page": 0,
+            "x": 10.0,
+            "y": 20.0,
+            "rects": [[10.0, 20.0, 30.0, 10.0]]
+        });
+        let rotated = rotate_annotation_position(&position, 90, 100.0, 200.0);
+        assert_eq!(rotated["x"].as_f64().unwrap(), 180.0);
+        assert_eq!(rotated["y"].as_f64().unwrap(), 10.0);
+        let rect = rotated["rects"][0].as_array().unwrap();
+        assert_eq!(rect[0].as_f64().unwrap(), 170.0);
+        assert_eq!(rect[1].as_f64().unwrap(), 10.0);
+        assert_eq!(rect[2].as_f64().unwrap(), 10.0);
+        assert_eq!(rect[3].as_f64().unwrap(), 30.0);
     }
 
     #[test]
