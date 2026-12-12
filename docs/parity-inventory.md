@@ -26,7 +26,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Collection operations | Rename/delete run through typed commands and native sidebar controls, including descendant deletion and optional item trashing; drag and complete context actions remain inventory; expand/collapse state persists per library through UI-state storage | scenario |
 | Membership | One item can belong to multiple collections; child items do not acquire incorrect independent membership | inventory |
 | Saved searches | Named searches persist, execute in the native sidebar, and can be created/replaced/deleted from quick or advanced-builder queries; automatic UI refresh on library changes remains inventory | scenario |
-| Trash | Deleted items appear in the native trash view, restore through typed commands, and purge permanently only from trash with backing-child cleanup; hierarchical trash display and file-storage garbage collection remain inventory | scenario |
+| Trash | Deleted items appear in the native trash view, restore through typed commands, and purge permanently only from trash with backing-child cleanup; hierarchical trash display and file-storage garbage collection remain inventory; emptying trash is available with two-click confirmation and purges hierarchies transactionally | scenario |
 | Feeds | Feed subscriptions refresh, mark read/unread, convert entries to library items and clean up old entries | inventory |
 | Groups | Group libraries display permission, ownership and sync state | inventory |
 

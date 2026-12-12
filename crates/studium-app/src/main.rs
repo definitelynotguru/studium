@@ -186,6 +186,7 @@ struct State {
     child_links: Vec<ChildItemLink>,
     expanded_items: BTreeSet<ItemId>,
     context_menu: Option<ItemContextMenu>,
+    empty_trash_armed: bool,
     selected_tags: BTreeSet<String>,
     sort_column: LibrarySortColumn,
     sort_ascending: bool,
@@ -735,6 +736,7 @@ impl State {
             advanced_clauses: vec![AdvancedClauseEditor::default()],
             duplicate_field_choices: BTreeMap::new(),
             context_menu: None,
+            empty_trash_armed: false,
         };
         if let Ok(store) = Store::open(db) {
             if let Ok(Some(json)) = store.ui_state("reader.tabs") {
@@ -2239,6 +2241,71 @@ fn descendant_item_ids(links: &[ChildItemLink], root: ItemId) -> BTreeSet<ItemId
     descendants
 }
 
+fn empty_trash(s: &mut State) {
+    if s.special_view != Some(LibrarySpecialView::Trash) {
+        s.status = "Empty Trash is only available in the trash view".to_owned();
+        return;
+    }
+    if !s.empty_trash_armed {
+        s.empty_trash_armed = true;
+        s.status = "Click Empty Trash again to permanently delete every trashed item".to_owned();
+        return;
+    }
+    s.empty_trash_armed = false;
+    let child_ids = s
+        .child_links
+        .iter()
+        .map(|link| link.child_item_id)
+        .collect::<BTreeSet<_>>();
+    let roots = s
+        .items
+        .iter()
+        .filter(|item| item.deleted && !child_ids.contains(&item.id))
+        .map(|item| item.id)
+        .collect::<Vec<_>>();
+    if roots.is_empty() {
+        s.status = "Trash is already empty".to_owned();
+        return;
+    }
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        return;
+    };
+    let mut descendants = BTreeSet::new();
+    let mut failures = 0;
+    for root in &roots {
+        if store
+            .apply(studium_core::LibraryCommand::DeleteItemPermanently { item_id: *root })
+            .is_ok()
+        {
+            descendants.extend(descendant_item_ids(&s.child_links, *root));
+        } else {
+            failures += 1;
+        }
+    }
+    s.items.retain(|item| !descendants.contains(&item.id));
+    s.child_links
+        .retain(|link| !descendants.contains(&link.child_item_id));
+    s.note_texts.retain(|id, _| !descendants.contains(id));
+    s.reader_tabs.retain(|id| !descendants.contains(id));
+    s.parked_readers.retain(|id, _| !descendants.contains(id));
+    if s.reader
+        .as_ref()
+        .is_some_and(|reader| descendants.contains(&reader.attachment_item_id))
+    {
+        s.reader = None;
+    }
+    s.selected = 0;
+    s.refresh_graph_context();
+    if failures == 0 {
+        s.status = format!(
+            "Emptied trash ({} item(s) permanently deleted)",
+            descendants.len()
+        );
+    } else {
+        s.status = format!("Emptied trash with {failures} failure(s)");
+    }
+}
+
 fn delete_selected_item_permanently(s: &mut State) {
     if s.special_view != Some(LibrarySpecialView::Trash) {
         s.status = "Permanent deletion is only available in Trash".to_owned();
@@ -3054,7 +3121,34 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(trash_button)
         .child(read_button);
     if s.special_view == Some(LibrarySpecialView::Trash) {
-        toolbar = toolbar.child(purge_button);
+        let empty_trash_button = row()
+            .key("empty-trash")
+            .role("button")
+            .label("Empty trash")
+            .h(32.0)
+            .px(10.0)
+            .center()
+            .radius(radius::SM)
+            .fill(if s.empty_trash_armed {
+                Color::srgb(0x7f1d1d)
+            } else {
+                t.control_off
+            })
+            .child(
+                text(if s.empty_trash_armed {
+                    "Confirm?"
+                } else {
+                    "Empty Trash"
+                })
+                .font(type_::LABEL)
+                .color(if s.empty_trash_armed {
+                    Color::WHITE
+                } else {
+                    t.text
+                }),
+            )
+            .on_press(|s: &mut State| empty_trash(s));
+        toolbar = toolbar.child(purge_button).child(empty_trash_button);
     }
 
     let mut collections = col()
@@ -17537,6 +17631,70 @@ second"
         assert!(
             !handle_library_key(&mut state, &Key::Down),
             "library keys stay inactive while the reader is open"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn empty_trash_requires_confirmation_and_purges_hierarchies() {
+        let (path, mut state) = isolated_test_state("empty-trash");
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::JournalArticle);
+        parent.set_field("title", "Trashed paper").unwrap();
+        parent.deleted = true;
+        let parent_id = parent.id;
+        let mut child = Item::new(library, ItemKind::Note);
+        child.set_field("title", "Trashed note").unwrap();
+        child.deleted = true;
+        let child_id = child.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&parent).unwrap();
+            store
+                .apply(studium_core::LibraryCommand::CreateNote {
+                    item: child.clone(),
+                    note: Note {
+                        id: studium_core::NoteId::new(),
+                        item_id: child_id,
+                        parent_item_id: Some(parent_id),
+                        title: "Trashed note".into(),
+                        html: String::new(),
+                        plain_text: String::new(),
+                    },
+                })
+                .unwrap();
+        }
+        state.child_links = vec![studium_core::ChildItemLink {
+            child_item_id: child_id,
+            parent_item_id: parent_id,
+            kind: studium_core::ChildItemKind::Note,
+        }];
+        state.items = vec![parent, child];
+        state.special_view = Some(LibrarySpecialView::Trash);
+
+        empty_trash(&mut state);
+        assert!(
+            state.empty_trash_armed,
+            "first click only arms confirmation"
+        );
+        assert_eq!(state.items.len(), 2, "nothing deleted while arming");
+
+        empty_trash(&mut state);
+        assert!(!state.empty_trash_armed);
+        assert!(state.items.is_empty(), "hierarchy purged from state");
+        assert!(state.status.contains("Emptied trash"));
+        let store = Store::open(&path).unwrap();
+        assert!(
+            store.list_trash_items(100).unwrap().is_empty(),
+            "store trash is empty"
+        );
+
+        empty_trash(&mut state);
+        empty_trash(&mut state);
+        assert!(
+            state.status.contains("already empty"),
+            "second purge reports empty trash: {}",
+            state.status
         );
         let _ = std::fs::remove_file(&path);
     }
