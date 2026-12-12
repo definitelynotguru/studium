@@ -770,6 +770,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 workspace.questions.push(ResearchQuestion {
                     text,
                     item_ids: Default::default(),
+                    priority: 3,
+                    status: studium_core::ResearchQuestionStatus::Open,
                 });
                 store.apply(LibraryCommand::UpsertWorkspace {
                     workspace: workspace.clone(),
@@ -1538,7 +1540,15 @@ fn print_workspace(store: &Store, workspace: &Workspace) {
             .unwrap_or_else(|| "Missing item".to_owned())
     };
     for (index, question) in workspace.questions.iter().enumerate() {
-        println!("question[{index}]\t{}", question.text);
+        println!(
+            "question[{index}]\t{}\tP{}\t{}",
+            question.text,
+            question.priority,
+            match question.status {
+                studium_core::ResearchQuestionStatus::Open => "open",
+                studium_core::ResearchQuestionStatus::Closed => "closed",
+            }
+        );
     }
     for (index, hypothesis) in workspace.hypotheses.iter().enumerate() {
         let evidence = hypothesis

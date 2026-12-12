@@ -14,7 +14,7 @@ use studium_core::{
     AdvancedSearchQuery, Annotation, AnnotationKind, Attachment, ChildItemLink, Collection,
     EvidenceId, ExternalWork, GraphEdge, Item, ItemId, ItemKind, MetadataValue, Note, Provenance,
     ReaderViewState, RelationshipKind, SavedSearch, SavedSearchId, SearchClause, SearchField,
-    SearchJoinMode, SearchOperator, Workspace,
+    SearchJoinMode, SearchOperator, Workspace, WorkspaceId,
 };
 use studium_formats::{export_bibtex, export_csl_json, export_ris};
 use studium_graph::{
@@ -181,6 +181,8 @@ struct State {
     workspace_name: TextEdit,
     workspace_question: TextEdit,
     workspace_hypothesis: TextEdit,
+    question_editors: BTreeMap<(WorkspaceId, usize), TextEdit>,
+    hypothesis_editors: BTreeMap<(WorkspaceId, usize), TextEdit>,
     note_editor: NoteEditorState,
     annotation_comments: BTreeMap<ItemId, TextEdit>,
     evidence_quotes: BTreeMap<EvidenceId, TextEdit>,
@@ -456,6 +458,8 @@ impl State {
             workspace_name: TextEdit::default(),
             workspace_question: TextEdit::default(),
             workspace_hypothesis: TextEdit::default(),
+            question_editors: BTreeMap::new(),
+            hypothesis_editors: BTreeMap::new(),
             note_editor: NoteEditorState::default(),
             annotation_comments: BTreeMap::new(),
             evidence_quotes: BTreeMap::new(),
@@ -466,9 +470,43 @@ impl State {
             advanced_clauses: vec![AdvancedClauseEditor::default()],
             duplicate_field_choices: BTreeMap::new(),
         };
+        state.sync_workspace_editors();
         state.sync_evidence_editors();
         state.refresh_graph_context();
         state
+    }
+
+    fn sync_workspace_editors(&mut self) {
+        let live_questions = self
+            .workspaces
+            .iter()
+            .flat_map(|workspace| {
+                (0..workspace.questions.len()).map(move |index| (workspace.id, index))
+            })
+            .collect::<BTreeSet<_>>();
+        let live_hypotheses = self
+            .workspaces
+            .iter()
+            .flat_map(|workspace| {
+                (0..workspace.hypotheses.len()).map(move |index| (workspace.id, index))
+            })
+            .collect::<BTreeSet<_>>();
+        self.question_editors
+            .retain(|key, _| live_questions.contains(key));
+        self.hypothesis_editors
+            .retain(|key, _| live_hypotheses.contains(key));
+        for workspace in &self.workspaces {
+            for (index, question) in workspace.questions.iter().enumerate() {
+                self.question_editors
+                    .entry((workspace.id, index))
+                    .or_insert_with(|| TextEdit::new(question.text.clone()));
+            }
+            for (index, hypothesis) in workspace.hypotheses.iter().enumerate() {
+                self.hypothesis_editors
+                    .entry((workspace.id, index))
+                    .or_insert_with(|| TextEdit::new(hypothesis.statement.clone()));
+            }
+        }
     }
 
     fn sync_evidence_editors(&mut self) {
@@ -4708,6 +4746,212 @@ fn persist_workspace_model(s: &mut State, workspace: &Workspace) -> bool {
     true
 }
 
+fn mutate_workspace_model(
+    s: &mut State,
+    workspace_index: usize,
+    mutate: impl FnOnce(&mut Workspace) -> bool,
+) -> bool {
+    let Some(mut workspace) = s.workspaces.get(workspace_index).cloned() else {
+        return false;
+    };
+    if !mutate(&mut workspace) {
+        return false;
+    }
+    if !persist_workspace_model(s, &workspace) {
+        return false;
+    }
+    if let Some(slot) = s.workspaces.get_mut(workspace_index) {
+        *slot = workspace;
+    }
+    true
+}
+
+fn persist_workspace_question_text(s: &mut State, workspace_index: usize, question_index: usize) {
+    let Some(text) = s.workspaces.get(workspace_index).and_then(|workspace| {
+        s.question_editors
+            .get(&(workspace.id, question_index))
+            .map(|edit| edit.text.clone())
+    }) else {
+        return;
+    };
+    if mutate_workspace_model(s, workspace_index, |workspace| {
+        let Some(question) = workspace.questions.get_mut(question_index) else {
+            return false;
+        };
+        let text = text.trim().to_owned();
+        if text.is_empty() || question.text == text {
+            return false;
+        }
+        question.text = text;
+        true
+    }) {
+        s.status = "Updated research question".to_owned();
+    }
+}
+
+fn toggle_workspace_question_status(s: &mut State, workspace_index: usize, question_index: usize) {
+    if mutate_workspace_model(s, workspace_index, |workspace| {
+        let Some(question) = workspace.questions.get_mut(question_index) else {
+            return false;
+        };
+        question.status = match question.status {
+            studium_core::ResearchQuestionStatus::Open => {
+                studium_core::ResearchQuestionStatus::Closed
+            }
+            studium_core::ResearchQuestionStatus::Closed => {
+                studium_core::ResearchQuestionStatus::Open
+            }
+        };
+        true
+    }) {
+        s.status = "Updated research-question state".to_owned();
+    }
+}
+
+fn adjust_workspace_question_priority(
+    s: &mut State,
+    workspace_index: usize,
+    question_index: usize,
+    delta: i8,
+) {
+    if mutate_workspace_model(s, workspace_index, |workspace| {
+        let Some(question) = workspace.questions.get_mut(question_index) else {
+            return false;
+        };
+        let next = (question.priority as i8 + delta).clamp(1, 9) as u8;
+        if next == question.priority {
+            return false;
+        }
+        question.priority = next;
+        true
+    }) {
+        s.status = "Updated research-question priority".to_owned();
+    }
+}
+
+fn link_selected_item_to_question(s: &mut State, workspace_index: usize, question_index: usize) {
+    let Some(item_id) = selected_collection_target_item(s) else {
+        s.status = "Select an item before linking a question".to_owned();
+        return;
+    };
+    if mutate_workspace_model(s, workspace_index, |workspace| {
+        let Some(question) = workspace.questions.get_mut(question_index) else {
+            return false;
+        };
+        question.item_ids.insert(item_id)
+    }) {
+        s.status = "Linked selected item to research question".to_owned();
+    } else {
+        s.status = "Selected item is already linked to that question".to_owned();
+    }
+}
+
+fn persist_workspace_hypothesis_statement(
+    s: &mut State,
+    workspace_index: usize,
+    hypothesis_index: usize,
+) {
+    let Some(statement) = s.workspaces.get(workspace_index).and_then(|workspace| {
+        s.hypothesis_editors
+            .get(&(workspace.id, hypothesis_index))
+            .map(|edit| edit.text.clone())
+    }) else {
+        return;
+    };
+    if mutate_workspace_model(s, workspace_index, |workspace| {
+        let Some(hypothesis) = workspace.hypotheses.get_mut(hypothesis_index) else {
+            return false;
+        };
+        let statement = statement.trim().to_owned();
+        if statement.is_empty() || hypothesis.statement == statement {
+            return false;
+        }
+        hypothesis.statement = statement;
+        true
+    }) {
+        s.status = "Updated hypothesis".to_owned();
+    }
+}
+
+fn adjust_workspace_hypothesis_confidence(
+    s: &mut State,
+    workspace_index: usize,
+    hypothesis_index: usize,
+    delta: i8,
+) {
+    if mutate_workspace_model(s, workspace_index, |workspace| {
+        let Some(hypothesis) = workspace.hypotheses.get_mut(hypothesis_index) else {
+            return false;
+        };
+        let next = (hypothesis.confidence as i8 + delta).clamp(0, 100) as u8;
+        if next == hypothesis.confidence {
+            return false;
+        }
+        hypothesis.confidence = next;
+        true
+    }) {
+        s.status = "Updated hypothesis confidence".to_owned();
+    }
+}
+
+fn move_queue_entry(s: &mut State, workspace_index: usize, entry_index: usize, delta: i32) {
+    if mutate_workspace_model(s, workspace_index, |workspace| {
+        let Some(target) = entry_index.checked_add_signed(delta as isize) else {
+            return false;
+        };
+        if target >= workspace.reading_queue.len() {
+            return false;
+        }
+        workspace.reading_queue.swap(entry_index, target);
+        for (position, entry) in workspace.reading_queue.iter_mut().enumerate() {
+            entry.position = position as u32;
+        }
+        true
+    }) {
+        s.status = "Reordered reading queue".to_owned();
+    }
+}
+
+fn cycle_queue_entry_status(s: &mut State, workspace_index: usize, entry_index: usize) {
+    if mutate_workspace_model(s, workspace_index, |workspace| {
+        let Some(entry) = workspace.reading_queue.get_mut(entry_index) else {
+            return false;
+        };
+        entry.status = match entry.status {
+            studium_core::ReadingStatus::Queued => studium_core::ReadingStatus::Reading,
+            studium_core::ReadingStatus::Reading => studium_core::ReadingStatus::Skimmed,
+            studium_core::ReadingStatus::Skimmed => studium_core::ReadingStatus::Read,
+            studium_core::ReadingStatus::Read => studium_core::ReadingStatus::Archived,
+            studium_core::ReadingStatus::Archived => studium_core::ReadingStatus::Queued,
+        };
+        true
+    }) {
+        s.status = "Updated reading status".to_owned();
+    }
+}
+
+fn cycle_queue_entry_priority(s: &mut State, workspace_index: usize, entry_index: usize) {
+    if mutate_workspace_model(s, workspace_index, |workspace| {
+        let Some(entry) = workspace.reading_queue.get_mut(entry_index) else {
+            return false;
+        };
+        entry.priority = match entry.priority {
+            1 => 2,
+            2 => 3,
+            _ => 1,
+        };
+        workspace
+            .reading_queue
+            .sort_by_key(|entry| (entry.priority, entry.position));
+        for (position, entry) in workspace.reading_queue.iter_mut().enumerate() {
+            entry.position = position as u32;
+        }
+        true
+    }) {
+        s.status = "Updated reading priority".to_owned();
+    }
+}
+
 fn create_workspace_from_editor(s: &mut State) {
     let name = s.workspace_name.text.trim().to_owned();
     if name.is_empty() {
@@ -4756,6 +5000,7 @@ fn create_workspace_from_editor(s: &mut State) {
         .position(|workspace| workspace.name == name);
     s.selected_collection = None;
     s.workspace_name = TextEdit::default();
+    s.sync_workspace_editors();
     s.status = format!("Created workspace {name}");
 }
 
@@ -4770,6 +5015,8 @@ fn add_workspace_question(s: &mut State, workspace_index: usize) {
     workspace.questions.push(studium_core::ResearchQuestion {
         text: text.clone(),
         item_ids: Default::default(),
+        priority: 3,
+        status: studium_core::ResearchQuestionStatus::Open,
     });
     let workspace = workspace.clone();
     if persist_workspace_model(s, &workspace) {
@@ -4777,6 +5024,7 @@ fn add_workspace_question(s: &mut State, workspace_index: usize) {
             *slot = workspace;
         }
         s.workspace_question = TextEdit::default();
+        s.sync_workspace_editors();
         s.status = "Added research question".to_owned();
     }
 }
@@ -4800,6 +5048,7 @@ fn add_workspace_hypothesis(s: &mut State, workspace_index: usize) {
             *slot = workspace;
         }
         s.workspace_hypothesis = TextEdit::default();
+        s.sync_workspace_editors();
         s.status = "Added hypothesis".to_owned();
     }
 }
@@ -5048,6 +5297,96 @@ fn persist_evidence_field(s: &mut State, evidence_id: EvidenceId, key: &'static 
     }
 }
 
+fn workspace_action_button(key: String, label: String, text_color: Color, secondary: Color) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label.clone())
+        .h(23.0)
+        .px(6.0)
+        .center()
+        .radius(radius::SM)
+        .fill(secondary.alpha(0.12))
+        .child(text(label).font(type_::LABEL).color(text_color))
+}
+
+fn workspace_question_editor(
+    workspace_id: WorkspaceId,
+    question_index: usize,
+    fallback: &str,
+    edit: Option<&TextEdit>,
+    workspace_index: usize,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+) -> El {
+    if let Some(edit) = edit {
+        text_input(edit, type_::BODY)
+            .key(format!("workspace-question-text-{question_index}"))
+            .label("Research question")
+            .placeholder("Research question", secondary)
+            .color(text_color)
+            .w_full()
+            .h(28.0)
+            .px(6.0)
+            .radius(radius::SM)
+            .fill(Color::TRANSPARENT)
+            .border(1.0, border)
+            .single_line()
+            .on_edit(move |s: &mut State| {
+                s.question_editors
+                    .entry((workspace_id, question_index))
+                    .or_insert_with(|| TextEdit::new(""))
+            })
+            .on_input_change(move |s: &mut State, _| {
+                persist_workspace_question_text(s, workspace_index, question_index)
+            })
+    } else {
+        text(fallback.to_owned())
+            .font(type_::BODY)
+            .color(text_color)
+    }
+}
+
+fn workspace_hypothesis_editor(
+    workspace_id: WorkspaceId,
+    hypothesis_index: usize,
+    fallback: &str,
+    edit: Option<&TextEdit>,
+    workspace_index: usize,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+) -> El {
+    if let Some(edit) = edit {
+        text_input(edit, type_::BODY)
+            .key(format!("workspace-hypothesis-text-{hypothesis_index}"))
+            .label("Hypothesis")
+            .placeholder("Hypothesis", secondary)
+            .color(text_color)
+            .w_full()
+            .min_h(44.0)
+            .px(6.0)
+            .py(3.0)
+            .radius(radius::SM)
+            .fill(Color::TRANSPARENT)
+            .border(1.0, border)
+            .return_inserts_newline(true)
+            .on_edit(move |s: &mut State| {
+                s.hypothesis_editors
+                    .entry((workspace_id, hypothesis_index))
+                    .or_insert_with(|| TextEdit::new(""))
+            })
+            .on_input_change(move |s: &mut State, _| {
+                persist_workspace_hypothesis_statement(s, workspace_index, hypothesis_index)
+            })
+    } else {
+        text(fallback.to_owned())
+            .font(type_::BODY)
+            .color(text_color)
+    }
+}
+
 fn workspace_pane(
     workspace_index: usize,
     state: &State,
@@ -5225,35 +5564,190 @@ fn workspace_pane(
         );
     }
     if !workspace.questions.is_empty() {
-        pane = pane.child(detail_section(
-            "Research questions",
-            workspace
-                .questions
-                .iter()
-                .map(|question| format!("• {}", question.text))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            text_color,
-            secondary,
-        ));
+        pane = pane.child(
+            text("Research questions")
+                .font(type_::LABEL)
+                .color(secondary),
+        );
+        for (question_index, question) in workspace.questions.iter().enumerate() {
+            let status = match question.status {
+                studium_core::ResearchQuestionStatus::Open => "open",
+                studium_core::ResearchQuestionStatus::Closed => "closed",
+            };
+            let toggle_label = if status == "open" { "Close" } else { "Reopen" };
+            pane = pane.child(
+                col()
+                    .key(format!("workspace-question-{question_index}"))
+                    .w_full()
+                    .gap(4.0)
+                    .padding(6.0)
+                    .radius(radius::SM)
+                    .border(1.0, border)
+                    .child(workspace_question_editor(
+                        workspace.id,
+                        question_index,
+                        &question.text,
+                        state.question_editors.get(&(workspace.id, question_index)),
+                        workspace_index,
+                        text_color,
+                        secondary,
+                        border,
+                    ))
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(4.0)
+                            .center_y()
+                            .child(
+                                text(format!(
+                                    "P{} · {status} · {} linked",
+                                    question.priority,
+                                    question.item_ids.len()
+                                ))
+                                .font(type_::LABEL)
+                                .color(secondary)
+                                .grow(1.0),
+                            )
+                            .child(
+                                workspace_action_button(
+                                    format!("question-link-{question_index}"),
+                                    "Link".to_owned(),
+                                    text_color,
+                                    secondary,
+                                )
+                                .on_press(move |s: &mut State| {
+                                    link_selected_item_to_question(
+                                        s,
+                                        workspace_index,
+                                        question_index,
+                                    )
+                                }),
+                            )
+                            .child(
+                                workspace_action_button(
+                                    format!("question-toggle-{question_index}"),
+                                    toggle_label.to_owned(),
+                                    text_color,
+                                    secondary,
+                                )
+                                .on_press(move |s: &mut State| {
+                                    toggle_workspace_question_status(
+                                        s,
+                                        workspace_index,
+                                        question_index,
+                                    )
+                                }),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(4.0)
+                            .child(
+                                workspace_action_button(
+                                    format!("question-priority-up-{question_index}"),
+                                    "Raise priority".to_owned(),
+                                    text_color,
+                                    secondary,
+                                )
+                                .on_press(move |s: &mut State| {
+                                    adjust_workspace_question_priority(
+                                        s,
+                                        workspace_index,
+                                        question_index,
+                                        -1,
+                                    )
+                                }),
+                            )
+                            .child(
+                                workspace_action_button(
+                                    format!("question-priority-down-{question_index}"),
+                                    "Lower priority".to_owned(),
+                                    text_color,
+                                    secondary,
+                                )
+                                .on_press(move |s: &mut State| {
+                                    adjust_workspace_question_priority(
+                                        s,
+                                        workspace_index,
+                                        question_index,
+                                        1,
+                                    )
+                                }),
+                            ),
+                    ),
+            );
+        }
     }
     if !workspace.hypotheses.is_empty() {
-        pane = pane.child(detail_section(
-            "Hypotheses",
-            workspace
-                .hypotheses
-                .iter()
-                .map(|hypothesis| {
-                    format!(
-                        "• {} ({}% confidence)",
-                        hypothesis.statement, hypothesis.confidence
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-            text_color,
-            secondary,
-        ));
+        pane = pane.child(text("Hypotheses").font(type_::LABEL).color(secondary));
+        for (hypothesis_index, hypothesis) in workspace.hypotheses.iter().enumerate() {
+            pane = pane.child(
+                col()
+                    .key(format!("workspace-hypothesis-{hypothesis_index}"))
+                    .w_full()
+                    .gap(4.0)
+                    .padding(6.0)
+                    .radius(radius::SM)
+                    .border(1.0, border)
+                    .child(workspace_hypothesis_editor(
+                        workspace.id,
+                        hypothesis_index,
+                        &hypothesis.statement,
+                        state
+                            .hypothesis_editors
+                            .get(&(workspace.id, hypothesis_index)),
+                        workspace_index,
+                        text_color,
+                        secondary,
+                        border,
+                    ))
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(4.0)
+                            .center_y()
+                            .child(
+                                text(format!("{}% confidence", hypothesis.confidence))
+                                    .font(type_::LABEL)
+                                    .color(secondary)
+                                    .grow(1.0),
+                            )
+                            .child(
+                                workspace_action_button(
+                                    format!("hypothesis-confidence-down-{hypothesis_index}"),
+                                    "-10%".to_owned(),
+                                    text_color,
+                                    secondary,
+                                )
+                                .on_press(move |s: &mut State| {
+                                    adjust_workspace_hypothesis_confidence(
+                                        s,
+                                        workspace_index,
+                                        hypothesis_index,
+                                        -10,
+                                    )
+                                }),
+                            )
+                            .child(
+                                workspace_action_button(
+                                    format!("hypothesis-confidence-up-{hypothesis_index}"),
+                                    "+10%".to_owned(),
+                                    text_color,
+                                    secondary,
+                                )
+                                .on_press(move |s: &mut State| {
+                                    adjust_workspace_hypothesis_confidence(
+                                        s,
+                                        workspace_index,
+                                        hypothesis_index,
+                                        10,
+                                    )
+                                }),
+                            ),
+                    ),
+            );
+        }
     }
     if !workspace.evidence_board.is_empty() {
         pane = pane.child(text("Evidence board").font(type_::LABEL).color(secondary));
@@ -5359,37 +5853,91 @@ fn workspace_pane(
                 .map(Item::title)
                 .unwrap_or_else(|| "Missing item".to_owned());
             pane = pane.child(
-                row()
+                col()
                     .key(format!("queue-entry-{entry_index}"))
                     .w_full()
-                    .gap(6.0)
-                    .center_y()
+                    .gap(4.0)
+                    .padding(5.0)
+                    .radius(radius::SM)
+                    .border(1.0, border)
                     .child(
-                        text(title)
-                            .font(type_::BODY)
-                            .color(text_color)
-                            .grow(1.0)
-                            .truncate(),
-                    )
-                    .child(
-                        text(format!("{:?}", entry.status))
-                            .font(type_::LABEL)
-                            .color(secondary),
+                        row()
+                            .w_full()
+                            .gap(6.0)
+                            .center_y()
+                            .child(
+                                text(title)
+                                    .font(type_::BODY)
+                                    .color(text_color)
+                                    .grow(1.0)
+                                    .truncate(),
+                            )
+                            .child(
+                                text(format!("{:?} · P{}", entry.status, entry.priority))
+                                    .font(type_::LABEL)
+                                    .color(secondary),
+                            ),
                     )
                     .child(
                         row()
-                            .key(format!("mark-read-{entry_index}"))
-                            .role("button")
-                            .label("Mark read")
-                            .h(24.0)
-                            .px(7.0)
-                            .center()
-                            .radius(radius::SM)
-                            .fill(secondary.alpha(0.12))
-                            .child(text("Mark read").font(type_::LABEL).color(text_color))
-                            .on_press(move |s: &mut State| {
-                                mark_queue_entry_read(s, workspace_index, item_id)
-                            }),
+                            .w_full()
+                            .gap(3.0)
+                            .center_y()
+                            .child(
+                                workspace_action_button(
+                                    format!("queue-up-{entry_index}"),
+                                    "Up".to_owned(),
+                                    text_color,
+                                    secondary,
+                                )
+                                .on_press(move |s: &mut State| {
+                                    move_queue_entry(s, workspace_index, entry_index, -1)
+                                }),
+                            )
+                            .child(
+                                workspace_action_button(
+                                    format!("queue-down-{entry_index}"),
+                                    "Down".to_owned(),
+                                    text_color,
+                                    secondary,
+                                )
+                                .on_press(move |s: &mut State| {
+                                    move_queue_entry(s, workspace_index, entry_index, 1)
+                                }),
+                            )
+                            .child(
+                                workspace_action_button(
+                                    format!("queue-status-{entry_index}"),
+                                    "Status".to_owned(),
+                                    text_color,
+                                    secondary,
+                                )
+                                .on_press(move |s: &mut State| {
+                                    cycle_queue_entry_status(s, workspace_index, entry_index)
+                                }),
+                            )
+                            .child(
+                                workspace_action_button(
+                                    format!("queue-priority-{entry_index}"),
+                                    "Priority".to_owned(),
+                                    text_color,
+                                    secondary,
+                                )
+                                .on_press(move |s: &mut State| {
+                                    cycle_queue_entry_priority(s, workspace_index, entry_index)
+                                }),
+                            )
+                            .child(
+                                workspace_action_button(
+                                    format!("mark-read-{entry_index}"),
+                                    "Mark read".to_owned(),
+                                    text_color,
+                                    secondary,
+                                )
+                                .on_press(move |s: &mut State| {
+                                    mark_queue_entry_read(s, workspace_index, item_id)
+                                }),
+                            ),
                     ),
             );
         }
@@ -8755,6 +9303,8 @@ second"
             questions: vec![studium_core::ResearchQuestion {
                 text: "Which mitigations compose?".into(),
                 item_ids: Default::default(),
+                priority: 3,
+                status: studium_core::ResearchQuestionStatus::Open,
             }],
             hypotheses: vec![studium_core::Hypothesis {
                 statement: "Isolation helps".into(),
@@ -8826,6 +9376,155 @@ second"
             state.workspaces[0].reading_queue[0].status,
             studium_core::ReadingStatus::Reading
         );
+    }
+
+    #[test]
+    fn workspace_depth_controls_update_questions_hypotheses_and_queue() {
+        let (path, mut state) = isolated_test_state("workspace-depth");
+        let library = studium_core::LibraryId::new();
+        let mut first = Item::new(library, ItemKind::JournalArticle);
+        first.set_field("title", "First").unwrap();
+        let mut second = Item::new(library, ItemKind::JournalArticle);
+        second.set_field("title", "Second").unwrap();
+        let first_id = first.id;
+        let second_id = second.id;
+        state.items = vec![first, second];
+        state.selected = 0;
+        state.workspaces.push(Workspace {
+            id: studium_core::WorkspaceId::new(),
+            library_id: library,
+            name: "Memory safety".into(),
+            questions: vec![studium_core::ResearchQuestion {
+                text: "Original question".into(),
+                item_ids: Default::default(),
+                priority: 3,
+                status: studium_core::ResearchQuestionStatus::Open,
+            }],
+            hypotheses: vec![studium_core::Hypothesis {
+                statement: "Original hypothesis".into(),
+                confidence: 50,
+                evidence_item_ids: Default::default(),
+            }],
+            reading_queue: vec![
+                studium_core::ReadingQueueEntry {
+                    item_id: first_id,
+                    status: studium_core::ReadingStatus::Queued,
+                    position: 0,
+                    priority: 1,
+                },
+                studium_core::ReadingQueueEntry {
+                    item_id: second_id,
+                    status: studium_core::ReadingStatus::Queued,
+                    position: 1,
+                    priority: 1,
+                },
+            ],
+            evidence_board: vec![],
+            notes: Default::default(),
+        });
+        state.sync_workspace_editors();
+        let workspace_id = state.workspaces[0].id;
+
+        state
+            .question_editors
+            .get_mut(&(workspace_id, 0))
+            .unwrap()
+            .text = "Updated question".into();
+        persist_workspace_question_text(&mut state, 0, 0);
+        assert_eq!(state.workspaces[0].questions[0].text, "Updated question");
+        adjust_workspace_question_priority(&mut state, 0, 0, -1);
+        assert_eq!(state.workspaces[0].questions[0].priority, 2);
+        toggle_workspace_question_status(&mut state, 0, 0);
+        assert_eq!(
+            state.workspaces[0].questions[0].status,
+            studium_core::ResearchQuestionStatus::Closed
+        );
+        link_selected_item_to_question(&mut state, 0, 0);
+        assert!(
+            state.workspaces[0].questions[0]
+                .item_ids
+                .contains(&first_id)
+        );
+
+        state
+            .hypothesis_editors
+            .get_mut(&(workspace_id, 0))
+            .unwrap()
+            .text = "Updated hypothesis".into();
+        persist_workspace_hypothesis_statement(&mut state, 0, 0);
+        assert_eq!(
+            state.workspaces[0].hypotheses[0].statement,
+            "Updated hypothesis"
+        );
+        adjust_workspace_hypothesis_confidence(&mut state, 0, 0, 10);
+        assert_eq!(state.workspaces[0].hypotheses[0].confidence, 60);
+
+        move_queue_entry(&mut state, 0, 1, -1);
+        assert_eq!(state.workspaces[0].reading_queue[0].item_id, second_id);
+        assert_eq!(state.workspaces[0].reading_queue[0].position, 0);
+        cycle_queue_entry_status(&mut state, 0, 0);
+        assert_eq!(
+            state.workspaces[0].reading_queue[0].status,
+            studium_core::ReadingStatus::Reading
+        );
+        cycle_queue_entry_priority(&mut state, 0, 0);
+        assert_eq!(state.workspaces[0].reading_queue[0].item_id, first_id);
+        assert_eq!(state.workspaces[0].reading_queue[1].priority, 2);
+
+        let store = Store::open(&path).unwrap();
+        let persisted = store.workspaces(library).unwrap();
+        assert_eq!(persisted[0].questions[0].text, "Updated question");
+        assert_eq!(persisted[0].hypotheses[0].confidence, 60);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn workspace_depth_controls_are_structurally_present() {
+        let (path, mut state) = isolated_test_state("workspace-depth-structure");
+        let library = studium_core::LibraryId::new();
+        let item_id = ItemId::new();
+        state.workspaces.push(Workspace {
+            id: studium_core::WorkspaceId::new(),
+            library_id: library,
+            name: "Memory safety".into(),
+            questions: vec![studium_core::ResearchQuestion {
+                text: "Question".into(),
+                item_ids: Default::default(),
+                priority: 3,
+                status: studium_core::ResearchQuestionStatus::Open,
+            }],
+            hypotheses: vec![studium_core::Hypothesis {
+                statement: "Hypothesis".into(),
+                confidence: 50,
+                evidence_item_ids: Default::default(),
+            }],
+            reading_queue: vec![studium_core::ReadingQueueEntry {
+                item_id,
+                status: studium_core::ReadingStatus::Queued,
+                position: 0,
+                priority: 1,
+            }],
+            evidence_board: vec![],
+            notes: Default::default(),
+        });
+        state.sync_workspace_editors();
+        state.selected_workspace = Some(0);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for key in [
+            "workspace-question-text-0",
+            "question-link-0",
+            "question-toggle-0",
+            "question-priority-up-0",
+            "workspace-hypothesis-text-0",
+            "hypothesis-confidence-up-0",
+            "queue-up-0",
+            "queue-status-0",
+            "queue-priority-0",
+        ] {
+            assert!(rt.find(key).is_some(), "missing {key}");
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

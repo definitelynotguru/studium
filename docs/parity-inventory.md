@@ -188,11 +188,11 @@ These are native improvements beyond strict parity. They still require the same 
 | Area | Behavior | Status |
 | --- | --- | --- |
 | Questions | Create research questions in the shell and persist them through typed workspace commands | scenario |
-| Question depth | Edit, link, prioritize and close research questions | inventory |
+| Question depth | Edit text, link the selected item, prioritize and close/reopen research questions in the shell | scenario |
 | Hypotheses | Create hypotheses in the shell, link evidence and persist through typed workspace commands | scenario |
-| Hypothesis depth | Edit confidence/statements and track support/contradiction over time | inventory |
+| Hypothesis depth | Edit statements and confidence in the shell; longitudinal support/contradiction history remains inventory | scenario |
 | Reading queue | Add selected items from the shell, avoid duplicates, mark entries read and show progress | scenario |
-| Queue depth | Reordering, priorities and complete status transitions | inventory |
+| Queue depth | Native reordering, priority cycling and queued/reading/skimmed/read/archived transitions | scenario |
 | Evidence board | Evidence cards keep editable excerpts/comments, support/contradiction polarity and exact item, note or annotation links; cards can be added from the selected item, open their source or be removed | scenario |
 | Progress | Workspace progress reflects explicit states rather than inferred file counts alone | inventory |
 

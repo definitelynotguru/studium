@@ -2267,6 +2267,8 @@ mod tests {
             questions: vec![ResearchQuestion {
                 text: "Which mitigations compose?".into(),
                 item_ids: [document.id].into_iter().collect(),
+                priority: 3,
+                status: studium_core::ResearchQuestionStatus::Open,
             }],
             hypotheses: vec![Hypothesis {
                 statement: "Capability isolation reduces exploitability".into(),

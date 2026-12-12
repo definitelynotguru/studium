@@ -845,10 +845,26 @@ pub struct Hypothesis {
     pub evidence_item_ids: BTreeSet<ItemId>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ResearchQuestionStatus {
+    #[default]
+    Open,
+    Closed,
+}
+
+fn default_question_priority() -> u8 {
+    3
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResearchQuestion {
     pub text: String,
     pub item_ids: BTreeSet<ItemId>,
+    #[serde(default = "default_question_priority")]
+    pub priority: u8,
+    #[serde(default)]
+    pub status: ResearchQuestionStatus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -952,6 +968,14 @@ mod tests {
     #[test]
     fn timestamps_are_utc_iso8601() {
         assert_eq!(time::unix_iso8601(0), "1970-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn legacy_research_question_json_defaults_priority_and_open_status() {
+        let question: ResearchQuestion =
+            serde_json::from_str(r#"{"text":"Legacy question","item_ids":[]}"#).unwrap();
+        assert_eq!(question.priority, 3);
+        assert_eq!(question.status, ResearchQuestionStatus::Open);
     }
 
     #[test]

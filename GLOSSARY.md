@@ -54,7 +54,7 @@ A research project view over a library. It contains research questions, hypothes
 
 ## Research question
 
-A question the workspace is trying to answer. It can link to evidence, notes, reading queue entries and hypotheses.
+A question the workspace is trying to answer. It can link to evidence, notes, reading queue entries and hypotheses, and it carries explicit priority plus open/closed state.
 
 ## Hypothesis
 
@@ -62,7 +62,7 @@ A falsifiable statement tracked by a workspace, with linked supporting and contr
 
 ## Reading queue
 
-An ordered set of items and reading states inside a workspace.
+An ordered set of items, priorities and reading states inside a workspace.
 
 ## Evidence
 

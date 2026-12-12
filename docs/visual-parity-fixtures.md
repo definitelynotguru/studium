@@ -54,6 +54,11 @@ Behavioral fixtures extending this baseline:
 - `detail_note_rows_select_backing_note_and_sync_editor` verifies note-row navigation into autosaving note editing.
 - `workspace_shell_renders_research_state` verifies research workspace questions, hypotheses, evidence cards, source-opening controls, removal controls, question/hypothesis creation inputs, enqueue controls, and queue state.
 - `workspace_editors_add_question_hypothesis_and_queue_entry` verifies shell-driven workspace editing and queue idempotence.
+- `workspace-question-text-N` / `question-link-N` / `question-toggle-N` / `question-priority-up-N`: editable, linkable, closable and prioritizable research questions
+- `workspace-hypothesis-text-N` / `hypothesis-confidence-up-N`: editable hypotheses with confidence controls
+- `queue-up-N` / `queue-status-N` / `queue-priority-N`: reading-queue ordering and state controls
+- `workspace_depth_controls_update_questions_hypotheses_and_queue` verifies persisted question, hypothesis and queue depth transitions
+- `workspace_depth_controls_are_structurally_present` verifies the native workspace-depth controls mount
 - `workspace-new-name`/`workspace-create` verify native workspace creation controls.
 - `workspace_evidence_actions_update_selection_and_cards` verifies evidence-card editing, source navigation, and removal state transitions.
 - `add_selected_item_evidence_is_idempotent` verifies workspace evidence creation from the selected library row without duplicate cards.
@@ -86,6 +91,8 @@ Behavioral fixtures extending this baseline:
 - `reader_annotation_sidebar_renders_comment_editor_and_delete_control` verifies annotation inspection controls
 - `text_annotation_creation_persists_position_and_child_link` verifies coordinate conversion, atomic persistence and hierarchy linking
 - `annotation_color_change_persists_and_updates_visuals` verifies preset color persistence and overlay repainting
+- `reader-annotation-filter` / `annotation-open-N`: document-wide annotation filtering and cross-page navigation controls
+- `document_annotation_sidebar_filters_and_opens_other_pages` verifies annotation filtering and navigation beyond the current page
 - `deleting_annotation_rebuilds_page_visuals` verifies annotation deletion updates highlight/underline overlays
 - `pdfium_extracts_hierarchical_outline_destinations` verifies real outline titles, nesting and page destinations
 - `pdf_outline_results_populate_sidebar_model_and_navigate_active_pane` verifies outline application and destination navigation
