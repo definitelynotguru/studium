@@ -153,6 +153,15 @@ enum LibrarySortColumn {
     Modified,
 }
 
+#[derive(Clone)]
+struct EbookSelection {
+    section_index: usize,
+    paragraph_index: usize,
+    start: usize,
+    end: usize,
+    text: String,
+}
+
 struct EbookReaderState {
     item_id: ItemId,
     attachment_item_id: ItemId,
@@ -169,6 +178,8 @@ struct EbookReaderState {
     search: TextEdit,
     search_matches: Vec<(usize, usize)>,
     search_cursor: Option<usize>,
+    annotations: Vec<Annotation>,
+    selection: Option<EbookSelection>,
 }
 
 struct State {
@@ -1394,6 +1405,19 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 }),
         )
         .child(
+            row()
+                .key("ebook-highlight")
+                .role("button")
+                .label("Highlight selection")
+                .h(28.0)
+                .px(8.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .child(text("Highlight").font(type_::LABEL).color(t.text))
+                .on_press(|s: &mut State| create_ebook_highlight(s)),
+        )
+        .child(
             text_input(&ebook.search, type_::BODY)
                 .key("ebook-search")
                 .label("Search ebook")
@@ -1514,14 +1538,43 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 let is_current = ebook.search_cursor.is_some_and(|cursor| {
                     ebook.search_matches.get(cursor) == Some(&(section.order, paragraph_index))
                 });
+                let trimmed = paragraph.trim().to_owned();
+                let mut spans: Vec<rune::Span> = Vec::new();
+                for annotation in &ebook.annotations {
+                    let position = &annotation.position;
+                    let a_section = position
+                        .get("section")
+                        .and_then(|value| value.as_u64())
+                        .map(|value| value as usize);
+                    let a_paragraph = position
+                        .get("paragraph")
+                        .and_then(|value| value.as_u64())
+                        .map(|value| value as usize);
+                    if a_section != Some(section_index) || a_paragraph != Some(paragraph_index) {
+                        continue;
+                    }
+                    if let Some(range) = position.get("range").and_then(|value| value.as_array()) {
+                        let start =
+                            range.first().and_then(|value| value.as_u64()).unwrap_or(0) as usize;
+                        let end =
+                            range.get(1).and_then(|value| value.as_u64()).unwrap_or(0) as usize;
+                        if end > start && end <= trimmed.len() {
+                            spans.push(
+                                rune::Span::new(start, end)
+                                    .bg(annotation_color(annotation, 0x55), 1.5),
+                            );
+                        }
+                    }
+                }
                 text_col = text_col.child(
-                    text(paragraph.trim().to_owned())
+                    text(trimmed)
                         .key(format!("ebook-p-{section_index}-{paragraph_index}"))
                         .font(TextStyle::new(
                             font_size,
                             if is_current { 600.0 } else { 400.0 },
                         ))
                         .color(if is_match { accent } else { t.text })
+                        .spans(spans)
                         .w_full(),
                 );
             }
@@ -1536,6 +1589,38 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(t.bg)
+        .selection_group(true)
+        .caret_browsing(true)
+        .on_selection_change(|s: &mut State, change, _| {
+            let captured = change.selection().and_then(|selection| {
+                selection.texts().iter().find_map(|text| {
+                    let key = text.key()?;
+                    let rest = key.strip_prefix("ebook-p-")?;
+                    let mut parts = rest.splitn(2, '-');
+                    let section_index = parts.next()?.parse::<usize>().ok()?;
+                    let paragraph_index = parts.next()?.parse::<usize>().ok()?;
+                    let range = text.range();
+                    if range.is_empty() {
+                        return None;
+                    }
+                    let content = text.text();
+                    let slice = content.get(range.clone()).unwrap_or("").to_owned();
+                    if slice.trim().is_empty() {
+                        return None;
+                    }
+                    Some(EbookSelection {
+                        section_index,
+                        paragraph_index,
+                        start: range.start,
+                        end: range.end,
+                        text: slice,
+                    })
+                })
+            });
+            if let Some(ebook) = s.ebook.as_mut() {
+                ebook.selection = captured;
+            }
+        })
         .child(toolbar)
         .child(
             col()
@@ -12148,6 +12233,11 @@ fn open_ebook_reader(s: &mut State, attachment: &Attachment, fallback_parent: It
         search: TextEdit::default(),
         search_matches: Vec::new(),
         search_cursor: None,
+        annotations: Store::open(s.db_path.clone())
+            .ok()
+            .and_then(|store| store.annotations_for_attachment(attachment_item_id).ok())
+            .unwrap_or_default(),
+        selection: None,
         pending_restore_fraction: Store::open(s.db_path.clone())
             .ok()
             .and_then(|store| {
@@ -12199,6 +12289,11 @@ fn open_snapshot_reader(s: &mut State, attachment: &Attachment, fallback_parent:
         search: TextEdit::default(),
         search_matches: Vec::new(),
         search_cursor: None,
+        annotations: Store::open(s.db_path.clone())
+            .ok()
+            .and_then(|store| store.annotations_for_attachment(attachment_item_id).ok())
+            .unwrap_or_default(),
+        selection: None,
         pending_restore_fraction: Store::open(s.db_path.clone())
             .ok()
             .and_then(|store| {
@@ -14652,6 +14747,79 @@ fn create_text_annotation_at(
         .entry(annotation_id)
         .or_insert_with(|| TextEdit::new(""));
     s.status = "Text annotation saved; edit its content in the sidebar".to_owned();
+}
+
+fn create_ebook_highlight(s: &mut State) {
+    let Some((library_id, selection, attachment_item_id)) = ({
+        let Some(ebook) = s.ebook.as_ref() else {
+            s.status = "Select ebook text to highlight".to_owned();
+            return;
+        };
+        let Some(selection) = ebook.selection.clone() else {
+            s.status = "Select ebook text to highlight".to_owned();
+            return;
+        };
+        let Some(item) = s.items.iter().find(|item| item.id == ebook.item_id) else {
+            return;
+        };
+        Some((item.library_id, selection, ebook.attachment_item_id))
+    }) else {
+        return;
+    };
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        return;
+    };
+    let selected_text = selection.text.clone();
+    let mut annotation_item = Item::new(library_id, ItemKind::Annotation);
+    let _ = annotation_item.set_field(
+        "title",
+        if selected_text.len() > 80 {
+            format!("{}…", selected_text.chars().take(80).collect::<String>())
+        } else {
+            selected_text.clone()
+        },
+    );
+    let annotation = Annotation {
+        id: annotation_item.id,
+        attachment_item_id,
+        kind: AnnotationKind::Highlight,
+        page_label: format!("s{}", selection.section_index + 1),
+        sort_index: format!(
+            "{:05}|{:05}|{:08}",
+            selection.section_index, selection.paragraph_index, selection.start
+        ),
+        position: serde_json::json!({
+            "section": selection.section_index,
+            "paragraph": selection.paragraph_index,
+            "range": [selection.start, selection.end],
+        }),
+        text: Some(selected_text),
+        comment: None,
+        color: "#ffd400".to_owned(),
+    };
+    let backing_item = annotation_item.clone();
+    if store
+        .apply(studium_core::LibraryCommand::CreateAnnotation {
+            item: annotation_item,
+            annotation: annotation.clone(),
+        })
+        .is_ok()
+    {
+        if let Some(ebook) = s.ebook.as_mut() {
+            ebook.annotations.push(annotation.clone());
+            ebook.selection = None;
+        }
+        s.items.push(backing_item);
+        s.child_links.push(studium_core::ChildItemLink {
+            child_item_id: annotation.id,
+            parent_item_id: attachment_item_id,
+            kind: studium_core::ChildItemKind::Annotation,
+        });
+        s.annotation_comments
+            .entry(annotation.id)
+            .or_insert_with(|| TextEdit::new(""));
+        s.status = "Highlight saved".to_owned();
+    }
 }
 
 fn create_annotation(s: &mut State, kind: AnnotationKind) {
@@ -21579,6 +21747,119 @@ second"
         rt.frame(1.0 / 60.0);
         let _ = std::fs::remove_file(&copy);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ebook_highlights_persist_and_render_as_spans() {
+        let (path, mut state) = isolated_test_state("ebook-highlights");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-ebook/tests/fixtures/test.epub");
+        let copy =
+            std::env::temp_dir().join(format!("studium-ebook-hl-{}.epub", std::process::id()));
+        std::fs::copy(&fixture, &copy).unwrap();
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::Book);
+        parent.set_field("title", "Highlight book").unwrap();
+        let parent_id = parent.id;
+        let mut attachment_item = Item::new(library, ItemKind::Attachment);
+        attachment_item
+            .set_field("title", "Highlight book")
+            .unwrap();
+        let attachment = studium_core::Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: attachment_item.id,
+            parent_item_id: Some(parent_id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "application/epub+zip".to_owned(),
+            path: copy.to_string_lossy().into_owned(),
+            content_hash: None,
+            title: "Highlight book".to_owned(),
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store
+                .create_attachment(&parent, &attachment_item, &attachment)
+                .unwrap();
+        }
+        state.items = vec![parent, attachment_item];
+        open_ebook_reader(&mut state, &attachment, parent_id);
+        let epub = studium_ebook::parse_epub(&copy).unwrap();
+        let first_text = epub.sections[0].text.clone();
+        apply_ebook_result(
+            &mut state,
+            Ok((
+                parent_id,
+                attachment.item_id,
+                "Highlight book".to_owned(),
+                epub.sections,
+            )),
+        );
+        // simulate a selection over the first bytes of the first trimmed paragraph
+        let first_paragraph = first_text.split("\n\n").next().unwrap().trim().to_owned();
+        assert!(first_paragraph.len() > 10);
+        if let Some(ebook) = state.ebook.as_mut() {
+            ebook.selection = Some(EbookSelection {
+                section_index: 0,
+                paragraph_index: 0,
+                start: 0,
+                end: 5,
+                text: first_paragraph[..5].to_owned(),
+            });
+        }
+        create_ebook_highlight(&mut state);
+        assert_eq!(state.status, "Highlight saved");
+        let ebook = state.ebook.as_ref().unwrap();
+        assert_eq!(ebook.annotations.len(), 1);
+        assert!(ebook.selection.is_none(), "selection clears after creation");
+        let annotation = &ebook.annotations[0];
+        assert_eq!(annotation.kind, AnnotationKind::Highlight);
+        assert_eq!(
+            annotation.position,
+            serde_json::json!({"section": 0, "paragraph": 0, "range": [0, 5]})
+        );
+        // store round-trips it for the attachment
+        let store = Store::open(&path).unwrap();
+        let persisted = store
+            .annotations_for_attachment(attachment.item_id)
+            .unwrap();
+        assert_eq!(persisted.len(), 1);
+        // the backing item appears as a child of the attachment
+        assert!(state.child_links.iter().any(|link| {
+            link.child_item_id == annotation.id && link.parent_item_id == attachment.item_id
+        }));
+        // render end-to-end: the paragraph element mounts with the highlight span
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("ebook-p-0-0").is_some());
+        assert!(rt.find("ebook-highlight").is_some());
+        let _ = std::fs::remove_file(&copy);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ebook_highlight_without_selection_reports_guidance() {
+        let mut state = State::default();
+        state.ebook = Some(EbookReaderState {
+            item_id: ItemId::new(),
+            attachment_item_id: ItemId::new(),
+            path: PathBuf::from("book.epub"),
+            title: "Book".into(),
+            sections: Vec::new(),
+            font_scale: 1.0,
+            loading: false,
+            error: None,
+            scroll_offset: Live::new(0.0),
+            scroll_max: Live::new(0.0),
+            scroll_fraction: 0.0,
+            pending_restore_fraction: None,
+            search: TextEdit::default(),
+            search_matches: Vec::new(),
+            search_cursor: None,
+            annotations: Vec::new(),
+            selection: None,
+        });
+        create_ebook_highlight(&mut state);
+        assert_eq!(state.status, "Select ebook text to highlight");
     }
 
     #[test]
