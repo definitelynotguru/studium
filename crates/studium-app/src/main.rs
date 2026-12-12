@@ -8,7 +8,9 @@ use rune::{
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use studium_core::{Annotation, AnnotationKind, Collection, Item, ItemId, ItemKind, Workspace};
+use studium_core::{
+    Annotation, AnnotationKind, Attachment, Collection, Item, ItemId, ItemKind, Note, Workspace,
+};
 use studium_pdf::{PageImageCache, PdfEngine, PdfPageImage, PdfTextGlyph, PdfiumEngine};
 use studium_store::Store;
 
@@ -27,6 +29,8 @@ struct State {
     reader: Option<ReaderState>,
     pdf_results: Latest<Result<LoadedPdfPage, String>>,
     graph_nodes: Vec<GraphNodeView>,
+    selected_attachments: Vec<Attachment>,
+    selected_notes: Vec<Note>,
 }
 
 #[derive(Debug, Clone)]
@@ -102,7 +106,10 @@ impl State {
                 let items = match store.list_items(10_000) {
                     Ok(mut items) => {
                         items.retain(|item| {
-                            !matches!(item.kind, ItemKind::Annotation | ItemKind::Attachment)
+                            !matches!(
+                                item.kind,
+                                ItemKind::Annotation | ItemKind::Attachment | ItemKind::Note
+                            )
                         });
                         items
                     }
@@ -139,6 +146,8 @@ impl State {
             reader: None,
             pdf_results: Latest::default(),
             graph_nodes: Vec::new(),
+            selected_attachments: Vec::new(),
+            selected_notes: Vec::new(),
         };
         state.refresh_graph_context();
         state
@@ -152,6 +161,8 @@ impl State {
         let Ok(store) = Store::open(default_db_path()) else {
             return;
         };
+        self.selected_attachments = store.attachments_for_item(item.id).unwrap_or_default();
+        self.selected_notes = store.notes_for_item(item.id).unwrap_or_default();
         for edge in store.graph_edges(item.id).unwrap_or_default() {
             let other = if edge.source == item.id {
                 edge.target
@@ -544,6 +555,8 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         detail_pane(
             s.items.get(s.selected),
             &s.graph_nodes,
+            &s.selected_attachments,
+            &s.selected_notes,
             t.text,
             t.text_secondary,
             t.card,
@@ -1080,6 +1093,8 @@ fn graph_node(
 fn detail_pane(
     item: Option<&Item>,
     graph_nodes: &[GraphNodeView],
+    attachments: &[Attachment],
+    notes: &[Note],
     text_color: Color,
     secondary: Color,
     card: Color,
@@ -1115,6 +1130,33 @@ fn detail_pane(
                 .color(secondary),
         )
         .child(graph_map(&item.title(), graph_nodes, text_color, secondary));
+    if !attachments.is_empty() {
+        pane = pane.child(detail_section(
+            "Attachments",
+            attachments
+                .iter()
+                .map(|attachment| format!("• {} ({})", attachment.title, attachment.content_type))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            text_color,
+            secondary,
+        ));
+    }
+    if !notes.is_empty() {
+        pane = pane.child(detail_section(
+            "Notes",
+            notes
+                .iter()
+                .map(|note| {
+                    let preview = note.plain_text.chars().take(120).collect::<String>();
+                    format!("• {} — {preview}", note.title)
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            text_color,
+            secondary,
+        ));
+    }
     if !item.creators.is_empty() {
         let creators = item
             .creators
@@ -1570,6 +1612,39 @@ mod tests {
             state.workspaces[0].reading_queue[0].status,
             studium_core::ReadingStatus::Read
         );
+    }
+
+    #[test]
+    fn detail_pane_renders_attachment_and_note_sections() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let item_id = item.id;
+        state.items = vec![item];
+        state.selected = 0;
+        state.selected_attachments = vec![Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id,
+            parent_item_id: Some(item_id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "application/pdf".into(),
+            path: "paper.pdf".into(),
+            content_hash: None,
+            title: "paper.pdf".into(),
+        }];
+        state.selected_notes = vec![Note {
+            id: studium_core::NoteId::new(),
+            item_id,
+            parent_item_id: Some(item_id),
+            title: "Reading note".into(),
+            html: "<p>Important</p>".into(),
+            plain_text: "Important evidence".into(),
+        }];
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("detail-Attachments").is_some());
+        assert!(rt.find("detail-Notes").is_some());
     }
 
     #[test]

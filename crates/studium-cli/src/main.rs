@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use studium_cite::format_bibliography;
 use studium_core::{
     Attachment, AttachmentId, AttachmentLinkMode, Creator, CreatorName, CreatorRole, Hypothesis,
-    Item, ItemId, ItemKind, LibraryId, ReadingQueueEntry, ReadingStatus, ResearchQuestion,
-    Workspace, WorkspaceId,
+    Item, ItemId, ItemKind, LibraryId, Note, NoteId, ReadingQueueEntry, ReadingStatus,
+    ResearchQuestion, Workspace, WorkspaceId,
 };
 use studium_graph::{KnowledgeGraph, OpenAlexClient, WorkEnrichmentProvider};
 use studium_pdf::{PdfEngine, PdfiumEngine};
@@ -70,6 +70,11 @@ enum Commands {
     Item {
         #[command(subcommand)]
         command: ItemCommands,
+    },
+    /// Manage item notes
+    Note {
+        #[command(subcommand)]
+        command: NoteCommands,
     },
     /// Manage collection hierarchies and membership
     Collection {
@@ -255,6 +260,29 @@ impl From<CliReadingStatus> for ReadingStatus {
             CliReadingStatus::Archived => Self::Archived,
         }
     }
+}
+
+#[derive(Debug, Subcommand)]
+enum NoteCommands {
+    /// Create a plaintext note attached to an item
+    Create {
+        /// Parent item ID
+        item_id: String,
+        /// Note title
+        #[arg(long)]
+        title: String,
+        /// Plaintext note body
+        #[arg(long)]
+        text: String,
+    },
+    /// List notes attached to an item
+    List {
+        /// Parent item ID
+        item_id: String,
+        /// Emit JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -543,6 +571,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .sort_by_key(|entry| (entry.priority, entry.position));
                 store.upsert_workspace(&workspace)?;
                 println!("{}\tqueue={}", workspace.id, workspace.reading_queue.len());
+            }
+        },
+        Commands::Note { command } => match command {
+            NoteCommands::Create {
+                item_id,
+                title,
+                text,
+            } => {
+                let parent = load_item(&store, &item_id)?;
+                let mut note_item = Item::new(parent.library_id, ItemKind::Note);
+                note_item.set_field("title", title.clone())?;
+                store.upsert_item(&note_item)?;
+                let note = Note {
+                    id: NoteId::new(),
+                    item_id: note_item.id,
+                    parent_item_id: Some(parent.id),
+                    title: title.clone(),
+                    html: format!(
+                        "<p>{}</p>",
+                        text.replace('&', "&amp;")
+                            .replace('<', "&lt;")
+                            .replace('>', "&gt;")
+                            .replace('\n', "<br>")
+                    ),
+                    plain_text: text,
+                };
+                store.upsert_note(&note)?;
+                println!("{}	{}", note_item.id, title);
+            }
+            NoteCommands::List { item_id, json } => {
+                let item_id = ItemId::parse(&item_id)?;
+                let notes = store.notes_for_item(item_id)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&notes)?);
+                } else {
+                    for note in notes {
+                        println!(
+                            "{}	{}	{}",
+                            note.item_id,
+                            note.title,
+                            note.plain_text.chars().take(80).collect::<String>()
+                        );
+                    }
+                }
             }
         },
         Commands::Collection { command } => match command {
