@@ -52,6 +52,8 @@ macro_rules! typed_id {
 typed_id!(LibraryId, "library id");
 typed_id!(ItemId, "item id");
 typed_id!(CollectionId, "collection id");
+typed_id!(FeedId, "feed id");
+typed_id!(FeedEntryId, "feed entry id");
 typed_id!(AttachmentId, "attachment id");
 typed_id!(NoteId, "note id");
 typed_id!(WorkspaceId, "workspace id");

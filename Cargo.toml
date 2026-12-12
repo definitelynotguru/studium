@@ -9,6 +9,7 @@ members = [
     "crates/studium-pdf",
     "crates/studium-graph",
     "crates/studium-cli",
+    "crates/studium-feed",
     "crates/studium-app",
 ]
 default-members = [
@@ -27,6 +28,8 @@ rust-version = "1.100"
 
 [workspace.dependencies]
 studium-core = { path = "crates/studium-core" }
+ureq = { version = "3.6.0", features = ["json"] }
+
 studium-store = { path = "crates/studium-store" }
 studium-formats = { path = "crates/studium-formats" }
 studium-import = { path = "crates/studium-import" }
@@ -46,7 +49,6 @@ pdfium-render = "0.9.7"
 lopdf = "0.48.0"
 walkdir = "2"
 sha2 = "0.11.3"
-ureq = { version = "3.6.0", features = ["json"] }
 unicode-normalization = "0.1"
 rune = { git = "https://github.com/anomalyco/rune", rev = "86ede81f47904d784d743574784e0f03643577d1" }
 

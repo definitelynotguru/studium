@@ -286,4 +286,31 @@ else
   echo "[parity] skipping local API smoke check; curl is not installed"
 fi
 
+# --- feed subscription lifecycle ---
+FEED_DIR=$(mktemp -d /tmp/studium-feed.XXXXXX)
+cat > "$FEED_DIR/feed.xml" <<'XML'
+<?xml version="1.0"?>
+<rss version="2.0"><channel><title>Parity Feed</title>
+<item><guid>p1</guid><title>Parity paper one</title><link>https://example.com/p1</link></item>
+</channel></rss>
+XML
+if command -v python3 >/dev/null 2>&1; then
+  python3 -m http.server 18932 --directory "$FEED_DIR" >/dev/null 2>&1 &
+  FEED_SERVER_PID=$!
+  sleep 1
+  out=$($BIN --db "$DB" feed add http://127.0.0.1:18932/feed.xml)
+  need "$out" "Subscribed to Parity Feed" "feed subscription"
+  feed_id=$($BIN --db "$DB" feed list | cut -f1 | head -1)
+  if [[ -z "$feed_id" ]]; then echo "[parity] FAILED: feed listing empty" >&2; exit 1; fi
+  entries=$($BIN --db "$DB" feed entries "$feed_id")
+  need "$entries" "Parity paper one" "feed entries fetched"
+  entry_id=$(echo "$entries" | head -1 | cut -f1)
+  out=$($BIN --db "$DB" feed convert "$entry_id")
+  need "$out" "Converted to item" "feed entry conversion"
+  unread=$($BIN --db "$DB" feed entries "$feed_id" --unread | wc -l)
+  if [ "$unread" -ne 0 ]; then echo "[parity] FAILED: converted entries leave the unread list" >&2; exit 1; fi
+  kill "$FEED_SERVER_PID" 2>/dev/null || true
+  rm -rf "$FEED_DIR"
+fi
+
 echo "[parity] PASS"

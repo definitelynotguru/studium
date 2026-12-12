@@ -795,6 +795,28 @@ pub struct Collection {
     pub item_ids: BTreeSet<ItemId>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Feed {
+    pub id: crate::FeedId,
+    pub library_id: LibraryId,
+    pub url: String,
+    pub title: String,
+    pub last_refreshed: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedEntry {
+    pub id: crate::FeedEntryId,
+    pub feed_id: crate::FeedId,
+    pub guid: String,
+    pub title: String,
+    pub url: Option<String>,
+    pub summary: String,
+    pub published: Option<String>,
+    pub read: bool,
+    pub item_id: Option<ItemId>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RelationshipKind {

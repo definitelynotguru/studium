@@ -107,6 +107,11 @@ enum Commands {
         #[command(subcommand)]
         command: CollectionCommands,
     },
+    /// Subscribe to, refresh, and read syndication feeds
+    Feed {
+        #[command(subcommand)]
+        command: FeedCommands,
+    },
     /// Manage research workspaces
     Workspace {
         #[command(subcommand)]
@@ -160,6 +165,40 @@ enum PdfCommands {
         /// Clockwise degrees: 90, 180, or 270
         #[arg(long, default_value_t = 90)]
         degrees: u16,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum FeedCommands {
+    /// Subscribe to a feed URL
+    Add {
+        /// Feed URL
+        url: String,
+    },
+    /// List subscribed feeds with unread counts
+    List,
+    /// Refresh feeds, fetching new entries
+    Refresh {
+        /// Feed id or URL; omit to refresh all
+        feed: Option<String>,
+    },
+    /// List entries for a feed
+    Entries {
+        /// Feed id or URL
+        feed: String,
+        /// Only unread entries
+        #[arg(long)]
+        unread: bool,
+    },
+    /// Mark a feed entry read
+    Read {
+        /// Entry id
+        entry: String,
+    },
+    /// Convert a feed entry into a library item
+    Convert {
+        /// Entry id
+        entry: String,
     },
 }
 
@@ -521,6 +560,35 @@ fn run_pdf_command(command: PdfCommands) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
+fn refresh_feed_entries(
+    store: &mut Store,
+    feed: &studium_core::Feed,
+    parsed: &studium_feed::ParsedFeed,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let existing = store.feed_entries(feed.id)?;
+    let known: std::collections::BTreeSet<String> =
+        existing.iter().map(|e| e.guid.clone()).collect();
+    let mut added = 0;
+    for entry in &parsed.entries {
+        if entry.guid.is_empty() || known.contains(&entry.guid) {
+            continue;
+        }
+        store.upsert_feed_entry(&studium_core::FeedEntry {
+            id: studium_core::FeedEntryId::new(),
+            feed_id: feed.id,
+            guid: entry.guid.clone(),
+            title: entry.title.clone(),
+            url: entry.url.clone(),
+            summary: entry.summary.clone(),
+            published: entry.published.clone(),
+            read: false,
+            item_id: None,
+        })?;
+        added += 1;
+    }
+    Ok(added)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     if matches!(&cli.command, Commands::Pdf { .. }) {
@@ -794,6 +862,112 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         "{}\t{}\t{}\t{}",
                         attachment.id, attachment.content_type, attachment.path, attachment.title
                     );
+                }
+            }
+        },
+        Commands::Feed { command } => match command {
+            FeedCommands::Add { url } => {
+                let parsed = studium_feed::fetch_feed(&url)
+                    .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;
+                let feed = studium_core::Feed {
+                    id: studium_core::FeedId::new(),
+                    library_id: library,
+                    url: url.clone(),
+                    title: parsed.title.clone(),
+                    last_refreshed: None,
+                };
+                store.upsert_feed(&feed)?;
+                refresh_feed_entries(&mut store, &feed, &parsed)?;
+                println!(
+                    "Subscribed to {} ({} entries)",
+                    feed.title,
+                    parsed.entries.len()
+                );
+            }
+            FeedCommands::List => {
+                for feed in store.list_feeds(library)? {
+                    let unread = store
+                        .feed_entries(feed.id)?
+                        .iter()
+                        .filter(|e| !e.read)
+                        .count();
+                    println!("{}\t{}\t{} unread", feed.id, feed.title, unread);
+                }
+            }
+            FeedCommands::Refresh { feed: feed_arg } => {
+                let feeds = store.list_feeds(library)?;
+                let targets = match feed_arg {
+                    Some(arg) => feeds
+                        .into_iter()
+                        .filter(|f| f.id.to_string() == arg || f.url == arg)
+                        .collect::<Vec<_>>(),
+                    None => feeds,
+                };
+                if targets.is_empty() {
+                    return Err("no matching feed".into());
+                }
+                for feed in targets {
+                    let parsed = studium_feed::fetch_feed(&feed.url)
+                        .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;
+                    let count = refresh_feed_entries(&mut store, &feed, &parsed)?;
+                    let mut updated = feed.clone();
+                    updated.title = parsed.title.clone();
+                    updated.last_refreshed = Some(studium_core::time::now_iso8601());
+                    store.upsert_feed(&updated)?;
+                    println!("{}: {} new entries", parsed.title, count);
+                }
+            }
+            FeedCommands::Entries {
+                feed: feed_arg,
+                unread,
+            } => {
+                let feeds = store.list_feeds(library)?;
+                let feed = feeds
+                    .into_iter()
+                    .find(|f| f.id.to_string() == feed_arg || f.url == feed_arg)
+                    .ok_or("no matching feed")?;
+                for entry in store.feed_entries(feed.id)? {
+                    if unread && entry.read {
+                        continue;
+                    }
+                    println!(
+                        "{}\t{}{}\t{}",
+                        entry.id,
+                        if entry.read { "" } else { "[unread] " },
+                        entry.published.as_deref().unwrap_or(""),
+                        entry.title
+                    );
+                }
+            }
+            FeedCommands::Read { entry } => {
+                let id = studium_core::FeedEntryId::parse(&entry)
+                    .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;
+                store.mark_feed_entry_read(id, true)?;
+                println!("Marked read");
+            }
+            FeedCommands::Convert { entry } => {
+                let id = studium_core::FeedEntryId::parse(&entry)
+                    .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;
+                let entry = store.feed_entry(id)?.ok_or("no such entry")?;
+                if entry.item_id.is_some() {
+                    println!("Already converted");
+                } else {
+                    let mut item = Item::new(library, ItemKind::Webpage);
+                    item.set_field("title", entry.title.clone())?;
+                    if let Some(url) = &entry.url {
+                        item.set_field("url", url.clone())?;
+                    }
+                    if let Some(published) = &entry.published {
+                        item.set_field("date", published.clone())?;
+                    }
+                    if !entry.summary.is_empty() {
+                        item.set_field("abstract", entry.summary.clone())?;
+                    }
+                    item.add_tag(format!("feed:{}", entry.feed_id))?;
+                    store.apply(LibraryCommand::CreateItem { item: item.clone() })?;
+                    store.set_feed_entry_item(id, item.id)?;
+                    store.mark_feed_entry_read(id, true)?;
+                    println!("Converted to item {}", item.id);
                 }
             }
         },

@@ -1548,6 +1548,163 @@ impl Store {
             .map_err(Into::into)
     }
 
+    pub fn upsert_feed(&self, feed: &studium_core::Feed) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO feeds (id, library_id, url, title, last_refreshed) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET url = excluded.url, title = excluded.title, last_refreshed = excluded.last_refreshed",
+            params![
+                feed.id.to_string(),
+                feed.library_id.to_string(),
+                feed.url,
+                feed.title,
+                feed.last_refreshed,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_feeds(&self, library_id: LibraryId) -> Result<Vec<studium_core::Feed>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, library_id, url, title, last_refreshed FROM feeds WHERE library_id = ?1 ORDER BY title",
+        )?;
+        let rows = stmt.query_map(params![library_id.to_string()], |row| {
+            Ok(studium_core::Feed {
+                id: studium_core::FeedId::parse(&row.get::<_, String>(0)?)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                library_id: LibraryId::parse(&row.get::<_, String>(1)?)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                url: row.get(2)?,
+                title: row.get(3)?,
+                last_refreshed: row.get(4)?,
+            })
+        })?;
+        let mut feeds = Vec::new();
+        for row in rows {
+            feeds.push(row?);
+        }
+        Ok(feeds)
+    }
+
+    pub fn delete_feed(&self, feed_id: studium_core::FeedId) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM feed_entries WHERE feed_id = ?1",
+            params![feed_id.to_string()],
+        )?;
+        self.conn.execute(
+            "DELETE FROM feeds WHERE id = ?1",
+            params![feed_id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn upsert_feed_entry(&self, entry: &studium_core::FeedEntry) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO feed_entries (id, feed_id, guid, title, url, summary, published, read, item_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(feed_id, guid) DO UPDATE SET
+                title = excluded.title, url = excluded.url, summary = excluded.summary, published = excluded.published",
+            params![
+                entry.id.to_string(),
+                entry.feed_id.to_string(),
+                entry.guid,
+                entry.title,
+                entry.url,
+                entry.summary,
+                entry.published,
+                entry.read as i64,
+                entry.item_id.map(|id| id.to_string()),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn feed_entries(
+        &self,
+        feed_id: studium_core::FeedId,
+    ) -> Result<Vec<studium_core::FeedEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, feed_id, guid, title, url, summary, published, read, item_id
+             FROM feed_entries WHERE feed_id = ?1 ORDER BY published DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map(params![feed_id.to_string()], |row| {
+            Ok(studium_core::FeedEntry {
+                id: studium_core::FeedEntryId::parse(&row.get::<_, String>(0)?)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                feed_id: studium_core::FeedId::parse(&row.get::<_, String>(1)?)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                guid: row.get(2)?,
+                title: row.get(3)?,
+                url: row.get(4)?,
+                summary: row.get(5)?,
+                published: row.get(6)?,
+                read: row.get::<_, i64>(7)? != 0,
+                item_id: row
+                    .get::<_, Option<String>>(8)?
+                    .and_then(|id| studium_core::ItemId::parse(&id).ok()),
+            })
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(row?);
+        }
+        Ok(entries)
+    }
+
+    pub fn mark_feed_entry_read(
+        &self,
+        entry_id: studium_core::FeedEntryId,
+        read: bool,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE feed_entries SET read = ?1 WHERE id = ?2",
+            params![read as i64, entry_id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_feed_entry_item(
+        &self,
+        entry_id: studium_core::FeedEntryId,
+        item_id: ItemId,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE feed_entries SET item_id = ?1 WHERE id = ?2",
+            params![item_id.to_string(), entry_id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn feed_entry(
+        &self,
+        entry_id: studium_core::FeedEntryId,
+    ) -> Result<Option<studium_core::FeedEntry>> {
+        self.conn
+            .query_row(
+                "SELECT id, feed_id, guid, title, url, summary, published, read, item_id
+                 FROM feed_entries WHERE id = ?1",
+                params![entry_id.to_string()],
+                |row| {
+                    Ok(studium_core::FeedEntry {
+                        id: studium_core::FeedEntryId::parse(&row.get::<_, String>(0)?)
+                            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                        feed_id: studium_core::FeedId::parse(&row.get::<_, String>(1)?)
+                            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                        guid: row.get(2)?,
+                        title: row.get(3)?,
+                        url: row.get(4)?,
+                        summary: row.get(5)?,
+                        published: row.get(6)?,
+                        read: row.get::<_, i64>(7)? != 0,
+                        item_id: row
+                            .get::<_, Option<String>>(8)?
+                            .and_then(|id| studium_core::ItemId::parse(&id).ok()),
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     pub fn create_annotation(&mut self, item: &Item, annotation: &Annotation) -> Result<()> {
         item.validate()?;
         if item.id != annotation.id {
@@ -2269,6 +2426,27 @@ CREATE TABLE IF NOT EXISTS item_external_works (
     PRIMARY KEY (item_id, external_work_id)
 );
 CREATE INDEX IF NOT EXISTS item_external_works_work ON item_external_works(external_work_id);
+
+CREATE TABLE IF NOT EXISTS feeds (
+    id TEXT PRIMARY KEY,
+    library_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL,
+    last_refreshed TEXT
+);
+
+CREATE TABLE IF NOT EXISTS feed_entries (
+    id TEXT PRIMARY KEY,
+    feed_id TEXT NOT NULL,
+    guid TEXT NOT NULL,
+    title TEXT NOT NULL,
+    url TEXT,
+    summary TEXT NOT NULL DEFAULT '',
+    published TEXT,
+    read INTEGER NOT NULL DEFAULT 0,
+    item_id TEXT,
+    UNIQUE(feed_id, guid)
+);
 
 CREATE TABLE IF NOT EXISTS ui_state (
     key TEXT PRIMARY KEY,
