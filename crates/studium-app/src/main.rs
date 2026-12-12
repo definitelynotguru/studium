@@ -5180,6 +5180,23 @@ fn annotation_sidebar(
             .color(secondary),
         )
         .child(
+            row()
+                .key("annotations-to-note")
+                .role("button")
+                .label("Create note from annotations")
+                .h(26.0)
+                .px(8.0)
+                .center()
+                .radius(radius::SM)
+                .fill(secondary.alpha(0.12))
+                .on_press(|s: &mut State| create_note_from_annotations(s))
+                .child(
+                    text("Note from annotations")
+                        .font(type_::LABEL)
+                        .color(text_color),
+                ),
+        )
+        .child(
             text_input(&reader.annotation_filter, type_::BODY)
                 .key("reader-annotation-filter")
                 .label("Filter annotations")
@@ -10984,6 +11001,133 @@ fn ink_move_region(
     )
 }
 
+fn escape_html_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn annotation_page_sort_key(annotation: &Annotation) -> (u32, String) {
+    let page = annotation
+        .position
+        .get("page")
+        .and_then(|value| value.as_u64())
+        .map(|page| page as u32)
+        .unwrap_or_else(|| annotation.page_label.parse().unwrap_or(0));
+    (page, annotation.sort_index.clone())
+}
+
+fn create_note_from_annotations(s: &mut State) {
+    let Some(reader) = s.reader.as_ref() else {
+        return;
+    };
+    let parent_item_id = reader.item_id;
+    if reader.document_annotations.is_empty() {
+        s.status = "No annotations to collect into a note".to_owned();
+        return;
+    }
+    let mut annotations = reader.document_annotations.clone();
+    annotations.sort_by_key(annotation_page_sort_key);
+    let mut html = String::from("<h2>Annotations</h2>");
+    let mut plain = String::new();
+    for annotation in &annotations {
+        let kind = format!("{:?}", annotation.kind);
+        html.push_str(&format!(
+            "<p><b>{} &middot; page {}</b></p>",
+            kind, annotation.page_label
+        ));
+        plain.push_str(&format!(
+            "{kind} - page {}
+",
+            annotation.page_label
+        ));
+        if let Some(text) = annotation
+            .text
+            .as_ref()
+            .filter(|text| !text.trim().is_empty())
+        {
+            html.push_str(&format!(
+                "<blockquote>{}</blockquote>",
+                escape_html_text(text)
+            ));
+            plain.push_str(text);
+            plain.push('\n');
+        }
+        if let Some(comment) = annotation
+            .comment
+            .as_ref()
+            .filter(|comment| !comment.trim().is_empty())
+        {
+            html.push_str(&format!("<p>{}</p>", escape_html_text(comment)));
+            plain.push_str(comment);
+            plain.push('\n');
+        }
+        if annotation.kind == AnnotationKind::Image {
+            if let Some((_, _, pixels)) = reader.image_previews.get(&annotation.id) {
+                if let Some((width, height, rgba)) = pixels.to_rgba() {
+                    if let Some(png_bytes) = encode_crop_png(width, height, &rgba) {
+                        html.push_str(&image_crop_html_fragment(
+                            width,
+                            height,
+                            &base64_encode(&png_bytes),
+                        ));
+                    }
+                }
+            }
+            plain.push_str(
+                "[Image annotation]
+",
+            );
+        }
+        plain.push('\n');
+    }
+    let Some(parent) = s
+        .items
+        .iter()
+        .find(|item| item.id == parent_item_id)
+        .cloned()
+    else {
+        s.status = "Could not find the document's item".to_owned();
+        return;
+    };
+    let title = format!("{} - annotations", parent.title());
+    let mut note_item = Item::new(parent.library_id, ItemKind::Note);
+    if note_item.set_field("title", title.clone()).is_err() {
+        return;
+    }
+    let note = Note {
+        id: studium_core::NoteId::new(),
+        item_id: note_item.id,
+        parent_item_id: Some(parent_item_id),
+        title: title.clone(),
+        html,
+        plain_text: plain,
+    };
+    let note_item_id = note_item.id;
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library".to_owned();
+        return;
+    };
+    if store
+        .apply(studium_core::LibraryCommand::CreateNote {
+            item: note_item.clone(),
+            note,
+        })
+        .is_err()
+    {
+        s.status = "Could not create annotations note".to_owned();
+        return;
+    }
+    s.child_links.push(ChildItemLink {
+        child_item_id: note_item_id,
+        parent_item_id,
+        kind: studium_core::ChildItemKind::Note,
+    });
+    s.expanded_items.insert(parent_item_id);
+    s.items.push(note_item);
+    s.status = format!("Created note \"{title}\"");
+}
+
 fn movable_overlay(
     element: El,
     movable: bool,
@@ -14969,6 +15113,78 @@ second"
         assert!(
             (zoom - expected).abs() < 0.02,
             "fit-width zoom {zoom} should match viewport-derived {expected}"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn note_from_annotations_collects_sorted_content_with_escaping() {
+        let (path, mut state) = isolated_test_state("note-from-annotations");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let item_id = item.id;
+        let attachment_item_id = ItemId::new();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+            let mut attachment = Item::new(library, ItemKind::Attachment);
+            attachment.id = attachment_item_id;
+            store.upsert_item(&attachment).unwrap();
+        }
+        state.items = vec![item.clone()];
+        let make = |page: u32, kind: AnnotationKind, text: Option<&str>, comment: Option<&str>| {
+            studium_core::Annotation {
+                id: ItemId::new(),
+                attachment_item_id,
+                kind,
+                page_label: (page + 1).to_string(),
+                position: serde_json::json!({ "page": page, "x": 1.0, "y": 2.0 }),
+                color: "#ffd400".to_owned(),
+                text: text.map(str::to_owned),
+                comment: comment.map(str::to_owned),
+                sort_index: format!("{page:05}"),
+            }
+        };
+        let mut reader = ReaderState::new(item_id, attachment_item_id, PathBuf::from("paper.pdf"));
+        reader.document_annotations = vec![
+            make(4, AnnotationKind::Highlight, Some("later <quote>"), None),
+            make(
+                0,
+                AnnotationKind::Highlight,
+                Some("early text"),
+                Some("first comment"),
+            ),
+            make(2, AnnotationKind::Text, None, Some("note only")),
+        ];
+        state.reader = Some(reader);
+
+        create_note_from_annotations(&mut state);
+
+        let store = Store::open(&path).unwrap();
+        let notes = store.notes_for_item(item_id).unwrap();
+        assert_eq!(notes.len(), 1);
+        let note = &notes[0];
+        assert_eq!(note.title, "Paper - annotations");
+        let early = note.html.find("early text").unwrap();
+        let note_only = note.html.find("note only").unwrap();
+        let later = note.html.find("later &lt;quote&gt;").unwrap();
+        assert!(
+            early < note_only && note_only < later,
+            "annotations sort by page"
+        );
+        assert!(note.html.contains("<blockquote>early text</blockquote>"));
+        assert!(note.html.contains("page 1"));
+        assert!(note.plain_text.contains("first comment"));
+        assert!(state.status.contains("Created note"));
+        assert!(
+            state
+                .child_links
+                .iter()
+                .any(|link| link.child_item_id == note.item_id)
         );
         let _ = std::fs::remove_file(&path);
     }
