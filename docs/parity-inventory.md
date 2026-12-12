@@ -25,7 +25,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Collection creation/membership | Create root or nested collections in the shell and add/remove the selected item through typed commands | scenario |
 | Collection operations | Rename/delete run through typed commands and native sidebar controls, including descendant deletion and optional item trashing; drag, expand/collapse persistence and complete context actions remain inventory | scenario |
 | Membership | One item can belong to multiple collections; child items do not acquire incorrect independent membership | inventory |
-| Saved searches | Named searches persist, execute in the native sidebar, and can be created/replaced/deleted; full visual advanced-query editing remains inventory | scenario |
+| Saved searches | Named searches persist, execute in the native sidebar, and can be created/replaced/deleted from quick or advanced-builder queries; automatic UI refresh on library changes remains inventory | scenario |
 | Trash | Deleted items appear in the native trash view, restore through typed commands, and purge permanently only from trash with backing-child cleanup; hierarchical trash display and file-storage garbage collection remain inventory | scenario |
 | Feeds | Feed subscriptions refresh, mark read/unread, convert entries to library items and clean up old entries | inventory |
 | Groups | Group libraries display permission, ownership and sync state | inventory |
@@ -41,7 +41,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Context menu | Item actions reflect item kind, attachment availability, selection count and editable state | inventory |
 | Item hierarchy | Parent rows reveal child attachments and notes with indentation, expansion state and child-aware quick search | scenario |
 | Quick search | Search updates incrementally, handles empty state and preserves selection behavior | inventory |
-| Advanced search | Multi-condition boolean queries with field-specific operators run through CLI/store; visual builder and conversion remain inventory | scenario |
+| Advanced search | Multi-condition boolean queries with field-specific operators run through CLI/store and a native clause builder with All/Any composition, editing, removal, live filtering and persistence; dropdown ergonomics and query conversion remain inventory | scenario |
 | Duplicate view | Deterministic title/creator/year candidates appear in the native duplicate view; true grouping review, comparison and merge remain inventory | scenario |
 | Retraction state | Retracted works surface visible warnings and metadata provenance | inventory |
 

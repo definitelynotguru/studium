@@ -98,6 +98,22 @@ enum LibrarySpecialView {
     Duplicates,
 }
 
+struct AdvancedClauseEditor {
+    field: SearchField,
+    operator: SearchOperator,
+    value: TextEdit,
+}
+
+impl Default for AdvancedClauseEditor {
+    fn default() -> Self {
+        Self {
+            field: SearchField::Title,
+            operator: SearchOperator::Contains,
+            value: TextEdit::default(),
+        }
+    }
+}
+
 struct State {
     items: Vec<Item>,
     workspaces: Vec<Workspace>,
@@ -141,6 +157,9 @@ struct State {
     evidence_quotes: BTreeMap<EvidenceId, TextEdit>,
     evidence_comments: BTreeMap<EvidenceId, TextEdit>,
     related_item_input: TextEdit,
+    advanced_builder_open: bool,
+    advanced_join_any: bool,
+    advanced_clauses: Vec<AdvancedClauseEditor>,
 }
 
 #[derive(Debug, Clone)]
@@ -387,6 +406,9 @@ impl State {
             evidence_quotes: BTreeMap::new(),
             evidence_comments: BTreeMap::new(),
             related_item_input: TextEdit::default(),
+            advanced_builder_open: false,
+            advanced_join_any: false,
+            advanced_clauses: vec![AdvancedClauseEditor::default()],
         };
         state.sync_evidence_editors();
         state.refresh_graph_context();
@@ -997,15 +1019,152 @@ fn delete_selected_collection(s: &mut State) {
     };
 }
 
+const ADVANCED_FIELDS: [SearchField; 9] = [
+    SearchField::Any,
+    SearchField::Title,
+    SearchField::Creator,
+    SearchField::Tag,
+    SearchField::Date,
+    SearchField::Doi,
+    SearchField::Publication,
+    SearchField::Abstract,
+    SearchField::ItemKind,
+];
+
+const ADVANCED_OPERATORS: [SearchOperator; 8] = [
+    SearchOperator::Contains,
+    SearchOperator::DoesNotContain,
+    SearchOperator::Is,
+    SearchOperator::IsNot,
+    SearchOperator::BeginsWith,
+    SearchOperator::EndsWith,
+    SearchOperator::IsEmpty,
+    SearchOperator::IsNotEmpty,
+];
+
+fn search_field_label(field: SearchField) -> &'static str {
+    match field {
+        SearchField::Any => "Any",
+        SearchField::Title => "Title",
+        SearchField::Creator => "Creator",
+        SearchField::Tag => "Tag",
+        SearchField::Date => "Date",
+        SearchField::Doi => "DOI",
+        SearchField::Publication => "Publication",
+        SearchField::Abstract => "Abstract",
+        SearchField::ItemKind => "Kind",
+    }
+}
+
+fn search_operator_label(operator: SearchOperator) -> &'static str {
+    match operator {
+        SearchOperator::Contains => "contains",
+        SearchOperator::DoesNotContain => "not contains",
+        SearchOperator::Is => "is",
+        SearchOperator::IsNot => "is not",
+        SearchOperator::BeginsWith => "begins",
+        SearchOperator::EndsWith => "ends",
+        SearchOperator::IsEmpty => "empty",
+        SearchOperator::IsNotEmpty => "not empty",
+    }
+}
+
+fn cycle_advanced_field(s: &mut State, index: usize) {
+    let Some(clause) = s.advanced_clauses.get_mut(index) else {
+        return;
+    };
+    let position = ADVANCED_FIELDS
+        .iter()
+        .position(|field| *field == clause.field)
+        .unwrap_or(0);
+    clause.field = ADVANCED_FIELDS[(position + 1) % ADVANCED_FIELDS.len()];
+}
+
+fn cycle_advanced_operator(s: &mut State, index: usize) {
+    let Some(clause) = s.advanced_clauses.get_mut(index) else {
+        return;
+    };
+    let position = ADVANCED_OPERATORS
+        .iter()
+        .position(|operator| *operator == clause.operator)
+        .unwrap_or(0);
+    clause.operator = ADVANCED_OPERATORS[(position + 1) % ADVANCED_OPERATORS.len()];
+}
+
+fn add_advanced_clause(s: &mut State) {
+    s.advanced_clauses.push(AdvancedClauseEditor::default());
+}
+
+fn remove_advanced_clause(s: &mut State, index: usize) {
+    if s.advanced_clauses.len() > 1 && index < s.advanced_clauses.len() {
+        s.advanced_clauses.remove(index);
+    } else if let Some(clause) = s.advanced_clauses.get_mut(index) {
+        *clause = AdvancedClauseEditor::default();
+    }
+}
+
+fn advanced_builder_query(s: &State) -> Option<AdvancedSearchQuery> {
+    if !s.advanced_builder_open {
+        return None;
+    }
+    let clauses = s
+        .advanced_clauses
+        .iter()
+        .filter_map(|clause| {
+            let value = clause.value.text.trim().to_owned();
+            let valueless = matches!(
+                clause.operator,
+                SearchOperator::IsEmpty | SearchOperator::IsNotEmpty
+            );
+            if value.is_empty() && !valueless {
+                None
+            } else {
+                Some(SearchClause {
+                    field: clause.field,
+                    operator: clause.operator,
+                    value,
+                })
+            }
+        })
+        .collect::<Vec<_>>();
+    if clauses.is_empty() {
+        None
+    } else {
+        Some(AdvancedSearchQuery {
+            join: if s.advanced_join_any {
+                SearchJoinMode::Any
+            } else {
+                SearchJoinMode::All
+            },
+            clauses,
+        })
+    }
+}
+
+fn toggle_advanced_builder(s: &mut State) {
+    s.advanced_builder_open = !s.advanced_builder_open;
+    if s.advanced_builder_open && s.advanced_clauses.is_empty() {
+        s.advanced_clauses.push(AdvancedClauseEditor::default());
+    }
+    if s.advanced_builder_open {
+        s.selected_saved_search = None;
+    }
+}
+
 fn save_current_filter_as_search(s: &mut State) {
     let value = s.filter.text.trim().to_owned();
-    if value.is_empty() {
-        s.status = "Enter a quick-search query before saving it".to_owned();
+    let builder_query = advanced_builder_query(s);
+    if value.is_empty() && builder_query.is_none() {
+        s.status = "Enter a quick or advanced query before saving it".to_owned();
         return;
     }
     let mut name = s.saved_search_name.text.trim().to_owned();
     if name.is_empty() {
-        name = value.chars().take(40).collect();
+        name = if builder_query.is_some() {
+            "Advanced search".to_owned()
+        } else {
+            value.chars().take(40).collect()
+        };
     }
     let library_id = match s
         .items
@@ -1042,14 +1201,14 @@ fn save_current_filter_as_search(s: &mut State) {
         id: existing.unwrap_or_else(SavedSearchId::new),
         library_id,
         name: name.clone(),
-        query: AdvancedSearchQuery {
+        query: builder_query.unwrap_or(AdvancedSearchQuery {
             join: SearchJoinMode::All,
             clauses: vec![SearchClause {
                 field: SearchField::Any,
                 operator: SearchOperator::Contains,
                 value,
             }],
-        },
+        }),
     };
     let Ok(mut store) = Store::open(s.db_path.clone()) else {
         s.status = "Could not open library".to_owned();
@@ -1397,6 +1556,166 @@ fn export_library_to_path(s: &mut State, path: &std::path::Path, format_index: u
     }
 }
 
+fn advanced_search_panel(
+    s: &State,
+    text_color: Color,
+    secondary: Color,
+    fill: Color,
+    border: Color,
+    accent: Color,
+) -> El {
+    let mut panel = col()
+        .key("advanced-search-panel")
+        .w_full()
+        .gap(5.0)
+        .px(10.0)
+        .py(8.0)
+        .fill(fill)
+        .border(1.0, border)
+        .child(
+            row()
+                .key("advanced-search-controls")
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text("Advanced search")
+                        .font(type_::LABEL)
+                        .color(secondary)
+                        .grow(1.0),
+                )
+                .child(
+                    row()
+                        .key("advanced-join-toggle")
+                        .role("button")
+                        .label("Toggle boolean join mode")
+                        .h(24.0)
+                        .px(7.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(accent.alpha(0.14))
+                        .on_press(|s: &mut State| s.advanced_join_any = !s.advanced_join_any)
+                        .child(
+                            text(if s.advanced_join_any {
+                                "Match any"
+                            } else {
+                                "Match all"
+                            })
+                            .font(type_::LABEL)
+                            .color(text_color),
+                        ),
+                )
+                .child(
+                    row()
+                        .key("advanced-add-clause")
+                        .role("button")
+                        .label("Add search clause")
+                        .h(24.0)
+                        .px(7.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(accent.alpha(0.14))
+                        .on_press(|s: &mut State| add_advanced_clause(s))
+                        .child(text("Add").font(type_::LABEL).color(text_color)),
+                )
+                .child(
+                    row()
+                        .key("advanced-close")
+                        .role("button")
+                        .label("Close advanced search")
+                        .h(24.0)
+                        .px(7.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(secondary.alpha(0.14))
+                        .on_press(|s: &mut State| toggle_advanced_builder(s))
+                        .child(text("Close").font(type_::LABEL).color(secondary)),
+                ),
+        );
+    for (index, clause) in s.advanced_clauses.iter().enumerate() {
+        panel = panel.child(
+            row()
+                .key(format!("advanced-clause-{index}"))
+                .w_full()
+                .gap(5.0)
+                .center_y()
+                .child(
+                    row()
+                        .key(format!("advanced-field-{index}"))
+                        .role("button")
+                        .label("Cycle advanced search field")
+                        .w(88.0)
+                        .h(26.0)
+                        .px(6.0)
+                        .center_y()
+                        .radius(radius::SM)
+                        .fill(Color::TRANSPARENT)
+                        .border(1.0, border)
+                        .on_press(move |s: &mut State| cycle_advanced_field(s, index))
+                        .child(
+                            text(search_field_label(clause.field))
+                                .font(type_::LABEL)
+                                .color(text_color),
+                        ),
+                )
+                .child(
+                    row()
+                        .key(format!("advanced-operator-{index}"))
+                        .role("button")
+                        .label("Cycle advanced search operator")
+                        .w(92.0)
+                        .h(26.0)
+                        .px(6.0)
+                        .center_y()
+                        .radius(radius::SM)
+                        .fill(Color::TRANSPARENT)
+                        .border(1.0, border)
+                        .on_press(move |s: &mut State| cycle_advanced_operator(s, index))
+                        .child(
+                            text(search_operator_label(clause.operator))
+                                .font(type_::LABEL)
+                                .color(text_color),
+                        ),
+                )
+                .child(
+                    text_input(&clause.value, type_::BODY)
+                        .key(format!("advanced-value-{index}"))
+                        .label("Advanced search value")
+                        .placeholder("value", secondary)
+                        .single_line()
+                        .color(text_color)
+                        .grow(1.0)
+                        .h(26.0)
+                        .px(6.0)
+                        .radius(radius::SM)
+                        .fill(Color::TRANSPARENT)
+                        .border(1.0, border)
+                        .on_edit(move |s: &mut State| {
+                            if s.advanced_clauses.is_empty() {
+                                s.advanced_clauses.push(AdvancedClauseEditor::default());
+                            }
+                            let index = index.min(s.advanced_clauses.len() - 1);
+                            &mut s.advanced_clauses[index].value
+                        }),
+                )
+                .child(
+                    row()
+                        .key(format!("advanced-remove-{index}"))
+                        .role("button")
+                        .label("Remove search clause")
+                        .w(28.0)
+                        .h(26.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(secondary.alpha(0.14))
+                        .on_press(move |s: &mut State| remove_advanced_clause(s, index))
+                        .child(text("×").font(type_::LABEL).color(secondary)),
+                ),
+        );
+    }
+    panel
+}
+
 fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
@@ -1406,10 +1725,11 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .selected_collection
         .and_then(|index| s.collections.get(index))
         .map(|collection| &collection.item_ids);
-    let advanced_query = s
+    let builder_query = advanced_builder_query(s);
+    let advanced_query = builder_query.as_ref().or(s
         .selected_saved_search
         .and_then(|index| s.saved_searches.get(index))
-        .map(|search| &search.query);
+        .map(|search| &search.query));
     let special_items = match s.special_view {
         Some(LibrarySpecialView::Unfiled) => Some(unfiled_item_ids(&s.items, &s.collections)),
         Some(LibrarySpecialView::Duplicates) => Some(duplicate_item_ids(&s.items)),
@@ -1483,6 +1803,22 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(t.control_off)
         .child(text("Lookup").font(type_::LABEL).color(t.text))
         .on_press(|s: &mut State| request_identifier_lookup(s));
+
+    let advanced_button = row()
+        .key("advanced-search-toggle")
+        .role("button")
+        .label("Toggle advanced search")
+        .h(32.0)
+        .px(10.0)
+        .center()
+        .radius(radius::SM)
+        .fill(if s.advanced_builder_open {
+            accent.alpha(0.22)
+        } else {
+            t.control_off
+        })
+        .child(text("Advanced").font(type_::LABEL).color(t.text))
+        .on_press(|s: &mut State| toggle_advanced_builder(s));
 
     let export_button = row()
         .key("export-library")
@@ -1639,6 +1975,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(search)
         .child(identifier_input)
         .child(identifier_button)
+        .child(advanced_button)
         .child(export_button)
         .child(import_pdf_button)
         .child(new_item_button)
@@ -1996,6 +2333,23 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 })
                 .on_press(move |s: &mut State| {
                     s.selected_saved_search = Some(search_index);
+                    if let Some(search) = s.saved_searches.get(search_index) {
+                        s.advanced_join_any = search.query.join == SearchJoinMode::Any;
+                        s.advanced_clauses = search
+                            .query
+                            .clauses
+                            .iter()
+                            .map(|clause| AdvancedClauseEditor {
+                                field: clause.field,
+                                operator: clause.operator,
+                                value: TextEdit::new(clause.value.clone()),
+                            })
+                            .collect();
+                        if s.advanced_clauses.is_empty() {
+                            s.advanced_clauses.push(AdvancedClauseEditor::default());
+                        }
+                    }
+                    s.advanced_builder_open = false;
                     s.selected_collection = None;
                     s.selected_workspace = None;
                     s.special_view = None;
@@ -2347,20 +2701,29 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             ),
         );
     }
-    let center = col()
+    let mut center = col()
         .key("item-table")
         .grow(1.0)
         .shrink()
         .h_full()
-        .fill(t.bg)
-        .child(header)
-        .child(
-            rows.scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .grow(1.0)
-            .min_h(0.0),
-        );
+        .fill(t.bg);
+    if s.advanced_builder_open {
+        center = center.child(advanced_search_panel(
+            s,
+            t.text,
+            t.text_secondary,
+            t.card,
+            t.card_border,
+            accent,
+        ));
+    }
+    center = center.child(header).child(
+        rows.scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .grow(1.0)
+        .min_h(0.0),
+    );
 
     let detail = if let Some(workspace_index) = s.selected_workspace {
         workspace_pane(
@@ -7395,5 +7758,83 @@ second"
         let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
         rt.frame(0.0);
         assert!(rt.find("purge-selected").is_some());
+    }
+    #[test]
+    fn advanced_builder_composes_filters_and_saves_typed_query() {
+        let (path, _) = isolated_test_state("advanced-builder");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut rust = Item::new(library, ItemKind::JournalArticle);
+        rust.set_field("title", "Rust memory safety").unwrap();
+        rust.set_field("date", "2024").unwrap();
+        let mut python = Item::new(library, ItemKind::JournalArticle);
+        python.set_field("title", "Python memory safety").unwrap();
+        python.set_field("date", "2020").unwrap();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&rust).unwrap();
+            store.upsert_item(&python).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.advanced_builder_open = true;
+        state.advanced_clauses = vec![
+            AdvancedClauseEditor {
+                field: SearchField::Title,
+                operator: SearchOperator::Contains,
+                value: TextEdit::new("memory"),
+            },
+            AdvancedClauseEditor {
+                field: SearchField::Date,
+                operator: SearchOperator::Is,
+                value: TextEdit::new("2024"),
+            },
+        ];
+        let query = advanced_builder_query(&state).unwrap();
+        assert_eq!(query.join, SearchJoinMode::All);
+        assert_eq!(query.clauses.len(), 2);
+        let rows = library_rows(
+            &state.items,
+            &state.child_links,
+            None,
+            "",
+            &state.expanded_items,
+            Some(&query),
+            &BTreeSet::new(),
+            &state.note_texts,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            state.items[rows[0].item_index].title(),
+            "Rust memory safety"
+        );
+        state.advanced_join_any = true;
+        let query = advanced_builder_query(&state).unwrap();
+        assert_eq!(query.join, SearchJoinMode::Any);
+        state.advanced_join_any = false;
+        state.saved_search_name = TextEdit::new("Memory 2024");
+        save_current_filter_as_search(&mut state);
+        assert_eq!(state.saved_searches.len(), 1);
+        assert_eq!(state.saved_searches[0].query.clauses.len(), 2);
+        assert_eq!(
+            state.saved_searches[0].query.clauses[1].field,
+            SearchField::Date
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn advanced_builder_controls_are_structurally_present() {
+        let mut state = State::default();
+        state.advanced_builder_open = true;
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("advanced-search-panel").is_some());
+        assert!(rt.find("advanced-join-toggle").is_some());
+        assert!(rt.find("advanced-field-0").is_some());
+        assert!(rt.find("advanced-operator-0").is_some());
+        assert!(rt.find("advanced-value-0").is_some());
+        assert!(rt.find("advanced-add-clause").is_some());
     }
 }
