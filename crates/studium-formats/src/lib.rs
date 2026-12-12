@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use studium_core::{Creator, CreatorName, CreatorRole, Item, ItemKind, LibraryId};
 use thiserror::Error;
@@ -17,6 +18,8 @@ pub enum FormatError {
     Bibtex { position: usize, message: String },
     #[error(transparent)]
     Domain(#[from] studium_core::Error),
+    #[error("invalid CSL JSON: {0}")]
+    Json(#[from] serde_json::Error),
 }
 
 pub type Result<T> = std::result::Result<T, FormatError>;
@@ -111,6 +114,307 @@ pub fn item_from_bibtex_entry(library: LibraryId, entry: &BibtexEntry) -> Result
         item.set_field("extra", extra.join("; "))?;
     }
     Ok(item)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CslItem {
+    #[serde(rename = "type")]
+    pub item_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub author: Vec<CslCreator>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub editor: Vec<CslCreator>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issued: Option<CslDate>,
+    #[serde(
+        rename = "container-title",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub container_title: Option<String>,
+    #[serde(rename = "DOI", default, skip_serializing_if = "Option::is_none")]
+    pub doi: Option<String>,
+    #[serde(rename = "URL", default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(rename = "abstract", default, skip_serializing_if = "Option::is_none")]
+    pub abstract_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    #[serde(rename = "ISBN", default, skip_serializing_if = "Option::is_none")]
+    pub isbn: Option<String>,
+    #[serde(rename = "ISSN", default, skip_serializing_if = "Option::is_none")]
+    pub issn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyword: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CslCreator {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub literal: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct CslDate {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub date_parts: Vec<Vec<i64>>,
+}
+
+pub fn parse_csl_json(input: &str) -> Result<Vec<CslItem>> {
+    let value: serde_json::Value = serde_json::from_str(input)?;
+    if value.is_array() {
+        return Ok(serde_json::from_value(value)?);
+    }
+    Ok(vec![serde_json::from_value(value)?])
+}
+
+pub fn item_from_csl_item(library: LibraryId, csl: &CslItem) -> Result<Item> {
+    let kind = match csl.item_type.as_str() {
+        "article-journal" | "article" => ItemKind::JournalArticle,
+        "paper-conference" => ItemKind::ConferencePaper,
+        "book" => ItemKind::Book,
+        "chapter" => ItemKind::BookSection,
+        "thesis" => ItemKind::Thesis,
+        "report" => ItemKind::Report,
+        "webpage" => ItemKind::Webpage,
+        "post-weblog" => ItemKind::BlogPost,
+        "dataset" => ItemKind::Dataset,
+        "preprint" => ItemKind::Preprint,
+        "manuscript" => ItemKind::Manuscript,
+        _ => ItemKind::Document,
+    };
+    let mut item = Item::new(library, kind);
+    item.set_field(
+        "title",
+        csl.title.clone().unwrap_or_else(|| "Untitled".into()),
+    )?;
+    item.set_field("_cslType", csl.item_type.as_str())?;
+    if let Some(id) = &csl.id {
+        item.set_field("_cslId", csl_id_text(id))?;
+    }
+    for (order, creator) in csl.author.iter().enumerate() {
+        item.creators.push(Creator {
+            name: csl_creator_name(creator),
+            role: CreatorRole::Author,
+            order: order as u32,
+        });
+    }
+    for creator in &csl.editor {
+        item.creators.push(Creator {
+            name: csl_creator_name(creator),
+            role: CreatorRole::Editor,
+            order: item.creators.len() as u32,
+        });
+    }
+    if let Some(date) = csl_date_text(csl) {
+        item.set_field("date", date)?;
+    }
+    for (target, value) in [
+        ("publicationTitle", csl.container_title.as_ref()),
+        ("DOI", csl.doi.as_ref()),
+        ("url", csl.url.as_ref()),
+        ("abstractNote", csl.abstract_note.as_ref()),
+        ("pages", csl.page.as_ref()),
+        ("volume", csl.volume.as_ref()),
+        ("issue", csl.issue.as_ref()),
+        ("publisher", csl.publisher.as_ref()),
+        ("ISBN", csl.isbn.as_ref()),
+        ("ISSN", csl.issn.as_ref()),
+    ] {
+        if let Some(value) = value {
+            item.set_field(target, value.as_str())?;
+        }
+    }
+    if let Some(keywords) = &csl.keyword {
+        for keyword in keywords
+            .split(',')
+            .map(str::trim)
+            .filter(|tag| !tag.is_empty())
+        {
+            item.add_tag(keyword)?;
+        }
+    }
+    if !csl.extra.is_empty() {
+        item.set_field("_cslUnknown", serde_json::to_string(&csl.extra)?)?;
+    }
+    Ok(item)
+}
+
+pub fn item_to_csl_item(item: &Item) -> CslItem {
+    let item_type = item
+        .fields
+        .get("_cslType")
+        .map(|value| value.as_text())
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| match item.kind {
+            ItemKind::JournalArticle => "article-journal".into(),
+            ItemKind::ConferencePaper => "paper-conference".into(),
+            ItemKind::Book => "book".into(),
+            ItemKind::BookSection => "chapter".into(),
+            ItemKind::Thesis => "thesis".into(),
+            ItemKind::Report => "report".into(),
+            ItemKind::Webpage => "webpage".into(),
+            ItemKind::BlogPost => "post-weblog".into(),
+            ItemKind::Dataset => "dataset".into(),
+            ItemKind::Preprint => "preprint".into(),
+            ItemKind::Manuscript => "manuscript".into(),
+            _ => "document".into(),
+        });
+    let date_parts = item
+        .fields
+        .get("date")
+        .map(|value| value.as_text())
+        .and_then(|date| {
+            let mut parts = date
+                .split('-')
+                .filter_map(|part| part.parse::<i64>().ok())
+                .collect::<Vec<_>>();
+            if parts.is_empty() {
+                None
+            } else {
+                parts.truncate(3);
+                Some(vec![parts])
+            }
+        });
+    CslItem {
+        item_type,
+        id: item
+            .fields
+            .get("_cslId")
+            .map(|value| serde_json::Value::String(value.as_text())),
+        title: Some(item.title()),
+        author: item
+            .creators
+            .iter()
+            .filter(|creator| creator.role == CreatorRole::Author)
+            .map(|creator| csl_creator_model(&creator.name))
+            .collect(),
+        editor: item
+            .creators
+            .iter()
+            .filter(|creator| creator.role == CreatorRole::Editor)
+            .map(|creator| csl_creator_model(&creator.name))
+            .collect(),
+        issued: date_parts.map(|date_parts| CslDate { date_parts }),
+        container_title: item
+            .fields
+            .get("publicationTitle")
+            .map(|value| value.as_text()),
+        doi: item.fields.get("DOI").map(|value| value.as_text()),
+        url: item.fields.get("url").map(|value| value.as_text()),
+        abstract_note: item.fields.get("abstractNote").map(|value| value.as_text()),
+        page: item.fields.get("pages").map(|value| value.as_text()),
+        volume: item.fields.get("volume").map(|value| value.as_text()),
+        issue: item.fields.get("issue").map(|value| value.as_text()),
+        publisher: item.fields.get("publisher").map(|value| value.as_text()),
+        isbn: item.fields.get("ISBN").map(|value| value.as_text()),
+        issn: item.fields.get("ISSN").map(|value| value.as_text()),
+        keyword: if item.tags.is_empty() {
+            None
+        } else {
+            Some(item.tags.iter().cloned().collect::<Vec<_>>().join(", "))
+        },
+        extra: item
+            .fields
+            .get("_cslUnknown")
+            .and_then(|value| serde_json::from_str(&value.as_text()).ok())
+            .unwrap_or_default(),
+    }
+}
+
+pub fn export_csl_json(items: &[Item]) -> Result<String> {
+    let csl_items = items
+        .iter()
+        .filter(|item| {
+            !matches!(
+                item.kind,
+                ItemKind::Attachment | ItemKind::Annotation | ItemKind::Note
+            )
+        })
+        .map(item_to_csl_item)
+        .collect::<Vec<_>>();
+    Ok(serde_json::to_string_pretty(&csl_items)?)
+}
+
+fn csl_id_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(value) => value.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn csl_date_text(csl: &CslItem) -> Option<String> {
+    let parts = csl.issued.as_ref()?.date_parts.first()?;
+    if parts.is_empty() {
+        return None;
+    }
+    let mut text = parts[0].to_string();
+    if let Some(month) = parts.get(1) {
+        text.push_str(&format!("-{month:02}"));
+    }
+    if let Some(day) = parts.get(2) {
+        text.push_str(&format!("-{day:02}"));
+    }
+    Some(text)
+}
+
+fn csl_creator_name(creator: &CslCreator) -> CreatorName {
+    if let Some(literal) = creator
+        .literal
+        .as_ref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        CreatorName::Organization {
+            name: literal.clone(),
+        }
+    } else {
+        CreatorName::Person {
+            first: creator.given.clone().unwrap_or_default(),
+            last: creator.family.clone().unwrap_or_default(),
+        }
+    }
+}
+
+fn csl_creator_model(name: &CreatorName) -> CslCreator {
+    match name {
+        CreatorName::Person { first, last } => CslCreator {
+            given: if first.is_empty() {
+                None
+            } else {
+                Some(first.clone())
+            },
+            family: if last.is_empty() {
+                None
+            } else {
+                Some(last.clone())
+            },
+            literal: None,
+        },
+        CreatorName::Organization { name } => CslCreator {
+            given: None,
+            family: None,
+            literal: Some(name.clone()),
+        },
+    }
 }
 
 pub fn export_bibtex(items: &[Item]) -> String {
@@ -554,5 +858,47 @@ mod tests {
         assert_eq!(round_tripped.key, "doe2020memory");
         assert_eq!(round_tripped.fields["author"], "Doe, Jane");
         assert_eq!(round_tripped.fields["title"], "Memory Safety");
+    }
+
+    #[test]
+    fn csl_json_maps_domain_fields_creators_tags_and_unknowns() {
+        let parsed = parse_csl_json(
+            r#"[{
+                "id":"work-1",
+                "type":"article-journal",
+                "title":"Memory safety",
+                "author":[{"given":"Ada","family":"Lovelace"}],
+                "editor":[{"literal":"ACM Editorial Board"}],
+                "issued":{"date-parts":[[2024,3,2]]},
+                "container-title":"Journal of Systems",
+                "DOI":"10.1/test",
+                "abstract":"Abstract",
+                "keyword":"rust, memory",
+                "custom-note":"preserve me"
+            }]"#,
+        )
+        .unwrap();
+        let item = item_from_csl_item(LibraryId::new(), &parsed[0]).unwrap();
+        assert_eq!(item.kind, ItemKind::JournalArticle);
+        assert_eq!(item.creators.len(), 2);
+        assert_eq!(item.fields["date"].as_text(), "2024-03-02");
+        assert!(item.tags.contains("rust"));
+        assert!(item.fields["_cslUnknown"].as_text().contains("custom-note"));
+        let exported = export_csl_json(&[item]).unwrap();
+        assert!(exported.contains("work-1"));
+        assert!(exported.contains("custom-note"));
+        assert!(exported.contains("Lovelace"));
+    }
+
+    #[test]
+    fn csl_export_uses_stable_type_and_date_parts() {
+        let mut item = Item::new(LibraryId::new(), ItemKind::ConferencePaper);
+        item.set_field("title", "Paper").unwrap();
+        item.set_field("date", "2024-05-06").unwrap();
+        item.creators.push(Creator::person("Ada", "Lovelace", 0));
+        let csl = item_to_csl_item(&item);
+        assert_eq!(csl.item_type, "paper-conference");
+        assert_eq!(csl.issued.unwrap().date_parts, vec![vec![2024, 5, 6]]);
+        assert_eq!(csl.author[0].family.as_deref(), Some("Lovelace"));
     }
 }

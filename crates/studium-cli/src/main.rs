@@ -12,7 +12,10 @@ use studium_core::{
     LibraryId, MetadataValue, Note, NoteId, ReadingQueueEntry, ReadingStatus, ResearchQuestion,
     Workspace, WorkspaceId,
 };
-use studium_formats::{export_bibtex, item_from_bibtex_entry, parse_bibtex};
+use studium_formats::{
+    export_bibtex, export_csl_json, item_from_bibtex_entry, item_from_csl_item, parse_bibtex,
+    parse_csl_json,
+};
 use studium_graph::{KnowledgeGraph, OpenAlexClient, enrich_item_metadata};
 use studium_pdf::{PdfEngine, PdfiumEngine};
 use studium_store::Store;
@@ -378,6 +381,7 @@ enum CollectionCommands {
 enum ExportFormat {
     Bibtex,
     Json,
+    CslJson,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -424,6 +428,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let rendered = match format {
                 ExportFormat::Bibtex => export_bibtex(&items),
                 ExportFormat::Json => serde_json::to_string_pretty(&items)?,
+                ExportFormat::CslJson => export_csl_json(&items)?,
             };
             if let Some(output) = output {
                 std::fs::write(output, rendered)?;
@@ -911,6 +916,16 @@ fn import_path(
             duplicates += bibtex_duplicates;
             continue;
         }
+        if extension == "json" {
+            let (csl_imported, csl_duplicates) = import_csl_json_file(store, library, &file)?;
+            if csl_imported == 0 && csl_duplicates == 0 {
+                skipped += 1;
+            } else {
+                imported += csl_imported;
+                duplicates += csl_duplicates;
+            }
+            continue;
+        }
         let content_type = match extension.as_str() {
             "pdf" => "application/pdf",
             "epub" => "application/epub+zip",
@@ -951,6 +966,72 @@ fn import_path(
     }
     println!("imported={imported} duplicates={duplicates} skipped={skipped}");
     Ok(())
+}
+
+fn import_csl_json_file(
+    store: &mut Store,
+    library: LibraryId,
+    path: &Path,
+) -> Result<(usize, usize), Box<dyn std::error::Error>> {
+    let input = std::fs::read_to_string(path)?;
+    let entries = match parse_csl_json(&input) {
+        Ok(entries) => entries,
+        Err(_) => return Ok((0, 0)),
+    };
+    if !entries.iter().any(|entry| !entry.item_type.is_empty()) {
+        return Ok((0, 0));
+    }
+    let existing = store.list_items(100_000)?;
+    let mut seen_ids = existing
+        .iter()
+        .filter_map(|item| item.fields.get("_cslId").map(|value| value.as_text()))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut seen_fallbacks = existing
+        .iter()
+        .map(|item| {
+            format!(
+                "{}|{}|{}",
+                item.title().to_lowercase(),
+                item.fields
+                    .get("date")
+                    .map(|value| value.as_text())
+                    .unwrap_or_default(),
+                item.fields
+                    .get("DOI")
+                    .map(|value| value.as_text().to_lowercase())
+                    .unwrap_or_default()
+            )
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut imported = 0usize;
+    let mut duplicates = 0usize;
+    for entry in &entries {
+        let item = item_from_csl_item(library, entry)?;
+        let fallback = format!(
+            "{}|{}|{}",
+            item.title().to_lowercase(),
+            item.fields
+                .get("date")
+                .map(|value| value.as_text())
+                .unwrap_or_default(),
+            item.fields
+                .get("DOI")
+                .map(|value| value.as_text().to_lowercase())
+                .unwrap_or_default()
+        );
+        let duplicate = item
+            .fields
+            .get("_cslId")
+            .map(|value| !seen_ids.insert(value.as_text()))
+            .unwrap_or_else(|| !seen_fallbacks.insert(fallback));
+        if duplicate {
+            duplicates += 1;
+            continue;
+        }
+        store.apply(LibraryCommand::CreateItem { item })?;
+        imported += 1;
+    }
+    Ok((imported, duplicates))
 }
 
 fn import_bibtex_file(

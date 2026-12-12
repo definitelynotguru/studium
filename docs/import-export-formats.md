@@ -21,6 +21,27 @@ Known limitations:
 - LaTeX accents and text-formatting commands are not fully translated to Unicode rich text yet.
 - Corporate-author brace provenance is not preserved perfectly after cleanup.
 - Crossref/series relationships and BibLaTeX-specific data models are incomplete.
-- RIS, CSL JSON, MODS, RDF, and translator-driven web imports remain unimplemented.
+- RIS, MODS, RDF, and translator-driven web imports remain unimplemented.
 
 These limitations belong in executable fixtures as import fidelity grows; they should not be hidden behind permissive parsing.
+
+## CSL JSON
+
+Implemented now:
+
+- Single-object or array `.json` import when objects carry a CSL `type`
+- Common kind mapping for journal articles, conference papers, books, chapters, theses, reports, webpages, blog posts, datasets, preprints, manuscripts, and documents
+- Personal and literal creator mapping for authors and editors
+- Date-part conversion for year, month, and day precision
+- Core metadata mapping for container title, DOI, URL, abstract, pages, volume, issue, publisher, ISBN, and ISSN
+- Keyword import into tags and tag export back to comma-separated keywords
+- CSL identifiers, types, and unknown JSON fields preserved for round trips
+- Duplicate detection by CSL id when present, otherwise by normalized title/date/DOI fallback
+- Export through `studium export --format csl-json`
+
+Known limitations:
+
+- CSL type coverage is not exhaustive; unmapped types currently become generic documents while preserving their original type metadata.
+- Name particles, suffixes, non-dropping particles, and institutional-author nuance are simplified.
+- Date seasons, circa flags, literals, and range dates are not fully modeled yet.
+- The importer intentionally ignores Studium's internal debugging JSON export rather than treating it as CSL input.

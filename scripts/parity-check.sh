@@ -132,7 +132,33 @@ need "$bib_export" "@article{doe2020memory" "BibTeX key-preserving export"
 need "$bib_export" "journal = {Journal of Rust}" "BibTeX journal export"
 
 if command -v curl >/dev/null 2>&1; then
-  step "local HTTP API health, search, and typed commands"
+  step "CSL JSON import, duplicate detection, search, and export"
+CSL_FILE=$(mktemp /tmp/studium-csl.XXXXXX.json)
+cat >"$CSL_FILE" <<'JSON'
+[{
+  "id": "csl-memory-1",
+  "type": "article-journal",
+  "title": "CSL memory safety",
+  "author": [{"given": "Grace", "family": "Hopper"}],
+  "issued": {"date-parts": [[2023, 4, 5]]},
+  "container-title": "Journal of CSL",
+  "DOI": "10.2/csl-memory",
+  "keyword": "csl, memory",
+  "custom-note": "preserved"
+}]
+JSON
+csl_import=$($BIN --db "$DB" import "$CSL_FILE")
+need "$csl_import" "imported=1" "CSL JSON import"
+csl_duplicate=$($BIN --db "$DB" import "$CSL_FILE")
+need "$csl_duplicate" "duplicates=1" "CSL duplicate detection"
+csl_search=$($BIN --db "$DB" search "CSL memory")
+need "$csl_search" "Hopper, Grace" "CSL creator search visibility"
+csl_export=$($BIN --db "$DB" export --format csl-json)
+need "$csl_export" "csl-memory-1" "CSL stable id export"
+need "$csl_export" "custom-note" "CSL unknown field export"
+rm -f "$CSL_FILE"
+
+step "local HTTP API health, search, and typed commands"
   $BIN --db "$DB" serve --addr 127.0.0.1:18645 >/tmp/studium-parity-api.log 2>&1 &
   API_PID=$!
   ready=0

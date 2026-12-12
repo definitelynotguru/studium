@@ -4138,6 +4138,8 @@ dependencies = [
 name = "studium-formats"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "studium-core",
  "thiserror 2.0.21",
 ]
