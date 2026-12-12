@@ -60,6 +60,8 @@ struct State {
     metadata: MetadataEditorState,
     note_editor: NoteEditorState,
     annotation_comments: BTreeMap<ItemId, TextEdit>,
+    evidence_quotes: BTreeMap<EvidenceId, TextEdit>,
+    evidence_comments: BTreeMap<EvidenceId, TextEdit>,
 }
 
 #[derive(Debug, Clone)]
@@ -262,9 +264,34 @@ impl State {
             metadata: MetadataEditorState::default(),
             note_editor: NoteEditorState::default(),
             annotation_comments: BTreeMap::new(),
+            evidence_quotes: BTreeMap::new(),
+            evidence_comments: BTreeMap::new(),
         };
+        state.sync_evidence_editors();
         state.refresh_graph_context();
         state
+    }
+
+    fn sync_evidence_editors(&mut self) {
+        let live_ids = self
+            .workspaces
+            .iter()
+            .flat_map(|workspace| workspace.evidence_board.iter().map(|card| card.id))
+            .collect::<BTreeSet<_>>();
+        self.evidence_quotes.retain(|id, _| live_ids.contains(id));
+        self.evidence_comments.retain(|id, _| live_ids.contains(id));
+        for card in self
+            .workspaces
+            .iter()
+            .flat_map(|workspace| workspace.evidence_board.iter())
+        {
+            self.evidence_quotes
+                .entry(card.id)
+                .or_insert_with(|| TextEdit::new(card.quote.clone()));
+            self.evidence_comments
+                .entry(card.id)
+                .or_insert_with(|| TextEdit::new(card.comment.clone()));
+        }
     }
 
     fn refresh_graph_context(&mut self) {
@@ -880,8 +907,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     let detail = if let Some(workspace_index) = s.selected_workspace {
         workspace_pane(
             workspace_index,
-            s.workspaces.get(workspace_index),
-            &s.items,
+            s,
             t.text,
             t.text_secondary,
             t.card,
@@ -1801,6 +1827,61 @@ fn mark_queue_entry_read(s: &mut State, workspace_index: usize, item_id: ItemId)
     }
 }
 
+fn add_selected_item_evidence(s: &mut State, workspace_index: usize) {
+    let Some(item) = s.items.get(s.selected) else {
+        s.status = "Select an item before adding evidence".to_owned();
+        return;
+    };
+    if item.kind == ItemKind::Attachment {
+        s.status = "Select the attachment's research item, note or annotation".to_owned();
+        return;
+    }
+    let source_kind = match item.kind {
+        ItemKind::Note => studium_core::EvidenceSourceKind::Note,
+        ItemKind::Annotation => studium_core::EvidenceSourceKind::Annotation,
+        _ => studium_core::EvidenceSourceKind::Item,
+    };
+    let item_id = item.id;
+    let quote = item.title();
+    let Some(workspace) = s.workspaces.get_mut(workspace_index) else {
+        return;
+    };
+    if workspace.hypotheses.is_empty() {
+        s.status = format!("{} has no hypothesis for evidence", workspace.name);
+        return;
+    }
+    if workspace.evidence_board.iter().any(|card| {
+        card.hypothesis_index == 0
+            && card.source_item_id == item_id
+            && card.source_kind == source_kind
+    }) {
+        s.status = "Selected item is already evidence for hypothesis 0".to_owned();
+        return;
+    }
+    let card = studium_core::EvidenceCard {
+        id: EvidenceId::new(),
+        hypothesis_index: 0,
+        source_item_id: item_id,
+        source_kind,
+        polarity: studium_core::EvidencePolarity::Supports,
+        quote,
+        comment: String::new(),
+        position: workspace.evidence_board.len() as u32,
+        created_at: studium_core::time::now_iso8601(),
+    };
+    workspace.evidence_board.push(card.clone());
+    if let Some(hypothesis) = workspace.hypotheses.get_mut(0) {
+        hypothesis.evidence_item_ids.insert(item_id);
+    }
+    let workspace = workspace.clone();
+    if let Ok(store) = Store::open(default_db_path()) {
+        if store.upsert_workspace(&workspace).is_ok() {
+            s.status = format!("Added evidence to hypothesis 0 in {}", workspace.name);
+        }
+    }
+    s.sync_evidence_editors();
+}
+
 fn open_workspace_evidence_item(s: &mut State, item_id: ItemId) {
     if let Some(index) = s.items.iter().position(|item| item.id == item_id) {
         s.selected = index;
@@ -1832,22 +1913,133 @@ fn remove_workspace_evidence(s: &mut State, workspace_index: usize, evidence_id:
     }
 }
 
-fn workspace_pane(
-    workspace_index: usize,
-    workspace: Option<&Workspace>,
-    items: &[Item],
+fn evidence_quote_field(
+    evidence_id: EvidenceId,
+    quote: String,
+    edit: Option<&TextEdit>,
     text_color: Color,
     secondary: Color,
-    card: Color,
     border: Color,
 ) -> El {
+    if let Some(edit) = edit {
+        text_input(edit, type_::BODY)
+            .key(format!("evidence-quote-{evidence_id}"))
+            .label("Evidence excerpt")
+            .placeholder("Evidence excerpt", secondary)
+            .color(text_color)
+            .w_full()
+            .h(28.0)
+            .px(6.0)
+            .py(3.0)
+            .radius(radius::SM)
+            .fill(Color::TRANSPARENT)
+            .border(1.0, border)
+            .single_line()
+            .on_edit(move |s: &mut State| {
+                s.evidence_quotes
+                    .entry(evidence_id)
+                    .or_insert_with(|| TextEdit::new(""))
+            })
+            .on_input_change(move |s: &mut State, _| {
+                persist_evidence_field(s, evidence_id, "quote")
+            })
+    } else {
+        text(quote).font(type_::BODY).color(text_color).truncate()
+    }
+}
+
+fn evidence_comment_field(
+    evidence_id: EvidenceId,
+    edit: Option<&TextEdit>,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+) -> El {
+    if let Some(edit) = edit {
+        text_input(edit, type_::BODY)
+            .key(format!("evidence-comment-{evidence_id}"))
+            .label("Evidence comment")
+            .placeholder("Why does this matter?", secondary)
+            .color(text_color)
+            .w_full()
+            .min_h(48.0)
+            .px(6.0)
+            .py(4.0)
+            .radius(radius::SM)
+            .fill(Color::TRANSPARENT)
+            .border(1.0, border)
+            .return_inserts_newline(true)
+            .on_edit(move |s: &mut State| {
+                s.evidence_comments
+                    .entry(evidence_id)
+                    .or_insert_with(|| TextEdit::new(""))
+            })
+            .on_input_change(move |s: &mut State, _| {
+                persist_evidence_field(s, evidence_id, "comment")
+            })
+    } else {
+        el().key(format!("evidence-comment-missing-{evidence_id}"))
+    }
+}
+
+fn persist_evidence_field(s: &mut State, evidence_id: EvidenceId, key: &'static str) {
+    let value = match key {
+        "quote" => s
+            .evidence_quotes
+            .get(&evidence_id)
+            .map(|edit| edit.text.clone()),
+        "comment" => s
+            .evidence_comments
+            .get(&evidence_id)
+            .map(|edit| edit.text.clone()),
+        _ => None,
+    };
+    let Some(value) = value else {
+        return;
+    };
+    let mut found = None;
+    for (workspace_index, workspace) in s.workspaces.iter().enumerate() {
+        if let Some(card_index) = workspace
+            .evidence_board
+            .iter()
+            .position(|card| card.id == evidence_id)
+        {
+            found = Some((workspace_index, card_index));
+            break;
+        }
+    }
+    let Some((workspace_index, card_index)) = found else {
+        return;
+    };
+    let mut workspace = s.workspaces[workspace_index].clone();
+    match key {
+        "quote" => workspace.evidence_board[card_index].quote = value,
+        "comment" => workspace.evidence_board[card_index].comment = value,
+        _ => unreachable!(),
+    }
+    s.workspaces[workspace_index] = workspace.clone();
+    if let Ok(store) = Store::open(default_db_path()) {
+        let _ = store.upsert_workspace(&workspace);
+    }
+}
+
+fn workspace_pane(
+    workspace_index: usize,
+    state: &State,
+    text_color: Color,
+    secondary: Color,
+    card_color: Color,
+    border: Color,
+) -> El {
+    let workspace = state.workspaces.get(workspace_index);
+    let items = &state.items;
     let mut pane = col()
         .key("workspace-details")
         .w(300.0)
         .h_full()
         .padding(14.0)
         .gap(10.0)
-        .fill(card)
+        .fill(card_color)
         .border(1.0, border)
         .child(
             text("Research workspace")
@@ -1887,6 +2079,25 @@ fn workspace_pane(
         text_color,
         secondary,
     ));
+    if !workspace.hypotheses.is_empty() {
+        pane = pane.child(
+            row()
+                .key("workspace-add-evidence")
+                .role("button")
+                .label("Add selected item as evidence")
+                .h(28.0)
+                .px(9.0)
+                .center()
+                .radius(radius::SM)
+                .fill(secondary.alpha(0.14))
+                .on_press(move |s: &mut State| add_selected_item_evidence(s, workspace_index))
+                .child(
+                    text("Add selected item as evidence")
+                        .font(type_::LABEL)
+                        .color(text_color),
+                ),
+        );
+    }
     if !workspace.questions.is_empty() {
         pane = pane.child(detail_section(
             "Research questions",
@@ -1954,7 +2165,21 @@ fn workspace_pane(
                             .grow(1.0)
                             .min_w(0.0)
                             .gap(2.0)
-                            .child(text(quote).font(type_::BODY).color(text_color).truncate())
+                            .child(evidence_quote_field(
+                                card.id,
+                                quote,
+                                state.evidence_quotes.get(&card.id),
+                                text_color,
+                                secondary,
+                                border,
+                            ))
+                            .child(evidence_comment_field(
+                                card.id,
+                                state.evidence_comments.get(&card.id),
+                                text_color,
+                                secondary,
+                                border,
+                            ))
                             .child(
                                 text(format!(
                                     "{polarity} · {source_kind} · hypothesis {} · {source_title}",
@@ -3319,6 +3544,7 @@ second"
             notes: Default::default(),
         });
         state.selected_workspace = Some(0);
+        state.sync_evidence_editors();
         let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
         rt.frame(0.0);
         assert!(rt.find("workspace-details").is_some());
@@ -3326,6 +3552,11 @@ second"
         assert!(rt.find(&format!("evidence-card-{evidence_id}")).is_some());
         assert!(rt.find(&format!("evidence-open-{evidence_id}")).is_some());
         assert!(rt.find(&format!("evidence-remove-{evidence_id}")).is_some());
+        assert!(rt.find(&format!("evidence-quote-{evidence_id}")).is_some());
+        assert!(
+            rt.find(&format!("evidence-comment-{evidence_id}"))
+                .is_some()
+        );
     }
 
     #[test]
@@ -3358,11 +3589,53 @@ second"
             notes: Default::default(),
         });
         state.selected_workspace = Some(0);
+        state.sync_evidence_editors();
+        state.evidence_quotes.get_mut(&evidence_id).unwrap().text =
+            "Edited evidence excerpt".into();
+        persist_evidence_field(&mut state, evidence_id, "quote");
+        assert_eq!(
+            state.workspaces[0].evidence_board[0].quote,
+            "Edited evidence excerpt"
+        );
         open_workspace_evidence_item(&mut state, source_item_id);
         assert_eq!(state.selected, 0);
         assert_eq!(state.selected_workspace, None);
         remove_workspace_evidence(&mut state, 0, evidence_id);
         assert!(state.workspaces[0].evidence_board.is_empty());
+    }
+
+    #[test]
+    fn add_selected_item_evidence_is_idempotent() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let mut source_item = Item::new(library, ItemKind::JournalArticle);
+        source_item.set_field("title", "Evidence paper").unwrap();
+        let source_item_id = source_item.id;
+        state.items = vec![source_item];
+        state.selected = 0;
+        state.workspaces.push(Workspace {
+            id: studium_core::WorkspaceId::new(),
+            library_id: library,
+            name: "Memory safety".into(),
+            questions: vec![],
+            hypotheses: vec![studium_core::Hypothesis {
+                statement: "Isolation helps".into(),
+                confidence: 70,
+                evidence_item_ids: Default::default(),
+            }],
+            reading_queue: vec![],
+            evidence_board: vec![],
+            notes: Default::default(),
+        });
+        add_selected_item_evidence(&mut state, 0);
+        add_selected_item_evidence(&mut state, 0);
+        assert_eq!(state.workspaces[0].evidence_board.len(), 1);
+        assert_eq!(
+            state.workspaces[0].evidence_board[0].source_item_id,
+            source_item_id
+        );
+        assert_eq!(state.workspaces[0].hypotheses[0].evidence_item_ids.len(), 1);
+        assert_eq!(state.evidence_quotes.len(), 1);
     }
 
     #[test]

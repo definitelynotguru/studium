@@ -25,7 +25,8 @@ Behavioral fixtures extending this baseline:
 - `knowledge_graph_map_renders_local_and_external_nodes` verifies the graph panel and heterogeneous local/external nodes.
 - `detail-discover` is the explicit asynchronous scholarly-discovery entry point; the details fixture verifies it mounts beside the graph context.
 - `workspace_shell_renders_research_state` verifies research workspace questions, hypotheses, evidence cards, source-opening controls, removal controls, and queue state.
-- `workspace_evidence_actions_update_selection_and_cards` verifies evidence-card source navigation and removal state transitions.
+- `workspace_evidence_actions_update_selection_and_cards` verifies evidence-card editing, source navigation, and removal state transitions.
+- `add_selected_item_evidence_is_idempotent` verifies workspace evidence creation from the selected library row without duplicate cards.
 
 ## PDF reader fixture
 
