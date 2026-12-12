@@ -14344,7 +14344,7 @@ fn request_sync(s: &mut State) {
             };
             let outcome = studium_sync::sync_cycle(&mut store, &mut transport, library)
                 .map_err(|error| error.to_string())?;
-            Ok(format!(
+            let mut message = format!(
                 "Synced: pushed {}+{}, pulled {}+{}, {} deletions, {} conflicts",
                 outcome.pushed_items,
                 outcome.pushed_collections,
@@ -14352,7 +14352,36 @@ fn request_sync(s: &mut State) {
                 outcome.pulled_collections,
                 outcome.deletions_applied,
                 outcome.conflicts
-            ))
+            );
+            if outcome.conflicts > 0 {
+                // name the conflicted items so the user knows which local edits won
+                let titles: Vec<String> = outcome
+                    .conflict_keys
+                    .iter()
+                    .filter_map(|key| ItemId::parse(key).ok())
+                    .filter_map(|id| store.item(id).ok().flatten())
+                    .map(|item| {
+                        item.fields
+                            .get("title")
+                            .map(|value| value.as_text())
+                            .filter(|title| !title.is_empty())
+                            .unwrap_or_else(|| "Untitled".to_owned())
+                    })
+                    .take(3)
+                    .collect();
+                if !titles.is_empty() {
+                    let suffix = if outcome.conflicts > titles.len() {
+                        ", ..."
+                    } else {
+                        ""
+                    };
+                    message.push_str(&format!(
+                        " (local edits kept: {titles}{suffix})",
+                        titles = titles.join(", ")
+                    ));
+                }
+            }
+            Ok(message)
         },
     );
 }

@@ -680,6 +680,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 outcome.files_downloaded,
                 outcome.last_version
             );
+            if !outcome.conflict_keys.is_empty() {
+                println!(
+                    "Conflicts resolved in favor of local edits: {}",
+                    outcome.conflict_keys.join(", ")
+                );
+            }
         }
         Commands::Search {
             query,
