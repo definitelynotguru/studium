@@ -320,6 +320,14 @@ struct ActiveInkStroke {
 }
 
 #[derive(Debug, Clone)]
+struct ActiveAnnotationMove {
+    annotation_id: ItemId,
+    pane: ReaderPane,
+    page: u32,
+    last: [f32; 2],
+}
+
+#[derive(Debug, Clone)]
 struct ActiveImageRect {
     pane: ReaderPane,
     page: u32,
@@ -357,6 +365,7 @@ struct ReaderState {
     thumbnail_synced_page: Option<u32>,
     image_previews: BTreeMap<ItemId, (u32, u32, Pixels)>,
     image_preview_failures: BTreeSet<ItemId>,
+    moving_annotation: Option<ActiveAnnotationMove>,
     eraser_tool_active: bool,
     eraser_drag_active: bool,
     eraser_originals: BTreeMap<ItemId, Annotation>,
@@ -395,6 +404,7 @@ impl ReaderState {
             thumbnail_synced_page: None,
             image_previews: BTreeMap::new(),
             image_preview_failures: BTreeSet::new(),
+            moving_annotation: None,
             eraser_tool_active: false,
             eraser_drag_active: false,
             eraser_originals: BTreeMap::new(),
@@ -4201,8 +4211,8 @@ fn continuous_pdf_page_view(
         };
         let x = x_pdf as f32 / page_width.max(1.0) * width;
         let y = y_pdf as f32 / page_height.max(1.0) * height;
-        page = page.child(
-            el().key(format!(
+        let marker = el()
+            .key(format!(
                 "continuous-text-note-{suffix}-{page_number}-{annotation_index}"
             ))
             .absolute((x - 7.0).max(0.0), (y - 7.0).max(0.0))
@@ -4210,8 +4220,18 @@ fn continuous_pdf_page_view(
             .center()
             .radius(7.0)
             .fill(annotation_color(annotation, 0xff))
-            .child(text("T").font(type_::LABEL).color(Color::WHITE)),
-        );
+            .child(text("T").font(type_::LABEL).color(Color::WHITE));
+        page = page.child(movable_overlay(
+            marker,
+            !movable_annotation_tool_active(reader),
+            annotation.id,
+            pane_kind,
+            page_number,
+            page_width,
+            page_height,
+            width,
+            height,
+        ));
     }
     for (annotation_index, (color, rects)) in underline_rects.iter().enumerate() {
         for (rect_index, rect) in rects.iter().enumerate() {
@@ -4243,15 +4263,25 @@ fn continuous_pdf_page_view(
         } else {
             format!("image-annotation-{suffix}-{page_number}-{annotation_index}")
         };
-        page = page.child(
-            el().key(key)
-                .absolute(x, y)
-                .size(rect_width, rect_height)
-                .border(
-                    (3.0 / page_width.max(1.0) * width).max(1.0),
-                    annotation_color(annotation, 0xff),
-                ),
-        );
+        let overlay = el()
+            .key(key)
+            .absolute(x, y)
+            .size(rect_width, rect_height)
+            .border(
+                (3.0 / page_width.max(1.0) * width).max(1.0),
+                annotation_color(annotation, 0xff),
+            );
+        page = page.child(movable_overlay(
+            overlay,
+            !movable_annotation_tool_active(reader),
+            annotation.id,
+            pane_kind,
+            page_number,
+            page_width,
+            page_height,
+            width,
+            height,
+        ));
     }
     if let Some(active_image) = reader
         .active_image
@@ -4529,15 +4559,25 @@ fn pdf_pane_view(
         };
         let x = x_pdf as f32 / pane.page_width.max(1.0) * width;
         let y = y_pdf as f32 / pane.page_height.max(1.0) * height;
-        page = page.child(
-            el().key(format!("text-note-{suffix}-{annotation_index}"))
-                .absolute((x - 7.0).max(0.0), (y - 7.0).max(0.0))
-                .size(14.0, 14.0)
-                .center()
-                .radius(7.0)
-                .fill(annotation_color(annotation, 0xff))
-                .child(text("T").font(type_::LABEL).color(Color::WHITE)),
-        );
+        let marker = el()
+            .key(format!("text-note-{suffix}-{annotation_index}"))
+            .absolute((x - 7.0).max(0.0), (y - 7.0).max(0.0))
+            .size(14.0, 14.0)
+            .center()
+            .radius(7.0)
+            .fill(annotation_color(annotation, 0xff))
+            .child(text("T").font(type_::LABEL).color(Color::WHITE));
+        page = page.child(movable_overlay(
+            marker,
+            !movable_annotation_tool_active(reader),
+            annotation.id,
+            pane_kind,
+            pane.page,
+            pane.page_width,
+            pane.page_height,
+            width,
+            height,
+        ));
     }
     for (annotation_index, (color, rects)) in pane.underline_rects.iter().enumerate() {
         for (rect_index, rect) in rects.iter().enumerate() {
@@ -4565,15 +4605,25 @@ fn pdf_pane_view(
         };
         let [x, y, rect_width, rect_height] =
             image_rect_display(rect, pane.page_width, pane.page_height, width, height);
-        page = page.child(
-            el().key(format!("image-annotation-{suffix}-{annotation_index}"))
-                .absolute(x, y)
-                .size(rect_width, rect_height)
-                .border(
-                    (3.0 / pane.page_width.max(1.0) * width).max(1.0),
-                    annotation_color(annotation, 0xff),
-                ),
-        );
+        let overlay = el()
+            .key(format!("image-annotation-{suffix}-{annotation_index}"))
+            .absolute(x, y)
+            .size(rect_width, rect_height)
+            .border(
+                (3.0 / pane.page_width.max(1.0) * width).max(1.0),
+                annotation_color(annotation, 0xff),
+            );
+        page = page.child(movable_overlay(
+            overlay,
+            !movable_annotation_tool_active(reader),
+            annotation.id,
+            pane_kind,
+            pane.page,
+            pane.page_width,
+            pane.page_height,
+            width,
+            height,
+        ));
     }
     if let Some(active_image) = reader
         .active_image
@@ -10080,6 +10130,237 @@ fn finish_ink_annotation(s: &mut State, pane_kind: ReaderPane, page: u32, points
     s.status = "Ink annotation saved; edit its comment in the sidebar".to_owned();
 }
 
+fn translate_annotation_position(
+    position: &serde_json::Value,
+    dx: f32,
+    dy: f32,
+) -> serde_json::Value {
+    let mut translated = position.clone();
+    let Some(object) = translated.as_object_mut() else {
+        return translated;
+    };
+    if let (Some(x), Some(y)) = (
+        object.get("x").and_then(|value| value.as_f64()),
+        object.get("y").and_then(|value| value.as_f64()),
+    ) {
+        object.insert("x".to_owned(), serde_json::json!(x + dx as f64));
+        object.insert("y".to_owned(), serde_json::json!(y + dy as f64));
+    }
+    if let Some(rects) = object
+        .get("rects")
+        .and_then(|value| value.as_array())
+        .cloned()
+    {
+        let moved = rects
+            .into_iter()
+            .map(|rect| {
+                let Some(values) = rect.as_array() else {
+                    return rect;
+                };
+                if values.len() < 4 {
+                    return rect;
+                }
+                let mut moved = values.clone();
+                if let (Some(x), Some(y)) = (values[0].as_f64(), values[1].as_f64()) {
+                    moved[0] = serde_json::json!(x + dx as f64);
+                    moved[1] = serde_json::json!(y + dy as f64);
+                }
+                serde_json::Value::Array(moved)
+            })
+            .collect::<Vec<_>>();
+        object.insert("rects".to_owned(), serde_json::Value::Array(moved));
+    }
+    if let Some(paths) = object
+        .get("paths")
+        .and_then(|value| value.as_array())
+        .cloned()
+    {
+        let moved = paths
+            .into_iter()
+            .map(|path| {
+                let Some(points) = path.as_array() else {
+                    return path;
+                };
+                serde_json::Value::Array(
+                    points
+                        .iter()
+                        .map(|point| {
+                            let Some(pair) = point.as_array() else {
+                                return point.clone();
+                            };
+                            if pair.len() < 2 {
+                                return point.clone();
+                            }
+                            match (pair[0].as_f64(), pair[1].as_f64()) {
+                                (Some(x), Some(y)) => {
+                                    serde_json::json!([x + dx as f64, y + dy as f64])
+                                }
+                                _ => point.clone(),
+                            }
+                        })
+                        .collect(),
+                )
+            })
+            .collect::<Vec<_>>();
+        object.insert("paths".to_owned(), serde_json::Value::Array(moved));
+    }
+    translated
+}
+
+fn translate_annotation_in_reader(
+    reader: &mut ReaderState,
+    annotation_id: ItemId,
+    dx: f32,
+    dy: f32,
+) {
+    for annotation in reader
+        .document_annotations
+        .iter_mut()
+        .filter(|annotation| annotation.id == annotation_id)
+    {
+        annotation.position = translate_annotation_position(&annotation.position, dx, dy);
+    }
+    for pane_kind in [ReaderPane::Primary, ReaderPane::Secondary] {
+        if pane_kind == ReaderPane::Secondary && reader.secondary.is_none() {
+            continue;
+        }
+        let pane = reader.pane_mut(pane_kind);
+        let mut changed = false;
+        for annotation in pane
+            .annotations
+            .iter_mut()
+            .filter(|annotation| annotation.id == annotation_id)
+        {
+            annotation.position = translate_annotation_position(&annotation.position, dx, dy);
+            changed = true;
+        }
+        if changed {
+            let (highlights, underlines) = annotation_visuals(&pane.annotations);
+            pane.highlights = highlights;
+            pane.underline_rects = underlines;
+        }
+    }
+}
+
+fn movable_annotation_tool_active(reader: &ReaderState) -> bool {
+    reader.ink_tool_active
+        || reader.eraser_tool_active
+        || reader.image_tool_active
+        || reader.placing_text_annotation
+}
+
+fn movable_overlay(
+    element: El,
+    movable: bool,
+    annotation_id: ItemId,
+    pane_kind: ReaderPane,
+    page_number: u32,
+    page_width: f32,
+    page_height: f32,
+    width: f32,
+    height: f32,
+) -> El {
+    if movable {
+        element
+            .cursor(Cursor::Move)
+            .on_drag(move |s: &mut State, drag, _| {
+                handle_annotation_move_drag(
+                    s,
+                    annotation_id,
+                    pane_kind,
+                    page_number,
+                    page_width,
+                    page_height,
+                    width,
+                    height,
+                    drag,
+                )
+            })
+    } else {
+        element
+    }
+}
+
+fn handle_annotation_move_drag(
+    s: &mut State,
+    annotation_id: ItemId,
+    pane_kind: ReaderPane,
+    page: u32,
+    page_width: f32,
+    page_height: f32,
+    width: f32,
+    height: f32,
+    drag: &mut Drag,
+) {
+    let _ = height;
+    let scale_x = page_width / width.max(1.0);
+    let scale_y = page_height / height.max(1.0);
+    match drag.phase {
+        Phase::Down => {
+            if let Some(reader) = s.reader.as_mut() {
+                activate_reader_pane(reader, pane_kind);
+                reader.moving_annotation = Some(ActiveAnnotationMove {
+                    annotation_id,
+                    pane: pane_kind,
+                    page,
+                    last: [drag.dx * scale_x, drag.dy * scale_y],
+                });
+            }
+        }
+        Phase::Move => {
+            if let Some(reader) = s.reader.as_mut() {
+                let matches = reader
+                    .moving_annotation
+                    .as_ref()
+                    .is_some_and(|active| active.annotation_id == annotation_id);
+                if matches {
+                    let total = [drag.dx * scale_x, drag.dy * scale_y];
+                    let last = reader.moving_annotation.as_ref().unwrap().last;
+                    let dx = total[0] - last[0];
+                    let dy = total[1] - last[1];
+                    if let Some(active) = reader.moving_annotation.as_mut() {
+                        active.last = total;
+                    }
+                    translate_annotation_in_reader(reader, annotation_id, dx, dy);
+                }
+            }
+        }
+        Phase::Up => {
+            finish_annotation_move(s, annotation_id);
+        }
+    }
+}
+
+fn finish_annotation_move(s: &mut State, annotation_id: ItemId) {
+    let Some(reader) = s.reader.as_mut() else {
+        return;
+    };
+    let was_moving = reader
+        .moving_annotation
+        .as_ref()
+        .is_some_and(|active| active.annotation_id == annotation_id);
+    if !was_moving {
+        return;
+    }
+    reader.moving_annotation = None;
+    let Some(annotation) = reader
+        .document_annotations
+        .iter()
+        .find(|annotation| annotation.id == annotation_id)
+        .cloned()
+    else {
+        return;
+    };
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
+        if store
+            .apply(studium_core::LibraryCommand::UpsertAnnotation { annotation })
+            .is_ok()
+        {
+            s.status = "Annotation moved".to_owned();
+        }
+    }
+}
+
 const MIN_IMAGE_ANNOTATION_SIZE: f32 = 10.0;
 
 fn normalized_image_rect(start: [f32; 2], current: [f32; 2]) -> [f32; 4] {
@@ -12921,6 +13202,28 @@ second"
     }
 
     #[test]
+    fn moving_annotations_translates_positions_by_kind() {
+        let position = serde_json::json!({
+            "page": 0,
+            "x": 10.0,
+            "y": 20.0,
+            "rects": [[30.0, 40.0, 50.0, 60.0]],
+            "paths": [[[1.0, 2.0], [3.0, 4.0]]]
+        });
+        let moved = translate_annotation_position(&position, 5.0, -2.0);
+        assert_eq!(moved["x"].as_f64().unwrap(), 15.0);
+        assert_eq!(moved["y"].as_f64().unwrap(), 18.0);
+        let rect = moved["rects"][0].as_array().unwrap();
+        assert_eq!(rect[0].as_f64().unwrap(), 35.0);
+        assert_eq!(rect[1].as_f64().unwrap(), 38.0);
+        assert_eq!(rect[2].as_f64().unwrap(), 50.0);
+        assert_eq!(rect[3].as_f64().unwrap(), 60.0);
+        let point = moved["paths"][0][1].as_array().unwrap();
+        assert_eq!(point[0].as_f64().unwrap(), 8.0);
+        assert_eq!(point[1].as_f64().unwrap(), 2.0);
+    }
+
+    #[test]
     fn image_annotation_crops_scale_and_clamp_pdf_regions() {
         let mut rgba = Vec::new();
         for row in 0..100u8 {
@@ -13508,6 +13811,91 @@ second"
         assert_eq!(annotations[0].color, "#ffd400");
         assert!(!rt.state.reader.as_ref().unwrap().image_tool_active);
         assert!(rt.state.status.contains("Image"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn dragging_image_annotation_moves_and_persists_position() {
+        let (path, mut state) = isolated_test_state("image-move");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let item_id = item.id;
+        let attachment_item_id = ItemId::new();
+        let annotation_id = ItemId::new();
+        let annotation = studium_core::Annotation {
+            id: annotation_id,
+            attachment_item_id,
+            kind: AnnotationKind::Image,
+            page_label: "1".to_owned(),
+            position: serde_json::json!({ "page": 0, "rects": [[100.0, 100.0, 100.0, 80.0]] }),
+            color: "#ffd400".to_owned(),
+            text: None,
+            comment: None,
+            sort_index: "00000".to_owned(),
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+            let mut attachment = Item::new(library, ItemKind::Attachment);
+            attachment.id = attachment_item_id;
+            store.upsert_item(&attachment).unwrap();
+            let mut annotation_item = Item::new(library, ItemKind::Annotation);
+            annotation_item.id = annotation_id;
+            annotation_item
+                .set_field("title", "Image annotation")
+                .unwrap();
+            store
+                .apply(studium_core::LibraryCommand::CreateAnnotation {
+                    item: annotation_item,
+                    annotation: annotation.clone(),
+                })
+                .unwrap();
+        }
+        state.items = vec![item];
+        let mut reader = ReaderState::new(item_id, attachment_item_id, PathBuf::from("paper.pdf"));
+        reader.primary.page_count = 1;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        reader.primary.loading = false;
+        reader.primary.annotations = vec![annotation.clone()];
+        reader.document_annotations = vec![annotation];
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let target = rt
+            .find("image-annotation-primary-0")
+            .expect("image annotation overlay");
+        rt.pointer_down(target.0, target.1);
+        rt.pointer_move(target.0 + 20.0, target.1 + 10.0);
+        rt.pointer_up(target.0 + 20.0, target.1 + 10.0);
+        rt.frame(1.0 / 60.0);
+
+        let store = Store::open(&path).unwrap();
+        let annotations = store
+            .annotations_for_attachment(attachment_item_id)
+            .unwrap();
+        assert_eq!(annotations.len(), 1);
+        let rect = annotations[0].position["rects"][0].as_array().unwrap();
+        let moved_x = rect[0].as_f64().unwrap();
+        let moved_y = rect[1].as_f64().unwrap();
+        assert!(
+            moved_x > 100.0 && moved_y > 100.0,
+            "annotation should move right and down, got {moved_x},{moved_y}"
+        );
+        assert_eq!(rect[2].as_f64().unwrap(), 100.0);
+        assert_eq!(rect[3].as_f64().unwrap(), 80.0);
+        assert!(
+            rt.state
+                .reader
+                .as_ref()
+                .unwrap()
+                .moving_annotation
+                .is_none()
+        );
         let _ = std::fs::remove_file(&path);
     }
 

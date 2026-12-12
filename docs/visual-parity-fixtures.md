@@ -115,6 +115,8 @@ Behavioral fixtures extending this baseline:
 - `annotation-image-preview-N`: extracted bitmap preview for image annotations in the sidebar
 - `image_annotation_crops_scale_and_clamp_pdf_regions` / `pdfium_backed_crop_extracts_region_pixels` verify region scaling, clamping and real PDF extraction
 - `image_crop_results_populate_reader_previews` verifies asynchronous crop results enter reader state only for the open document
+- `moving_annotations_translates_positions_by_kind` verifies PDF-coordinate translation for marker, rectangle and ink geometry
+- `dragging_image_annotation_moves_and_persists_position` verifies overlay drags move annotations visually and persist through typed commands
 - `annotation_color_change_persists_and_updates_visuals` verifies preset color persistence and overlay repainting
 - `reader-annotation-filter` / `annotation-open-N`: document-wide annotation filtering and cross-page navigation controls
 - `document_annotation_sidebar_filters_and_opens_other_pages` verifies annotation filtering and navigation beyond the current page
