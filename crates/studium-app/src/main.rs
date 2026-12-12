@@ -174,6 +174,7 @@ struct State {
     advanced_builder_open: bool,
     advanced_join_any: bool,
     advanced_clauses: Vec<AdvancedClauseEditor>,
+    duplicate_field_choices: BTreeMap<(ItemId, ItemId, String), bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -444,6 +445,7 @@ impl State {
             advanced_builder_open: false,
             advanced_join_any: false,
             advanced_clauses: vec![AdvancedClauseEditor::default()],
+            duplicate_field_choices: BTreeMap::new(),
         };
         state.sync_evidence_editors();
         state.refresh_graph_context();
@@ -720,27 +722,116 @@ fn duplicate_item_ids(items: &[Item]) -> BTreeSet<ItemId> {
         .collect()
 }
 
-fn duplicate_partners(items: &[Item], item_id: ItemId) -> Vec<ItemId> {
+fn duplicate_group_indices(items: &[Item], item_id: ItemId) -> Vec<usize> {
     let Some(item) = items.iter().find(|item| item.id == item_id) else {
         return Vec::new();
     };
     let Some(key) = bibliographic_duplicate_key(item) else {
         return Vec::new();
     };
-    items
+    let mut indices = items
         .iter()
-        .filter(|candidate| {
-            candidate.id != item_id && bibliographic_duplicate_key(candidate).as_ref() == Some(&key)
+        .enumerate()
+        .filter(|(_, candidate)| bibliographic_duplicate_key(candidate).as_ref() == Some(&key))
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    indices.sort_by(|left, right| {
+        items[*left]
+            .created_at
+            .cmp(&items[*right].created_at)
+            .then_with(|| {
+                items[*left]
+                    .id
+                    .to_string()
+                    .cmp(&items[*right].id.to_string())
+            })
+    });
+    indices
+}
+
+fn duplicate_partners(items: &[Item], item_id: ItemId) -> Vec<ItemId> {
+    duplicate_group_indices(items, item_id)
+        .into_iter()
+        .filter_map(|index| {
+            let item = items.get(index)?;
+            (item.id != item_id).then_some(item.id)
         })
-        .map(|candidate| candidate.id)
         .collect()
+}
+
+fn duplicate_field_differences(primary: &Item, duplicate: &Item) -> Vec<(String, String, String)> {
+    let keys = primary
+        .fields
+        .keys()
+        .chain(duplicate.fields.keys())
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    keys.into_iter()
+        .filter_map(|key| {
+            let primary_value = primary
+                .fields
+                .get(&key)
+                .map(MetadataValue::as_text)
+                .unwrap_or_default();
+            let duplicate_value = duplicate
+                .fields
+                .get(&key)
+                .map(MetadataValue::as_text)
+                .unwrap_or_default();
+            (primary_value != duplicate_value).then_some((key, primary_value, duplicate_value))
+        })
+        .collect()
+}
+
+fn duplicate_field_choice(
+    choices: &BTreeMap<(ItemId, ItemId, String), bool>,
+    primary: &Item,
+    duplicate: &Item,
+    field: &str,
+    primary_value: &str,
+    duplicate_value: &str,
+) -> bool {
+    choices
+        .get(&(primary.id, duplicate.id, field.to_owned()))
+        .copied()
+        .unwrap_or_else(|| primary_value.trim().is_empty() && !duplicate_value.trim().is_empty())
+}
+
+fn duplicate_field_overrides(
+    choices: &BTreeMap<(ItemId, ItemId, String), bool>,
+    primary: &Item,
+    duplicate: &Item,
+) -> BTreeMap<String, MetadataValue> {
+    duplicate_field_differences(primary, duplicate)
+        .into_iter()
+        .filter_map(|(field, primary_value, duplicate_value)| {
+            let key = (primary.id, duplicate.id, field.clone());
+            let use_duplicate = choices.get(&key).copied()?;
+            Some((
+                field,
+                MetadataValue::Text(if use_duplicate {
+                    duplicate_value
+                } else {
+                    primary_value
+                }),
+            ))
+        })
+        .collect()
+}
+
+fn select_duplicate_primary(s: &mut State, item_index: usize) {
+    if s.items.get(item_index).is_some() {
+        s.selected = item_index;
+        s.refresh_graph_context();
+        s.status = "Selected duplicate merge primary".to_owned();
+    }
 }
 
 fn merge_selected_duplicate(s: &mut State) {
     let Some(primary_index) = s.items.get(s.selected).map(|_| s.selected) else {
         return;
     };
-    let Some(primary_item) = s.items.get(primary_index) else {
+    let Some(primary_item) = s.items.get(primary_index).cloned() else {
         return;
     };
     let primary_item_id = primary_item.id;
@@ -751,12 +842,17 @@ fn merge_selected_duplicate(s: &mut State) {
         s.status = "No duplicate candidate is available to merge".to_owned();
         return;
     };
-    let duplicate_title = s
+    let Some(duplicate_item) = s
         .items
         .iter()
         .find(|item| item.id == duplicate_item_id)
-        .map(Item::title)
-        .unwrap_or_else(|| "duplicate".to_owned());
+        .cloned()
+    else {
+        return;
+    };
+    let duplicate_title = duplicate_item.title();
+    let field_overrides =
+        duplicate_field_overrides(&s.duplicate_field_choices, &primary_item, &duplicate_item);
     let Ok(mut store) = Store::open(s.db_path.clone()) else {
         s.status = "Could not open library for duplicate merge".to_owned();
         return;
@@ -764,6 +860,7 @@ fn merge_selected_duplicate(s: &mut State) {
     if let Err(error) = store.apply(studium_core::LibraryCommand::MergeItems {
         primary_item_id,
         duplicate_item_id,
+        field_overrides,
     }) {
         s.status = format!("Could not merge duplicate: {error}");
         return;
@@ -806,6 +903,10 @@ fn merge_selected_duplicate(s: &mut State) {
             }
         }
     }
+    s.duplicate_field_choices
+        .retain(|(primary, duplicate, _), _| {
+            *primary != primary_item_id && *duplicate != duplicate_item_id
+        });
     s.selected = s
         .items
         .iter()
@@ -5880,6 +5981,178 @@ fn item_type_section(
         )
 }
 
+fn duplicate_review_section(
+    state: &State,
+    item: &Item,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+    accent: Color,
+) -> Option<El> {
+    if state.special_view != Some(LibrarySpecialView::Duplicates) {
+        return None;
+    }
+    let duplicate_item_id = duplicate_partners(&state.items, item.id).first().copied()?;
+    let duplicate = state
+        .items
+        .iter()
+        .find(|candidate| candidate.id == duplicate_item_id)?;
+    let group_indices = duplicate_group_indices(&state.items, item.id);
+    let mut versions = col().key("duplicate-version-options").w_full().gap(2.0);
+    for (position, item_index) in group_indices.iter().copied().enumerate() {
+        let Some(candidate) = state.items.get(item_index) else {
+            continue;
+        };
+        let selected = candidate.id == item.id;
+        versions = versions.child(
+            row()
+                .key(format!("duplicate-version-{position}"))
+                .role("button")
+                .label(format!(
+                    "Use {} added {} as merge primary",
+                    candidate.title(),
+                    candidate.created_at
+                ))
+                .w_full()
+                .h(28.0)
+                .px(7.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(if selected {
+                    accent.alpha(0.18)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border(1.0, if selected { accent } else { border })
+                .on_press(move |s: &mut State| select_duplicate_primary(s, item_index))
+                .child(
+                    text(format!(
+                        "{} · added {}",
+                        candidate.title(),
+                        candidate.created_at
+                    ))
+                    .font(type_::LABEL)
+                    .color(if selected { text_color } else { secondary }),
+                ),
+        );
+    }
+
+    let mut fields = col().key("duplicate-field-options").w_full().gap(4.0);
+    let differences = duplicate_field_differences(item, duplicate);
+    if differences.is_empty() {
+        fields = fields.child(
+            text("No differing metadata fields")
+                .font(type_::LABEL)
+                .color(secondary),
+        );
+    }
+    for (index, (field, primary_value, duplicate_value)) in differences.into_iter().enumerate() {
+        let use_duplicate = duplicate_field_choice(
+            &state.duplicate_field_choices,
+            item,
+            duplicate,
+            &field,
+            &primary_value,
+            &duplicate_value,
+        );
+        let primary_id = item.id;
+        let duplicate_id = duplicate.id;
+        let primary_field = field.clone();
+        let duplicate_field = field.clone();
+        let preview = |value: String| {
+            if value.trim().is_empty() {
+                "(empty)".to_owned()
+            } else {
+                value.chars().take(56).collect()
+            }
+        };
+        fields = fields.child(
+            col()
+                .key(format!("duplicate-field-{index}"))
+                .w_full()
+                .gap(3.0)
+                .child(text(field).font(type_::LABEL).color(secondary))
+                .child(
+                    row()
+                        .key(format!("duplicate-field-values-{index}"))
+                        .w_full()
+                        .gap(4.0)
+                        .child(
+                            row()
+                                .key(format!("duplicate-field-primary-{index}"))
+                                .role("button")
+                                .label("Use the primary item's value for this field")
+                                .w_full()
+                                .h(28.0)
+                                .px(6.0)
+                                .center_y()
+                                .radius(radius::SM)
+                                .fill(if !use_duplicate {
+                                    accent.alpha(0.18)
+                                } else {
+                                    Color::TRANSPARENT
+                                })
+                                .border(1.0, if !use_duplicate { accent } else { border })
+                                .on_press(move |s: &mut State| {
+                                    s.duplicate_field_choices.insert(
+                                        (primary_id, duplicate_id, primary_field.clone()),
+                                        false,
+                                    );
+                                })
+                                .child(
+                                    text(preview(primary_value))
+                                        .font(type_::LABEL)
+                                        .color(text_color),
+                                ),
+                        )
+                        .child(
+                            row()
+                                .key(format!("duplicate-field-duplicate-{index}"))
+                                .role("button")
+                                .label("Use the duplicate item's value for this field")
+                                .w_full()
+                                .h(28.0)
+                                .px(6.0)
+                                .center_y()
+                                .radius(radius::SM)
+                                .fill(if use_duplicate {
+                                    accent.alpha(0.18)
+                                } else {
+                                    Color::TRANSPARENT
+                                })
+                                .border(1.0, if use_duplicate { accent } else { border })
+                                .on_press(move |s: &mut State| {
+                                    s.duplicate_field_choices.insert(
+                                        (primary_id, duplicate_id, duplicate_field.clone()),
+                                        true,
+                                    );
+                                })
+                                .child(
+                                    text(preview(duplicate_value))
+                                        .font(type_::LABEL)
+                                        .color(text_color),
+                                ),
+                        ),
+                ),
+        );
+    }
+
+    Some(
+        col()
+            .key("duplicate-review")
+            .w_full()
+            .gap(6.0)
+            .child(text("Duplicate review").font(type_::LABEL).color(secondary))
+            .child(
+                text("Choose the primary version and each differing field")
+                    .font(type_::LABEL)
+                    .color(secondary),
+            )
+            .child(versions)
+            .child(fields),
+    )
+}
+
 fn detail_pane(
     state: &State,
     text_color: Color,
@@ -5955,11 +6228,17 @@ fn detail_pane(
     if state.special_view == Some(LibrarySpecialView::Duplicates)
         && !duplicate_partners(&state.items, item.id).is_empty()
     {
+        if let Some(review) =
+            duplicate_review_section(state, item, text_color, secondary, border, accent)
+        {
+            pane = pane.child(review);
+        }
+        let merge_count = duplicate_group_indices(&state.items, item.id).len();
         pane = pane.child(
             row()
                 .key("merge-duplicate")
                 .role("button")
-                .label("Merge the next matching duplicate into this item")
+                .label(format!("Merge {merge_count} duplicate items"))
                 .w_full()
                 .h(30.0)
                 .center()
@@ -5968,7 +6247,7 @@ fn detail_pane(
                 .border(1.0, accent)
                 .on_press(|s: &mut State| merge_selected_duplicate(s))
                 .child(
-                    text("Merge next duplicate")
+                    text(format!("Merge {merge_count} items"))
                         .font(type_::LABEL)
                         .color(text_color),
                 ),
@@ -9041,6 +9320,78 @@ second"
         );
         let store = Store::open(&path).unwrap();
         assert!(store.item(duplicate_id).unwrap().unwrap().deleted);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn duplicate_review_selects_primary_version_and_field_values() {
+        let (path, _) = isolated_test_state("duplicate-review-fields");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut newer = Item::new(library, ItemKind::JournalArticle);
+        newer.set_field("title", "Memory safety").unwrap();
+        newer.set_field("date", "2024").unwrap();
+        newer.set_field("publication", "Newer venue").unwrap();
+        newer.created_at = "2021-01-01T00:00:00Z".into();
+        newer
+            .creators
+            .push(studium_core::Creator::person("Ada", "Lovelace", 0));
+        let newer_id = newer.id;
+        let mut older = Item::new(library, ItemKind::JournalArticle);
+        older.set_field("title", "Memory safety").unwrap();
+        older.set_field("date", "2024").unwrap();
+        older.set_field("publication", "Older venue").unwrap();
+        older.created_at = "2020-01-01T00:00:00Z".into();
+        older
+            .creators
+            .push(studium_core::Creator::person("Ada", "Lovelace", 0));
+        let older_id = older.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&newer).unwrap();
+            store.upsert_item(&older).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.special_view = Some(LibrarySpecialView::Duplicates);
+        state.selected = state
+            .items
+            .iter()
+            .position(|item| item.id == newer_id)
+            .unwrap();
+        let mut rt = Runtime::new(state, view, (1180.0, 1100.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let version_at = rt.find("duplicate-version-0").expect("oldest version row");
+        rt.pointer_down(version_at.0, version_at.1);
+        rt.pointer_up(version_at.0, version_at.1);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.items[rt.state.selected].id, older_id);
+        let choice_at = rt
+            .find("duplicate-field-duplicate-0")
+            .expect("duplicate field choice");
+        rt.pointer_down(choice_at.0, choice_at.1);
+        rt.pointer_up(choice_at.0, choice_at.1);
+        rt.frame(1.0 / 60.0);
+        let merge_at = rt.find("merge-duplicate").expect("merge duplicate button");
+        rt.pointer_down(merge_at.0, merge_at.1);
+        rt.pointer_up(merge_at.0, merge_at.1);
+        rt.frame(1.0 / 60.0);
+        let merged = rt
+            .state
+            .items
+            .iter()
+            .find(|item| item.id == older_id)
+            .unwrap();
+        assert_eq!(merged.fields["publication"].as_text(), "Newer venue");
+        assert!(
+            rt.state
+                .items
+                .iter()
+                .find(|item| item.id == newer_id)
+                .unwrap()
+                .deleted
+        );
         let _ = std::fs::remove_file(&path);
     }
 

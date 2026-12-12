@@ -153,8 +153,13 @@ impl Store {
             LibraryCommand::MergeItems {
                 primary_item_id,
                 duplicate_item_id,
+                field_overrides,
             } => {
-                self.merge_items(primary_item_id, duplicate_item_id)?;
+                self.merge_items_with_field_overrides(
+                    primary_item_id,
+                    duplicate_item_id,
+                    field_overrides,
+                )?;
                 Ok(LibraryEvent::ItemsMerged {
                     primary_item_id,
                     duplicate_item_id,
@@ -514,6 +519,15 @@ impl Store {
         primary_item_id: ItemId,
         duplicate_item_id: ItemId,
     ) -> Result<()> {
+        self.merge_items_with_field_overrides(primary_item_id, duplicate_item_id, BTreeMap::new())
+    }
+
+    pub fn merge_items_with_field_overrides(
+        &mut self,
+        primary_item_id: ItemId,
+        duplicate_item_id: ItemId,
+        field_overrides: BTreeMap<String, MetadataValue>,
+    ) -> Result<()> {
         if primary_item_id == duplicate_item_id {
             return Err(studium_core::Error::invalid(
                 "duplicate item",
@@ -554,6 +568,9 @@ impl Store {
             .into());
         }
         for (key, value) in &duplicate.fields {
+            if field_overrides.contains_key(key) {
+                continue;
+            }
             let missing = primary
                 .fields
                 .get(key)
@@ -561,6 +578,13 @@ impl Store {
                 .unwrap_or(true);
             if missing {
                 primary.fields.insert(key.clone(), value.clone());
+            }
+        }
+        for (key, value) in field_overrides {
+            if value.as_text().trim().is_empty() {
+                primary.fields.remove(&key);
+            } else {
+                primary.fields.insert(key, value);
             }
         }
         let mut existing_creators = primary
@@ -2691,5 +2715,33 @@ mod tests {
                 .iter()
                 .any(|item| item.id == primary.id)
         );
+    }
+
+    #[test]
+    fn merge_items_honors_explicit_field_overrides() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("Test").unwrap();
+        let mut primary = Item::new(library, ItemKind::JournalArticle);
+        primary.set_field("title", "Primary title").unwrap();
+        let mut duplicate = Item::new(library, ItemKind::JournalArticle);
+        duplicate.set_field("title", "Duplicate title").unwrap();
+        duplicate.set_field("DOI", "10.1/duplicate").unwrap();
+        store.upsert_item(&primary).unwrap();
+        store.upsert_item(&duplicate).unwrap();
+        let overrides = [
+            (
+                "title".to_owned(),
+                MetadataValue::Text("Duplicate title".into()),
+            ),
+            ("DOI".to_owned(), MetadataValue::Text(String::new())),
+        ]
+        .into_iter()
+        .collect();
+        store
+            .merge_items_with_field_overrides(primary.id, duplicate.id, overrides)
+            .unwrap();
+        let merged = store.item(primary.id).unwrap().unwrap();
+        assert_eq!(merged.fields["title"].as_text(), "Duplicate title");
+        assert!(!merged.fields.contains_key("DOI"));
     }
 }

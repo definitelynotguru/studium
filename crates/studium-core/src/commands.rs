@@ -27,6 +27,8 @@ pub enum LibraryCommand {
     MergeItems {
         primary_item_id: ItemId,
         duplicate_item_id: ItemId,
+        #[serde(default)]
+        field_overrides: BTreeMap<String, MetadataValue>,
     },
     AddTag {
         item_id: ItemId,

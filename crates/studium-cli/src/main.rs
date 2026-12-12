@@ -642,6 +642,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 store.apply(LibraryCommand::MergeItems {
                     primary_item_id,
                     duplicate_item_id,
+                    field_overrides: Default::default(),
                 })?;
                 println!("merged	{}	{}", primary_item_id, duplicate_item_id);
             }

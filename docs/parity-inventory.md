@@ -42,7 +42,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Item hierarchy | Parent rows reveal child attachments and notes with indentation, expansion state and child-aware quick search | scenario |
 | Quick search | Search updates incrementally, handles empty state and preserves selection behavior | inventory |
 | Advanced search | Multi-condition boolean queries with field-specific operators run through CLI/store and a native clause builder with All/Any composition, editing, removal, live filtering and persistence; dropdown ergonomics and query conversion remain inventory | scenario |
-| Duplicate view | Deterministic title/creator/year candidates appear in the native duplicate view and a selected candidate can absorb the next match through a typed merge that combines metadata, creators, tags, memberships, children and workspace references while moving the duplicate to trash; side-by-side field/version review, multi-candidate choice and attachment-content deduplication remain inventory | scenario |
+| Duplicate view | Deterministic title/creator/year candidates appear in the native duplicate view and a selected candidate can absorb the next match through a typed merge that combines metadata, creators, tags, memberships, children and workspace references while moving the duplicate to trash; the native review surface supports primary-version choice and differing-field selection, while batch multi-item selection and attachment-content deduplication remain inventory | scenario |
 | Retraction state | Retracted works surface visible warnings and metadata provenance | inventory |
 
 ## Item details pane

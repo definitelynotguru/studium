@@ -17,6 +17,7 @@ Required surfaces:
 - `detail-attachment-open-N` / `detail-attachment-reveal-N`: system open and file-manager reveal actions for local attachments
 - `detail-notes` / `detail-note-N`: actionable note rows with title and plaintext preview
 - `note-format-toolbar` / `note-format-*`: rich-note inline and paragraph formatting actions
+- `duplicate-review` / `duplicate-version-N` / `duplicate-field-*`: duplicate primary-version and differing-field review controls
 - `merge-duplicate`: duplicate-view merge action for the selected primary candidate
 
 Behavioral fixtures extending this baseline:
@@ -94,6 +95,7 @@ Behavioral fixtures extending this baseline:
 - `batch_pdf_import_results_create_all_hierarchical_items` verifies multi-file import results all persist as parent/attachment hierarchies
 - `note_format_toolbar_bolds_selection_and_autosaves_html` verifies rich-note formatting persists serialized HTML transactionally
 - `duplicate_merge_button_combines_selected_item_with_matching_candidate` verifies native duplicate merging and persistent removal
+- `duplicate_review_selects_primary_version_and_field_values` verifies primary-version selection and explicit differing-field choice
 
 ## Golden-image policy
 
