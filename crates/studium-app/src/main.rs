@@ -13,10 +13,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use studium_cite::{fallback_reference, format_bibliography, format_citations};
 use studium_core::{
     AdvancedSearchQuery, Annotation, AnnotationKind, Attachment, ChildItemLink, Collection,
-    Creator, EvidenceId, ExternalWork, Feed, FeedEntry, FeedEntryId, FeedId, GraphEdge, Item,
-    ItemId, ItemKind, LibraryCommand, MetadataValue, Note, Provenance, ReaderScrollMode,
-    ReaderViewState, RelationshipKind, SavedSearch, SavedSearchId, SearchClause, SearchField,
-    SearchJoinMode, SearchOperator, Workspace, WorkspaceId,
+    CollectionId, Creator, EvidenceId, ExternalWork, Feed, FeedEntry, FeedEntryId, FeedId,
+    GraphEdge, Item, ItemId, ItemKind, LibraryCommand, MetadataValue, Note, Provenance,
+    ReaderScrollMode, ReaderViewState, RelationshipKind, SavedSearch, SavedSearchId, SearchClause,
+    SearchField, SearchJoinMode, SearchOperator, Workspace, WorkspaceId,
 };
 use studium_formats::{export_bibtex, export_csl_json, export_ris};
 use studium_graph::{
@@ -2084,13 +2084,15 @@ fn rename_selected_collection(s: &mut State) {
         s.status = "Could not open library".to_owned();
         return;
     };
-    if store
-        .apply(studium_core::LibraryCommand::RenameCollection {
+    if !apply_undoable(
+        s,
+        &mut store,
+        studium_core::LibraryCommand::RenameCollection {
             collection_id,
             name: name.clone(),
-        })
-        .is_err()
-    {
+        },
+        "rename collection",
+    ) {
         s.status = "Could not rename collection".to_owned();
         return;
     }
@@ -2461,13 +2463,15 @@ fn drop_item_on_collection(s: &mut State, item_id: ItemId, collection_index: usi
         return;
     }
     if let Ok(mut store) = Store::open(s.db_path.clone()) {
-        if store
-            .apply(studium_core::LibraryCommand::MoveItemToCollection {
+        if apply_undoable(
+            s,
+            &mut store,
+            studium_core::LibraryCommand::MoveItemToCollection {
                 item_id: target,
                 collection_id,
-            })
-            .is_ok()
-        {
+            },
+            "add item to collection",
+        ) {
             s.collections[collection_index].item_ids.insert(target);
             s.status = "Added item to collection".to_owned();
         } else {
@@ -2504,7 +2508,7 @@ fn toggle_selected_collection_membership(s: &mut State) {
         }
     };
     if let Ok(mut store) = Store::open(s.db_path.clone()) {
-        if store.apply(command).is_ok() {
+        if apply_undoable(s, &mut store, command, "change collection membership") {
             if currently_member {
                 s.collections[collection_index].item_ids.remove(&item_id);
                 s.status = "Removed item from collection".to_owned();
@@ -13647,17 +13651,32 @@ enum InverseCommand {
         item_id: ItemId,
         tag: String,
     },
+    MoveItemToCollection {
+        item_id: ItemId,
+        collection_id: CollectionId,
+    },
+    RemoveItemFromCollection {
+        item_id: ItemId,
+        collection_id: CollectionId,
+    },
+    RenameCollection {
+        collection_id: CollectionId,
+        name: String,
+    },
 }
 
 impl InverseCommand {
-    fn item_id(&self) -> ItemId {
+    fn item_id(&self) -> Option<ItemId> {
         match self {
             Self::TrashItem { item_id }
             | Self::RestoreItem { item_id }
             | Self::UpdateItemFields { item_id, .. }
             | Self::UpdateItemCreators { item_id, .. }
             | Self::AddTag { item_id, .. }
-            | Self::RemoveTag { item_id, .. } => *item_id,
+            | Self::RemoveTag { item_id, .. }
+            | Self::MoveItemToCollection { item_id, .. }
+            | Self::RemoveItemFromCollection { item_id, .. } => Some(*item_id),
+            Self::RenameCollection { .. } => None,
         }
     }
 
@@ -13680,6 +13699,27 @@ impl InverseCommand {
             Self::RemoveTag { item_id, tag } => LibraryCommand::RemoveTag {
                 item_id: *item_id,
                 tag: tag.clone(),
+            },
+            Self::MoveItemToCollection {
+                item_id,
+                collection_id,
+            } => LibraryCommand::MoveItemToCollection {
+                item_id: *item_id,
+                collection_id: *collection_id,
+            },
+            Self::RemoveItemFromCollection {
+                item_id,
+                collection_id,
+            } => LibraryCommand::RemoveItemFromCollection {
+                item_id: *item_id,
+                collection_id: *collection_id,
+            },
+            Self::RenameCollection {
+                collection_id,
+                name,
+            } => LibraryCommand::RenameCollection {
+                collection_id: *collection_id,
+                name: name.clone(),
             },
         }
     }
@@ -13735,6 +13775,33 @@ fn invert_command(store: &Store, command: &LibraryCommand) -> Option<Vec<Inverse
             item_id: *item_id,
             tag: tag.clone(),
         }]),
+        LibraryCommand::CreateItem { item } => {
+            Some(vec![InverseCommand::TrashItem { item_id: item.id }])
+        }
+        LibraryCommand::CreateNote { item, .. } | LibraryCommand::CreateAnnotation { item, .. } => {
+            Some(vec![InverseCommand::TrashItem { item_id: item.id }])
+        }
+        LibraryCommand::MoveItemToCollection {
+            item_id,
+            collection_id,
+        } => Some(vec![InverseCommand::RemoveItemFromCollection {
+            item_id: *item_id,
+            collection_id: *collection_id,
+        }]),
+        LibraryCommand::RemoveItemFromCollection {
+            item_id,
+            collection_id,
+        } => Some(vec![InverseCommand::MoveItemToCollection {
+            item_id: *item_id,
+            collection_id: *collection_id,
+        }]),
+        LibraryCommand::RenameCollection { collection_id, .. } => {
+            let name = store.collection(*collection_id).ok()??.name;
+            Some(vec![InverseCommand::RenameCollection {
+                collection_id: *collection_id,
+                name,
+            }])
+        }
         _ => None,
     }
 }
@@ -13753,6 +13820,38 @@ fn reload_item_state(s: &mut State, item_id: ItemId) {
     }
 }
 
+fn reload_collection_state(s: &mut State, store: &Store) {
+    let Some(library_id) = s
+        .items
+        .iter()
+        .find(|item| {
+            !matches!(
+                item.kind,
+                ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+            )
+        })
+        .map(|item| item.library_id)
+        .or_else(|| s.items.first().map(|item| item.library_id))
+    else {
+        return;
+    };
+    if let Ok(collections) = store.list_collections(library_id) {
+        for fresh in &collections {
+            if let Some(existing) = s
+                .collections
+                .iter_mut()
+                .find(|collection| collection.id == fresh.id)
+            {
+                *existing = fresh.clone();
+            } else {
+                s.collections.push(fresh.clone());
+            }
+        }
+        s.collections
+            .retain(|collection| collections.iter().any(|fresh| fresh.id == collection.id));
+    }
+}
+
 fn run_undo_entry(s: &mut State, entry: UndoEntry, redo: bool) {
     let Some(mut store) = open_store(s) else {
         s.status = "Could not open library".to_owned();
@@ -13760,18 +13859,25 @@ fn run_undo_entry(s: &mut State, entry: UndoEntry, redo: bool) {
     };
     let mut counter_inverses = Vec::new();
     let mut affected = BTreeSet::new();
+    let mut collections_dirty = false;
     for inverse in entry.inverses.iter().rev() {
         let forward = inverse.forward();
         if let Some(mut inversion) = invert_command(&store, &forward) {
             counter_inverses.append(&mut inversion);
         }
         if store.apply(forward).is_ok() {
-            affected.insert(inverse.item_id());
+            if let Some(item_id) = inverse.item_id() {
+                affected.insert(item_id);
+            }
+            collections_dirty = true;
         }
     }
     counter_inverses.reverse();
     for item_id in affected {
         reload_item_state(s, item_id);
+    }
+    if collections_dirty {
+        reload_collection_state(s, &store);
     }
     s.refresh_graph_context();
     let entry_label = entry.label.clone();
@@ -19790,6 +19896,80 @@ second"
             Some("true"),
             "converted discoveries carry retraction state"
         );
+    }
+
+    #[test]
+    fn undo_and_redo_reverse_collection_membership_and_renames() {
+        let (path, mut state) = isolated_test_state("undo-collection");
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Collectible paper").unwrap();
+        let item_id = item.id;
+        let collection = studium_core::Collection {
+            id: studium_core::CollectionId::new(),
+            library_id: library,
+            parent_id: None,
+            name: "Undoable collection".to_owned(),
+            item_ids: std::collections::BTreeSet::new(),
+        };
+        let collection_id = collection.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+            store.upsert_collection(&collection).unwrap();
+        }
+        state.items = vec![item];
+        state.collections = vec![collection];
+        state.selected = 0;
+        state.selected_collection = Some(0);
+
+        // membership add
+        toggle_selected_collection_membership(&mut state);
+        assert!(
+            state.collections[0].item_ids.contains(&item_id),
+            "membership added"
+        );
+        assert_eq!(state.undo_stack.len(), 1);
+
+        undo_last(&mut state);
+        {
+            let store = Store::open(&path).unwrap();
+            let fresh = store.collection(collection_id).unwrap().unwrap();
+            assert!(
+                !fresh.item_ids.contains(&item_id),
+                "undo removes the membership"
+            );
+        }
+        assert!(
+            !state.collections[0].item_ids.contains(&item_id),
+            "in-memory membership reflects undo"
+        );
+
+        redo_last(&mut state);
+        {
+            let store = Store::open(&path).unwrap();
+            let fresh = store.collection(collection_id).unwrap().unwrap();
+            assert!(
+                fresh.item_ids.contains(&item_id),
+                "redo restores the membership"
+            );
+        }
+
+        // rename
+        state.collection_name = TextEdit::new("Renamed".to_owned());
+        rename_selected_collection(&mut state);
+        assert_eq!(state.collections[0].name, "Renamed");
+        undo_last(&mut state);
+        {
+            let store = Store::open(&path).unwrap();
+            let fresh = store.collection(collection_id).unwrap().unwrap();
+            assert_eq!(fresh.name, "Undoable collection", "undo restores name");
+        }
+        assert_eq!(
+            state.collections[0].name, "Undoable collection",
+            "in-memory name reflects undo"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

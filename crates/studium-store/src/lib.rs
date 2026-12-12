@@ -1167,6 +1167,26 @@ impl Store {
         Ok(())
     }
 
+    pub fn collection(&self, collection_id: CollectionId) -> Result<Option<Collection>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT library_id FROM collections WHERE id = ?1")?;
+        let library_id = stmt
+            .query_row(params![collection_id.to_string()], |row| {
+                row.get::<_, String>(0)
+            })
+            .ok()
+            .map(|value| LibraryId::parse(&value))
+            .transpose()?;
+        let Some(library_id) = library_id else {
+            return Ok(None);
+        };
+        Ok(self
+            .list_collections(library_id)?
+            .into_iter()
+            .find(|collection| collection.id == collection_id))
+    }
+
     pub fn list_collections(&self, library_id: LibraryId) -> Result<Vec<Collection>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, parent_id, name FROM collections WHERE library_id = ?1 ORDER BY name COLLATE NOCASE",
