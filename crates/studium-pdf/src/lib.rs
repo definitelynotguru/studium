@@ -371,6 +371,14 @@ pub fn set_pdf_password(path: &Path, password: &str) -> Result<()> {
     Ok(())
 }
 
+/// Register a previously verified password without re-verifying it (used when
+/// restoring persisted credentials on startup).
+pub fn register_pdf_password(path: &Path, password: &str) {
+    if let Ok(mut registry) = password_registry().lock() {
+        registry.insert(path.to_string_lossy().into_owned(), password.to_owned());
+    }
+}
+
 /// Whether opening the path currently fails for want of a password.
 pub fn pdf_needs_password(path: &Path) -> bool {
     let Ok(pdfium) = shared_pdfium() else {

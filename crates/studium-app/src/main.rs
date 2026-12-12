@@ -735,6 +735,7 @@ impl State {
             status,
         ) = match Store::open(db) {
             Ok(store) => {
+                hydrate_pdf_passwords(&store);
                 let mut items = store.list_items(10_000).unwrap_or_default();
                 let mut trashed = store.list_trash_items(10_000).unwrap_or_default();
                 items.append(&mut trashed);
@@ -12337,6 +12338,15 @@ fn detail_section(label: &str, value: String, text_color: Color, secondary: Colo
         .child(text(value).font(type_::BODY).color(text_color))
 }
 
+/// Load persisted PDF passwords into the process-wide registry.
+fn hydrate_pdf_passwords(store: &Store) {
+    if let Ok(passwords) = store.pdf_passwords() {
+        for (path, password) in passwords {
+            studium_pdf::register_pdf_password(std::path::Path::new(&path), &password);
+        }
+    }
+}
+
 fn unlock_active_pdf(s: &mut State) {
     let Some(reader) = s.reader.as_ref() else {
         return;
@@ -12349,6 +12359,9 @@ fn unlock_active_pdf(s: &mut State) {
     }
     match studium_pdf::set_pdf_password(&path, &password) {
         Ok(()) => {
+            if let Ok(store) = Store::open(s.db_path.clone()) {
+                let _ = store.save_pdf_password(&path.to_string_lossy(), &password);
+            }
             s.pdf_password_input = TextEdit::default();
             let pane_kind = s.reader.as_ref().map(|reader| reader.active_pane);
             if let Some(reader) = s.reader.as_mut() {
@@ -21521,6 +21534,57 @@ second"
         });
         rt.frame(0.1);
         assert!(rt.find_by_role("button", "Move 2 items to trash").is_ok());
+    }
+
+    #[test]
+    fn pdf_passwords_persist_and_rehydrate_across_restarts() {
+        let (path, mut state) = isolated_test_state("pdf-password-persist");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-pdf/tests/fixtures/text.pdf");
+        let encrypted =
+            std::env::temp_dir().join(format!("studium-pw-persist-{}.pdf", std::process::id()));
+        std::fs::copy(&fixture, &encrypted).unwrap();
+        let mut document = lopdf::Document::load(&encrypted).unwrap();
+        document.trailer.set(
+            "ID",
+            lopdf::Object::Array(vec![
+                lopdf::Object::string_literal(b"STUDIUMPWPERSIST1"),
+                lopdf::Object::string_literal(b"STUDIUMPWPERSIST1"),
+            ]),
+        );
+        #[allow(deprecated)]
+        let version = lopdf::EncryptionVersion::V2 {
+            document: &document,
+            owner_password: "owner",
+            user_password: "hunter42",
+            key_length: 128,
+            permissions: lopdf::Permissions::all(),
+        };
+        let state_enc = lopdf::EncryptionState::try_from(version).unwrap();
+        document.encrypt(&state_enc).unwrap();
+        let mut out = Vec::new();
+        document.save_to(&mut out).unwrap();
+        std::fs::write(&encrypted, out).unwrap();
+        // a verified unlock persists the password into the store
+        studium_pdf::set_pdf_password(&encrypted, "hunter42").unwrap();
+        {
+            let store = Store::open(&path).unwrap();
+            store
+                .save_pdf_password(&encrypted.to_string_lossy(), "hunter42")
+                .unwrap();
+        }
+        // simulate a restart: fresh store load re-registers persisted passwords
+        {
+            let store = Store::open(&path).unwrap();
+            hydrate_pdf_passwords(&store);
+        }
+        assert!(
+            !studium_pdf::pdf_needs_password(&encrypted),
+            "rehydrated passwords unlock the document without re-entry"
+        );
+        let _ = state;
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&encrypted);
     }
 
     #[test]

@@ -1908,6 +1908,30 @@ impl Store {
             .map_err(Into::into)
     }
 
+    /// Persist a verified PDF password so encrypted documents unlock across restarts.
+    pub fn save_pdf_password(&self, path: &str, password: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO pdf_passwords (path, password) VALUES (?1, ?2)
+             ON CONFLICT(path) DO UPDATE SET password = excluded.password,
+                 updated_at = CURRENT_TIMESTAMP",
+            params![path, password],
+        )?;
+        Ok(())
+    }
+
+    /// Every persisted PDF password as (path, password) pairs.
+    pub fn pdf_passwords(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, password FROM pdf_passwords")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     pub fn set_ui_state(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO ui_state (key, value) VALUES (?1, ?2)
@@ -2887,6 +2911,12 @@ CREATE TABLE IF NOT EXISTS sync_deletions (
 CREATE TABLE IF NOT EXISTS ui_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS pdf_passwords (
+    path TEXT PRIMARY KEY,
+    password TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

@@ -638,6 +638,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::create_dir_all(parent)?;
     }
     let mut store = Store::open(db)?;
+    if let Ok(passwords) = store.pdf_passwords() {
+        for (path, password) in passwords {
+            studium_pdf::register_pdf_password(std::path::Path::new(&path), &password);
+        }
+    }
     let library = store.ensure_library("My Library")?;
 
     match cli.command {
@@ -656,6 +661,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     studium_pdf::set_pdf_password(&path, &password)
                         .map_err(|error| format!("could not unlock {}: {error}", path.display()))?;
+                    let _ = store.save_pdf_password(&path.to_string_lossy(), &password);
                 }
             }
             import_path(&mut store, library, &path)?
