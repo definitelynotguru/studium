@@ -145,6 +145,7 @@ enum LibrarySortColumn {
     Title,
     Creator,
     Date,
+    Publication,
 }
 
 struct State {
@@ -1316,6 +1317,19 @@ fn library_rows_ordered(
                         .unwrap_or_default();
                     left.cmp(&right)
                 }
+                LibrarySortColumn::Publication => {
+                    let left = left_item
+                        .fields
+                        .get("publication")
+                        .map(|value| value.as_text().to_lowercase())
+                        .unwrap_or_default();
+                    let right = right_item
+                        .fields
+                        .get("publication")
+                        .map(|value| value.as_text().to_lowercase())
+                        .unwrap_or_default();
+                    left.cmp(&right)
+                }
             };
             if ascending {
                 ordering
@@ -2398,6 +2412,11 @@ fn library_row_view(
         .get("date")
         .map(|value| value.as_text().chars().take(10).collect::<String>())
         .unwrap_or_default();
+    let publication = item
+        .fields
+        .get("publication")
+        .map(|value| value.as_text())
+        .unwrap_or_default();
     let fill = if selected {
         accent.alpha(0.22)
     } else if row_index % 2 == 0 {
@@ -2475,6 +2494,13 @@ fn library_row_view(
                 .truncate(),
         )
         .child(text(date).font(type_::BODY).color(t.text_secondary).w(72.0))
+        .child(
+            text(publication)
+                .font(type_::BODY)
+                .color(t.text_secondary)
+                .w(160.0)
+                .truncate(),
+        )
 }
 
 fn library_view(s: &State, cx: &mut Cx<State>) -> El {
@@ -3360,6 +3386,15 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             s.sort_ascending,
             t.text_secondary,
             Some(72.0),
+        ))
+        .child(item_sort_button(
+            "sort-publication",
+            "Publication",
+            LibrarySortColumn::Publication,
+            s.sort_column,
+            s.sort_ascending,
+            t.text_secondary,
+            Some(160.0),
         ));
 
     let row_count = visible_rows.len();
@@ -16802,12 +16837,43 @@ second"
     }
 
     #[test]
+    fn library_rows_sort_by_publication_case_insensitively() {
+        let library = studium_core::LibraryId::new();
+        let make = |title: &str, publication: &str| {
+            let mut item = Item::new(library, ItemKind::JournalArticle);
+            item.set_field("title", title).unwrap();
+            item.set_field("publication", publication).unwrap();
+            item
+        };
+        let items = vec![
+            make("One", "zebra journal"),
+            make("Two", "Apple Journal"),
+            make("Three", "midway"),
+        ];
+        let rows = library_rows_ordered(
+            &items,
+            &[],
+            None,
+            "",
+            &BTreeSet::new(),
+            None,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            Some((LibrarySortColumn::Publication, true)),
+        );
+        assert_eq!(items[rows[0].item_index].title(), "Two");
+        assert_eq!(items[rows[1].item_index].title(), "Three");
+        assert_eq!(items[rows[2].item_index].title(), "One");
+    }
+
+    #[test]
     fn item_table_sort_controls_are_structurally_present() {
         let mut rt = Runtime::new(State::default(), view, (1180.0, 760.0), Env::new(true, 1.0));
         rt.frame(0.0);
         assert!(rt.find("sort-title").is_some());
         assert!(rt.find("sort-creator").is_some());
         assert!(rt.find("sort-date").is_some());
+        assert!(rt.find("sort-publication").is_some());
     }
     #[test]
     fn attachment_rows_open_pdf_with_saved_position_from_active_database() {
