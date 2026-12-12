@@ -1,4 +1,4 @@
-use crate::{CollectionId, GraphEdge, Item, ItemId, LibraryId, MetadataValue};
+use crate::{Annotation, CollectionId, GraphEdge, Item, ItemId, LibraryId, MetadataValue, Note};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -32,6 +32,15 @@ pub enum LibraryCommand {
     AddGraphEdge {
         edge: GraphEdge,
     },
+    UpsertNote {
+        note: Note,
+    },
+    UpsertAnnotation {
+        annotation: Annotation,
+    },
+    DeleteAnnotation {
+        annotation_item_id: ItemId,
+    },
     TrashItem {
         item_id: ItemId,
     },
@@ -63,6 +72,15 @@ pub enum LibraryEvent {
     GraphEdgeAdded {
         source: ItemId,
         target: ItemId,
+    },
+    NoteUpdated {
+        item_id: ItemId,
+    },
+    AnnotationUpdated {
+        item_id: ItemId,
+    },
+    AnnotationDeleted {
+        item_id: ItemId,
     },
 }
 

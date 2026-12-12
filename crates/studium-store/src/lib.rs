@@ -136,6 +136,22 @@ impl Store {
                 self.add_graph_edge(&edge)?;
                 Ok(event)
             }
+            LibraryCommand::UpsertNote { note } => {
+                let item_id = note.item_id;
+                self.upsert_note(&note)?;
+                Ok(LibraryEvent::NoteUpdated { item_id })
+            }
+            LibraryCommand::UpsertAnnotation { annotation } => {
+                let item_id = annotation.id;
+                self.upsert_annotation(&annotation)?;
+                Ok(LibraryEvent::AnnotationUpdated { item_id })
+            }
+            LibraryCommand::DeleteAnnotation { annotation_item_id } => {
+                self.delete_annotation(annotation_item_id)?;
+                Ok(LibraryEvent::AnnotationDeleted {
+                    item_id: annotation_item_id,
+                })
+            }
             LibraryCommand::TrashItem { item_id } => {
                 let Some(mut item) = self.item(item_id)? else {
                     return Err(StoreError::MissingItem(item_id.to_string()));
@@ -683,6 +699,20 @@ impl Store {
                 annotation.color,
             ],
         )?;
+        Ok(())
+    }
+
+    pub fn delete_annotation(&mut self, item_id: ItemId) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM annotations WHERE item_id = ?1",
+            params![item_id.to_string()],
+        )?;
+        tx.execute(
+            "DELETE FROM items WHERE id = ?1",
+            params![item_id.to_string()],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1331,6 +1361,14 @@ mod tests {
             .unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].text.as_deref(), Some("Memory safety"));
+        store.delete_annotation(annotation_item.id).unwrap();
+        assert!(
+            store
+                .annotations_for_attachment(attachment_item.id)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.item(annotation_item.id).unwrap().is_none());
 
         let workspace = Workspace {
             id: WorkspaceId::new(),

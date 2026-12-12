@@ -96,6 +96,8 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Outline | Document outline navigates and reflects current page | inventory |
 | Thumbnails | Page thumbnails render lazily and cache independently | inventory |
 | Annotations | Highlight, underline, ink, text, image and note annotations render and edit at content coordinates | inventory |
+| Annotation inspection | Highlight/underline annotations list page excerpts, autosave comments and delete cleanly | scenario |
+
 | Annotation sidebar | Annotation list filters, sorts, selects, navigates and syncs with page selection | inventory |
 | Colors | Annotation colors match picker, theme and exported representation | inventory |
 | Split view | Two panes can show different locations or documents with independent zoom/scroll | inventory |

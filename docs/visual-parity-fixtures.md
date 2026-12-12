@@ -47,6 +47,8 @@ Behavioral fixtures extending this baseline:
 - `out_of_range_pdf_result_restores_last_valid_page` verifies restored positions clamp to the last valid page
 - `pdf_search_ranges_are_case_insensitive_and_byte_accurate` verifies visible-page search highlighting ranges
 - `real_pdf_document_search_finds_fixture_text_off_ui_thread_path` verifies asynchronous-search extraction logic against real PDFium output
+- `reader_annotation_sidebar_renders_comment_editor_and_delete_control` verifies annotation inspection controls
+- `deleting_annotation_rebuilds_page_visuals` verifies annotation deletion updates highlight/underline overlays
 
 ## Golden-image policy
 

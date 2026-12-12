@@ -58,7 +58,7 @@ Response:
 {"event":"itemUpdated","payload":{"item_id":"01a26a45-2365-7412-9108-ae481a83aba8"}}
 ```
 
-Supported command variants are defined in `crates/studium-core/src/commands.rs`: `createItem`, `updateItemFields`, `addTag`, `removeTag`, `moveItemToCollection`, `removeItemFromCollection`, `addGraphEdge`, `trashItem`, and `restoreItem`.
+Supported command variants are defined in `crates/studium-core/src/commands.rs`: `createItem`, `updateItemFields`, `addTag`, `removeTag`, `moveItemToCollection`, `removeItemFromCollection`, `addGraphEdge`, `upsertNote`, `upsertAnnotation`, `deleteAnnotation`, `trashItem`, and `restoreItem`.
 
 ## Security posture
 

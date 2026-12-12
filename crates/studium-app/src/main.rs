@@ -56,6 +56,7 @@ struct State {
     expanded_items: BTreeSet<ItemId>,
     metadata: MetadataEditorState,
     note_editor: NoteEditorState,
+    annotation_comments: BTreeMap<ItemId, TextEdit>,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +96,7 @@ struct PdfPaneState {
     page_text: String,
     highlights: Vec<TextHighlight>,
     underline_rects: Vec<Vec<[f32; 4]>>,
+    annotations: Vec<Annotation>,
     error: Option<String>,
 }
 
@@ -115,6 +117,7 @@ impl Default for PdfPaneState {
             page_text: String::new(),
             highlights: Vec::new(),
             underline_rects: Vec::new(),
+            annotations: Vec::new(),
             error: None,
         }
     }
@@ -246,6 +249,7 @@ impl State {
             child_links,
             metadata: MetadataEditorState::default(),
             note_editor: NoteEditorState::default(),
+            annotation_comments: BTreeMap::new(),
         };
         state.refresh_graph_context();
         state
@@ -1181,6 +1185,16 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             t.card_border,
         ));
     }
+    if !active.annotations.is_empty() {
+        pages = pages.child(annotation_sidebar(
+            s,
+            reader,
+            t.text,
+            t.text_secondary,
+            t.card,
+            t.card_border,
+        ));
+    }
 
     let viewport = col()
         .key("reader-viewport")
@@ -1330,6 +1344,166 @@ fn pdf_pane_view(
                 )
                 .child(page),
         )
+}
+
+fn annotation_sidebar(
+    state: &State,
+    reader: &ReaderState,
+    text_color: Color,
+    secondary: Color,
+    card: Color,
+    border: Color,
+) -> El {
+    let active = reader.active();
+    let mut panel = col()
+        .key("reader-annotations")
+        .w(240.0)
+        .h(620.0)
+        .padding(10.0)
+        .gap(10.0)
+        .fill(card)
+        .border(1.0, border)
+        .child(
+            text("Annotations")
+                .role("heading")
+                .level(2)
+                .font(type_::TITLE)
+                .color(text_color),
+        );
+    for (index, annotation) in active.annotations.iter().enumerate() {
+        let annotation_id = annotation.id;
+        let excerpt = annotation
+            .text
+            .clone()
+            .unwrap_or_else(|| "Annotation".to_owned());
+        let excerpt = excerpt.chars().take(120).collect::<String>();
+        let mut card = col()
+            .key(format!("annotation-{index}"))
+            .w_full()
+            .gap(5.0)
+            .padding(8.0)
+            .radius(radius::SM)
+            .border(1.0, border)
+            .child(
+                text(format!(
+                    "{:?} · page {}",
+                    annotation.kind, annotation.page_label
+                ))
+                .font(type_::LABEL)
+                .color(secondary),
+            )
+            .child(text(excerpt).font(type_::BODY).color(text_color));
+        if let Some(edit) = state.annotation_comments.get(&annotation_id) {
+            card = card.child(
+                text_input(edit, type_::BODY)
+                    .key(format!("annotation-comment-{index}"))
+                    .label("Annotation comment")
+                    .placeholder("Add a comment", secondary)
+                    .color(text_color)
+                    .w_full()
+                    .min_h(54.0)
+                    .px(7.0)
+                    .py(5.0)
+                    .radius(radius::SM)
+                    .fill(Color::TRANSPARENT)
+                    .border(1.0, border)
+                    .return_inserts_newline(true)
+                    .on_edit(move |s: &mut State| {
+                        s.annotation_comments
+                            .entry(annotation_id)
+                            .or_insert_with(|| TextEdit::new(""))
+                    })
+                    .on_input_change(move |s: &mut State, _| {
+                        persist_annotation_comment(s, annotation_id)
+                    }),
+            );
+        }
+        card = card.child(
+            row()
+                .key(format!("annotation-delete-{index}"))
+                .role("button")
+                .label("Delete annotation")
+                .h(26.0)
+                .px(8.0)
+                .center()
+                .radius(radius::SM)
+                .fill(secondary.alpha(0.16))
+                .on_press(move |s: &mut State| delete_reader_annotation(s, annotation_id))
+                .child(text("Delete").font(type_::LABEL).color(text_color)),
+        );
+        panel = panel.child(card);
+    }
+    panel.scroll(ScrollSpec {
+        stick_bottom: false,
+    })
+}
+
+fn persist_annotation_comment(s: &mut State, annotation_id: ItemId) {
+    let Some(comment) = s
+        .annotation_comments
+        .get(&annotation_id)
+        .map(|edit| edit.text.clone())
+    else {
+        return;
+    };
+    let mut changed = BTreeMap::new();
+    if let Some(reader) = s.reader.as_mut() {
+        if let Some(annotation) = reader
+            .primary
+            .annotations
+            .iter_mut()
+            .find(|annotation| annotation.id == annotation_id)
+        {
+            annotation.comment = Some(comment.clone());
+            changed.insert(annotation.id, annotation.clone());
+        }
+        if let Some(pane) = reader.secondary.as_deref_mut() {
+            if let Some(annotation) = pane
+                .annotations
+                .iter_mut()
+                .find(|annotation| annotation.id == annotation_id)
+            {
+                annotation.comment = Some(comment.clone());
+                changed.insert(annotation.id, annotation.clone());
+            }
+        }
+    }
+    if let Ok(mut store) = Store::open(default_db_path()) {
+        for annotation in changed.values() {
+            let _ = store.apply(studium_core::LibraryCommand::UpsertAnnotation {
+                annotation: annotation.clone(),
+            });
+        }
+    }
+}
+
+fn delete_reader_annotation(s: &mut State, annotation_id: ItemId) {
+    let Ok(mut store) = Store::open(default_db_path()) else {
+        return;
+    };
+    if store
+        .apply(studium_core::LibraryCommand::DeleteAnnotation {
+            annotation_item_id: annotation_id,
+        })
+        .is_err()
+    {
+        return;
+    }
+    if let Some(reader) = s.reader.as_mut() {
+        remove_annotation_from_pane(&mut reader.primary, annotation_id);
+        if let Some(pane) = reader.secondary.as_deref_mut() {
+            remove_annotation_from_pane(pane, annotation_id);
+        }
+    }
+    s.annotation_comments.remove(&annotation_id);
+}
+
+fn remove_annotation_from_pane(pane: &mut PdfPaneState, annotation_id: ItemId) {
+    pane.annotations
+        .retain(|annotation| annotation.id != annotation_id);
+    let (highlights, underlines) = annotation_visuals(&pane.annotations);
+    pane.highlights = highlights;
+    pane.underline_rects = underlines;
 }
 
 fn apply_pdf_selection(
@@ -2014,7 +2188,7 @@ fn persist_note_field(s: &mut State, key: &'static str) {
         }
     }
     if let Ok(mut store) = Store::open(default_db_path()) {
-        let _ = store.upsert_note(&note);
+        let _ = store.apply(studium_core::LibraryCommand::UpsertNote { note: note.clone() });
         if key == "title" {
             let fields = [("title".to_owned(), MetadataValue::Text(value))]
                 .into_iter()
@@ -2221,21 +2395,22 @@ fn underline_color() -> Color {
     Color::srgba(0x2ea8ffcc)
 }
 
-fn load_page_annotations(
-    attachment_item_id: ItemId,
-    page: u32,
-) -> (Vec<TextHighlight>, Vec<Vec<[f32; 4]>>) {
+fn load_page_annotation_models(attachment_item_id: ItemId, page: u32) -> Vec<Annotation> {
     let Ok(store) = Store::open(default_db_path()) else {
-        return (Vec::new(), Vec::new());
+        return Vec::new();
     };
-    let mut highlights = Vec::new();
-    let mut underlines = Vec::new();
-    for annotation in store
+    store
         .annotations_for_attachment(attachment_item_id)
         .unwrap_or_default()
         .into_iter()
         .filter(|annotation| annotation.page_label == (page + 1).to_string())
-    {
+        .collect()
+}
+
+fn annotation_visuals(annotations: &[Annotation]) -> (Vec<TextHighlight>, Vec<Vec<[f32; 4]>>) {
+    let mut highlights = Vec::new();
+    let mut underlines = Vec::new();
+    for annotation in annotations {
         match annotation.kind {
             AnnotationKind::Highlight => {
                 if let Some(range) = range_from_position(&annotation.position) {
@@ -2317,7 +2492,12 @@ fn create_annotation(s: &mut State, kind: AnnotationKind) {
             selected_text.clone()
         },
     );
-    if store.upsert_item(&annotation_item).is_err() {
+    if store
+        .apply(studium_core::LibraryCommand::CreateItem {
+            item: annotation_item.clone(),
+        })
+        .is_err()
+    {
         return;
     }
     let annotation = Annotation {
@@ -2335,19 +2515,28 @@ fn create_annotation(s: &mut State, kind: AnnotationKind) {
             _ => "#ffd400".to_owned(),
         },
     };
-    if store.upsert_annotation(&annotation).is_ok() {
+    if store
+        .apply(studium_core::LibraryCommand::UpsertAnnotation {
+            annotation: annotation.clone(),
+        })
+        .is_ok()
+    {
         if let Some(reader) = s.reader.as_mut() {
             let pane = reader.active_mut();
+            pane.annotations.push(annotation.clone());
             match kind {
                 AnnotationKind::Highlight => pane
                     .highlights
-                    .push(TextHighlight::new(range, highlight_color())),
+                    .push(TextHighlight::new(range.clone(), highlight_color())),
                 AnnotationKind::Underline => pane.underline_rects.push(rects),
                 _ => {}
             }
             pane.selection_range = None;
             pane.selected_text.clear();
         }
+        s.annotation_comments
+            .entry(annotation.id)
+            .or_insert_with(|| TextEdit::new(""));
         s.status = match kind {
             AnnotationKind::Highlight => "Highlight saved".to_owned(),
             AnnotationKind::Underline => "Underline saved".to_owned(),
@@ -2482,7 +2671,8 @@ fn apply_pdf_result(
             pane.positioned =
                 positioned_from_glyphs(loaded.glyphs, loaded.page_width, loaded.page_height);
             pane.page_text = pane.positioned.text().to_owned();
-            let (highlights, underlines) = load_page_annotations(attachment_item_id, loaded.page);
+            pane.annotations = load_page_annotation_models(attachment_item_id, loaded.page);
+            let (highlights, underlines) = annotation_visuals(&pane.annotations);
             pane.highlights = highlights;
             pane.underline_rects = underlines;
             pane.page_count = loaded.page_count;
@@ -2497,6 +2687,31 @@ fn apply_pdf_result(
             pane.loading = false;
             pane.error = Some(error);
         }
+    }
+    let comments = s
+        .reader
+        .as_ref()
+        .map(|reader| {
+            reader
+                .primary
+                .annotations
+                .iter()
+                .chain(
+                    reader
+                        .secondary
+                        .as_deref()
+                        .map(|pane| pane.annotations.as_slice())
+                        .unwrap_or(&[])
+                        .iter(),
+                )
+                .map(|annotation| (annotation.id, annotation.comment.clone()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for (id, comment) in comments {
+        s.annotation_comments
+            .entry(id)
+            .or_insert_with(|| TextEdit::new(comment.unwrap_or_default()));
     }
     true
 }
@@ -2909,6 +3124,71 @@ second"
         assert_eq!(pane.page_count, 1);
         assert!(pane.positioned.text().contains("Memory safety"));
         assert!(!pane.glyphs.is_empty());
+    }
+
+    #[test]
+    fn deleting_annotation_rebuilds_page_visuals() {
+        let annotation_id = ItemId::new();
+        let mut pane = PdfPaneState::default();
+        pane.annotations = vec![
+            Annotation {
+                id: annotation_id,
+                attachment_item_id: ItemId::new(),
+                kind: AnnotationKind::Highlight,
+                page_label: "1".into(),
+                sort_index: "00001".into(),
+                position: serde_json::json!({"range": [0, 4]}),
+                text: Some("test".into()),
+                comment: None,
+                color: "#ffd400".into(),
+            },
+            Annotation {
+                id: ItemId::new(),
+                attachment_item_id: ItemId::new(),
+                kind: AnnotationKind::Underline,
+                page_label: "1".into(),
+                sort_index: "00002".into(),
+                position: serde_json::json!({"rects": [[0.0, 0.0, 10.0, 4.0]]}),
+                text: Some("other".into()),
+                comment: None,
+                color: "#2ea8ff".into(),
+            },
+        ];
+        let (highlights, underlines) = annotation_visuals(&pane.annotations);
+        pane.highlights = highlights;
+        pane.underline_rects = underlines;
+        remove_annotation_from_pane(&mut pane, annotation_id);
+        assert_eq!(pane.annotations.len(), 1);
+        assert!(pane.highlights.is_empty());
+        assert_eq!(pane.underline_rects.len(), 1);
+    }
+
+    #[test]
+    fn reader_annotation_sidebar_renders_comment_editor_and_delete_control() {
+        let mut state = State::default();
+        let annotation_id = ItemId::new();
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.primary.loading = false;
+        reader.primary.annotations = vec![Annotation {
+            id: annotation_id,
+            attachment_item_id: reader.attachment_item_id,
+            kind: AnnotationKind::Highlight,
+            page_label: "1".into(),
+            sort_index: "00001".into(),
+            position: serde_json::json!({"range": [0, 4]}),
+            text: Some("Evidence".into()),
+            comment: Some("Comment".into()),
+            color: "#ffd400".into(),
+        }];
+        state
+            .annotation_comments
+            .insert(annotation_id, TextEdit::new("Comment"));
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("reader-annotations").is_some());
+        assert!(rt.find("annotation-comment-0").is_some());
+        assert!(rt.find("annotation-delete-0").is_some());
     }
 
     #[test]
