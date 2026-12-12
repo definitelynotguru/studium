@@ -2480,6 +2480,8 @@ fn restore_selected_item(s: &mut State) {
 }
 
 fn export_library_to_path(s: &mut State, path: &std::path::Path, format_index: usize) {
+    let selection = effective_selection(s);
+    let scoped = !s.selection.is_empty();
     let items = s
         .items
         .iter()
@@ -2489,6 +2491,7 @@ fn export_library_to_path(s: &mut State, path: &std::path::Path, format_index: u
                     item.kind,
                     ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
                 )
+                && (!scoped || selection.contains(&item.id))
         })
         .cloned()
         .collect::<Vec<_>>();
@@ -13266,6 +13269,17 @@ fn handle_library_key(s: &mut State, key: &Key) -> bool {
         return false;
     }
     match key {
+        Key::Command('a') => {
+            let rows = library_visible_rows(s);
+            if rows.len() > 1 {
+                s.selection = rows
+                    .iter()
+                    .filter_map(|row| s.items.get(row.item_index))
+                    .map(|item| item.id)
+                    .collect();
+                s.status = format!("Selected {} items", s.selection.len());
+            }
+        }
         Key::Up => move_library_selection(s, -1),
         Key::Down => move_library_selection(s, 1),
         Key::Right => set_selected_row_expansion(s, true),
@@ -17940,6 +17954,48 @@ second"
             state.status, "Moved item to trash",
             "single fallback intact"
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn select_all_covers_visible_rows_and_export_scopes_to_selection() {
+        let (path, mut state) = isolated_test_state("select-all");
+        let library = studium_core::LibraryId::new();
+        state.items = (0..3)
+            .map(|index| {
+                let mut item = Item::new(library, ItemKind::JournalArticle);
+                item.set_field("title", format!("Paper {index}")).unwrap();
+                item
+            })
+            .collect();
+        assert!(handle_library_key(&mut state, &Key::Command('a')));
+        assert_eq!(state.selection.len(), 3, "select-all covers visible rows");
+        assert!(state.status.contains("3 items"));
+
+        let export_path = std::env::temp_dir().join(format!(
+            "studium-export-test-{}-{}.bib",
+            std::process::id(),
+            "scoped"
+        ));
+        let first = state.items[0].id;
+        state.selection = [first].into_iter().collect();
+        export_library_to_path(&mut state, &export_path, 0);
+        let content = std::fs::read_to_string(&export_path).unwrap();
+        assert!(content.contains("Paper 0"), "selected item exported");
+        assert!(
+            !content.contains("Paper 1"),
+            "unselected items excluded from scoped export"
+        );
+        assert!(state.status.contains("Exported 1 items"));
+
+        state.selection.clear();
+        export_library_to_path(&mut state, &export_path, 0);
+        let content = std::fs::read_to_string(&export_path).unwrap();
+        assert!(
+            content.contains("Paper 1"),
+            "cleared selection exports the whole library"
+        );
+        let _ = std::fs::remove_file(&export_path);
         let _ = std::fs::remove_file(&path);
     }
 
