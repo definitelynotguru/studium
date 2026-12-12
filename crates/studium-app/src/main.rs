@@ -29,6 +29,13 @@ struct MetadataEditorState {
     abstract_note: TextEdit,
 }
 
+#[derive(Default)]
+struct NoteEditorState {
+    note_item_id: Option<ItemId>,
+    title: TextEdit,
+    body: TextEdit,
+}
+
 struct State {
     items: Vec<Item>,
     workspaces: Vec<Workspace>,
@@ -48,6 +55,7 @@ struct State {
     child_links: Vec<ChildItemLink>,
     expanded_items: BTreeSet<ItemId>,
     metadata: MetadataEditorState,
+    note_editor: NoteEditorState,
 }
 
 #[derive(Debug, Clone)]
@@ -237,6 +245,7 @@ impl State {
             expanded_items: child_links.iter().map(|link| link.parent_item_id).collect(),
             child_links,
             metadata: MetadataEditorState::default(),
+            note_editor: NoteEditorState::default(),
         };
         state.refresh_graph_context();
         state
@@ -245,16 +254,17 @@ impl State {
     fn refresh_graph_context(&mut self) {
         self.graph_nodes.clear();
         self.sync_metadata_editor();
-        let Some(item) = self.items.get(self.selected) else {
+        let Some(item_id) = self.items.get(self.selected).map(|item| item.id) else {
             return;
         };
         let Ok(store) = Store::open(default_db_path()) else {
             return;
         };
-        self.selected_attachments = store.attachments_for_item(item.id).unwrap_or_default();
-        self.selected_notes = store.notes_for_item(item.id).unwrap_or_default();
-        for edge in store.graph_edges(item.id).unwrap_or_default() {
-            let other = if edge.source == item.id {
+        self.selected_attachments = store.attachments_for_item(item_id).unwrap_or_default();
+        self.selected_notes = store.notes_for_item(item_id).unwrap_or_default();
+        self.sync_note_editor();
+        for edge in store.graph_edges(item_id).unwrap_or_default() {
+            let other = if edge.source == item_id {
                 edge.target
             } else {
                 edge.source
@@ -271,7 +281,7 @@ impl State {
             }
         }
         for work in store
-            .external_works_for_item(item.id)
+            .external_works_for_item(item_id)
             .unwrap_or_default()
             .into_iter()
             .take(3)
@@ -282,6 +292,30 @@ impl State {
                 external: true,
             });
         }
+    }
+
+    fn sync_note_editor(&mut self) {
+        let Some(item) = self.items.get(self.selected) else {
+            self.note_editor = NoteEditorState::default();
+            return;
+        };
+        if item.kind != ItemKind::Note {
+            self.note_editor = NoteEditorState::default();
+            return;
+        }
+        if self.note_editor.note_item_id == Some(item.id) {
+            return;
+        }
+        let Some(note) = self
+            .selected_notes
+            .iter()
+            .find(|note| note.item_id == item.id)
+        else {
+            return;
+        };
+        self.note_editor.note_item_id = Some(item.id);
+        self.note_editor.title = TextEdit::new(note.title.clone());
+        self.note_editor.body = TextEdit::new(note.plain_text.clone());
     }
 
     fn sync_metadata_editor(&mut self) {
@@ -1777,58 +1811,81 @@ fn detail_pane(
                 .color(secondary),
         );
     };
-    pane = pane
-        .child(
-            text(format!("Type: {}", item.kind.as_str()))
-                .font(type_::BODY)
-                .color(secondary),
-        )
-        .child(metadata_input(
-            "title",
-            "Title",
-            &state.metadata.title,
-            false,
-            text_color,
-            secondary,
-            border,
-        ))
-        .child(metadata_input(
-            "date",
-            "Date",
-            &state.metadata.date,
-            false,
-            text_color,
-            secondary,
-            border,
-        ))
-        .child(metadata_input(
-            "publicationTitle",
-            "Publication",
-            &state.metadata.publication,
-            false,
-            text_color,
-            secondary,
-            border,
-        ))
-        .child(metadata_input(
-            "DOI",
-            "DOI",
-            &state.metadata.doi,
-            false,
-            text_color,
-            secondary,
-            border,
-        ))
-        .child(metadata_input(
-            "abstractNote",
-            "Abstract",
-            &state.metadata.abstract_note,
-            true,
-            text_color,
-            secondary,
-            border,
-        ))
-        .child(graph_map(&item.title(), graph_nodes, text_color, secondary));
+    if item.kind == ItemKind::Note && state.note_editor.note_item_id == Some(item.id) {
+        pane = pane
+            .child(note_input(
+                "title",
+                "Note title",
+                &state.note_editor.title,
+                false,
+                text_color,
+                secondary,
+                border,
+            ))
+            .child(note_input(
+                "body",
+                "Note",
+                &state.note_editor.body,
+                true,
+                text_color,
+                secondary,
+                border,
+            ));
+    }
+    pane = pane.child(
+        text(format!("Type: {}", item.kind.as_str()))
+            .font(type_::BODY)
+            .color(secondary),
+    );
+    if item.kind != ItemKind::Note {
+        pane = pane
+            .child(metadata_input(
+                "title",
+                "Title",
+                &state.metadata.title,
+                false,
+                text_color,
+                secondary,
+                border,
+            ))
+            .child(metadata_input(
+                "date",
+                "Date",
+                &state.metadata.date,
+                false,
+                text_color,
+                secondary,
+                border,
+            ))
+            .child(metadata_input(
+                "publicationTitle",
+                "Publication",
+                &state.metadata.publication,
+                false,
+                text_color,
+                secondary,
+                border,
+            ))
+            .child(metadata_input(
+                "DOI",
+                "DOI",
+                &state.metadata.doi,
+                false,
+                text_color,
+                secondary,
+                border,
+            ))
+            .child(metadata_input(
+                "abstractNote",
+                "Abstract",
+                &state.metadata.abstract_note,
+                true,
+                text_color,
+                secondary,
+                border,
+            ));
+    }
+    pane = pane.child(graph_map(&item.title(), graph_nodes, text_color, secondary));
     if !attachments.is_empty() {
         pane = pane.child(detail_section(
             "Attachments",
@@ -1884,6 +1941,102 @@ fn detail_pane(
         ));
     }
     pane
+}
+
+fn note_input(
+    key: &'static str,
+    label: &'static str,
+    edit: &TextEdit,
+    multiline: bool,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+) -> El {
+    let input = text_input(edit, type_::BODY)
+        .key(format!("note-edit-{key}"))
+        .label(label)
+        .placeholder(label, secondary)
+        .color(text_color)
+        .w_full()
+        .px(8.0)
+        .py(5.0)
+        .radius(radius::SM)
+        .fill(Color::TRANSPARENT)
+        .border(1.0, border)
+        .on_edit(move |s: &mut State| note_edit_for_key(s, key))
+        .on_input_change(move |s: &mut State, _| persist_note_field(s, key));
+    let input = if multiline {
+        input.min_h(150.0).return_inserts_newline(true)
+    } else {
+        input.single_line().h(30.0)
+    };
+    col()
+        .key(format!("detail-{label}"))
+        .w_full()
+        .gap(2.0)
+        .child(text(label).font(type_::LABEL).color(secondary))
+        .child(input)
+}
+
+fn note_edit_for_key<'a>(s: &'a mut State, key: &str) -> &'a mut TextEdit {
+    match key {
+        "title" => &mut s.note_editor.title,
+        "body" => &mut s.note_editor.body,
+        _ => unreachable!("unknown note editor key"),
+    }
+}
+
+fn persist_note_field(s: &mut State, key: &'static str) {
+    let Some(note_item_id) = s.note_editor.note_item_id else {
+        return;
+    };
+    let value = note_edit_for_key(s, key).text.clone();
+    let Some(note_index) = s
+        .selected_notes
+        .iter()
+        .position(|note| note.item_id == note_item_id)
+    else {
+        return;
+    };
+    let mut note = s.selected_notes[note_index].clone();
+    match key {
+        "title" => note.title = value.clone(),
+        "body" => {
+            note.plain_text = value.clone();
+            note.html = plaintext_to_html(&value);
+        }
+        _ => unreachable!(),
+    }
+    s.selected_notes[note_index] = note.clone();
+    if key == "title" {
+        if let Some(item) = s.items.iter_mut().find(|item| item.id == note_item_id) {
+            let _ = item.set_field("title", value.clone());
+        }
+    }
+    if let Ok(mut store) = Store::open(default_db_path()) {
+        let _ = store.upsert_note(&note);
+        if key == "title" {
+            let fields = [("title".to_owned(), MetadataValue::Text(value))]
+                .into_iter()
+                .collect();
+            let _ = store.apply(studium_core::LibraryCommand::UpdateItemFields {
+                item_id: note_item_id,
+                fields,
+            });
+        }
+    }
+}
+
+fn plaintext_to_html(text: &str) -> String {
+    let escaped = text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    escaped
+        .split("\n\n")
+        .map(|paragraph| format!("<p>{}</p>", paragraph.replace('\n', "<br>")))
+        .collect::<Vec<_>>()
+        .join("")
 }
 
 fn metadata_input(
@@ -2483,6 +2636,60 @@ mod tests {
         assert!(rt.find("metadata-title").is_some());
         assert!(rt.find("metadata-date").is_some());
         assert!(rt.find("metadata-DOI").is_some());
+    }
+
+    #[test]
+    fn note_editor_syncs_selected_note_and_html_escapes_plaintext() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let mut note_item = Item::new(library, ItemKind::Note);
+        note_item.set_field("title", "Evidence note").unwrap();
+        let note = Note {
+            id: studium_core::NoteId::new(),
+            item_id: note_item.id,
+            parent_item_id: None,
+            title: "Evidence note".into(),
+            html: "<p>Important</p>".into(),
+            plain_text: "Important".into(),
+        };
+        state.items = vec![note_item];
+        state.selected_notes = vec![note];
+        state.selected = 0;
+        state.sync_note_editor();
+        assert_eq!(state.note_editor.title.text, "Evidence note");
+        assert_eq!(state.note_editor.body.text, "Important");
+        assert_eq!(
+            plaintext_to_html(
+                "A <claim>
+next
+
+second"
+            ),
+            "<p>A &lt;claim&gt;<br>next</p><p>second</p>"
+        );
+    }
+
+    #[test]
+    fn selected_note_renders_autosaving_note_inputs() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let mut note_item = Item::new(library, ItemKind::Note);
+        note_item.set_field("title", "Evidence note").unwrap();
+        state.selected_notes = vec![Note {
+            id: studium_core::NoteId::new(),
+            item_id: note_item.id,
+            parent_item_id: None,
+            title: "Evidence note".into(),
+            html: "<p>Important</p>".into(),
+            plain_text: "Important".into(),
+        }];
+        state.items = vec![note_item];
+        state.selected = 0;
+        state.sync_note_editor();
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("note-edit-title").is_some());
+        assert!(rt.find("note-edit-body").is_some());
     }
 
     #[test]

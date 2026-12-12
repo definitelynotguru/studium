@@ -66,6 +66,8 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Rich text | Bold, italic, underline, strike, links, lists, headings, blockquotes, code and colors | inventory |
 | Embedded references | Citations and item links survive editing and export | inventory |
 | Child notes | Notes attach to items and annotations with correct navigation | inventory |
+| Plaintext note editing | Child notes edit title/body in-place and autosave plaintext plus safe HTML representation | scenario |
+
 | Autosave | Edits persist transactionally without focus-loss data loss | inventory |
 | Search | Note text participates in library search | inventory |
 | Export | HTML/Markdown/print behavior preserves citations and embedded media | inventory |

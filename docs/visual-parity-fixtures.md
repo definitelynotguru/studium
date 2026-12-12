@@ -19,6 +19,7 @@ Behavioral fixtures extending this baseline:
 - `collections_filter_item_rows` verifies collection membership filtering.
 - `detail_pane_renders_attachment_and_note_sections` verifies attachment and note visibility and mounted metadata editors.
 - `metadata_editor_syncs_when_selection_changes` verifies editor state is per selected item.
+- `note_editor_syncs_selected_note_and_html_escapes_plaintext` and `selected_note_renders_autosaving_note_inputs` verify note editing state and mounted note inputs.
 - `hierarchical_rows_include_searchable_children_and_collapse` verifies parent/child row structure, child-aware search, and collapse state.
 - `item_tree_renders_child_rows_with_indentation_keys` verifies mounted child rows and expansion controls.
 - `knowledge_graph_map_renders_local_and_external_nodes` verifies the graph panel and heterogeneous local/external nodes.
