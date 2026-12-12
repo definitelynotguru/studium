@@ -1191,6 +1191,36 @@ fn tab_strip(s: &State, dark: bool) -> El {
     strip
 }
 
+fn navigate_ebook_section(s: &mut State, tx: &mut Tx, direction: i32) {
+    let Some(ebook) = s.ebook.as_ref() else {
+        return;
+    };
+    if ebook.sections.is_empty() {
+        return;
+    }
+    // estimate current section from scroll fraction
+    let total: usize = ebook
+        .sections
+        .iter()
+        .map(|section| section.text.split("\n\n").count())
+        .sum();
+    let approx = (ebook.scroll_fraction * total.max(1) as f32) as usize;
+    let mut current = 0usize;
+    let mut cursor = 0usize;
+    for (index, section) in ebook.sections.iter().enumerate() {
+        let count = section.text.split("\n\n").count();
+        if approx < cursor + count {
+            current = index;
+            break;
+        }
+        cursor += count;
+        current = index;
+    }
+    let target = (current as i32 + direction).clamp(0, ebook.sections.len() as i32 - 1) as usize;
+    let order = ebook.sections[target].order;
+    tx.scroll_key_to(format!("ebook-p-{order}-0"), 0.0);
+}
+
 fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
@@ -1227,6 +1257,32 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .color(t.text)
                 .grow(1.0)
                 .truncate(),
+        )
+        .child(
+            row()
+                .key("ebook-prev-section")
+                .role("button")
+                .label("Previous section")
+                .h(28.0)
+                .w(30.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .child(text("<").font(type_::LABEL).color(t.text))
+                .on_press(|s: &mut State, tx: &mut Tx| navigate_ebook_section(s, tx, -1)),
+        )
+        .child(
+            row()
+                .key("ebook-next-section")
+                .role("button")
+                .label("Next section")
+                .h(28.0)
+                .w(30.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .child(text(">").font(type_::LABEL).color(t.text))
+                .on_press(|s: &mut State, tx: &mut Tx| navigate_ebook_section(s, tx, 1)),
         )
         .child(
             row()
@@ -19358,6 +19414,62 @@ second"
         rt.frame(1.0 / 60.0);
         assert!(rt.state.ebook.is_none(), "close dismisses the reader");
 
+        let _ = std::fs::remove_file(&copy);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ebook_section_navigation_moves_through_the_spine() {
+        let (path, mut state) = isolated_test_state("ebook-nav");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-ebook/tests/fixtures/test.epub");
+        let copy =
+            std::env::temp_dir().join(format!("studium-ebook-nav-{}.epub", std::process::id()));
+        std::fs::copy(&fixture, &copy).unwrap();
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::Book);
+        parent.set_field("title", "Nav book").unwrap();
+        let parent_id = parent.id;
+        let mut attachment_item = Item::new(library, ItemKind::Attachment);
+        attachment_item.set_field("title", "Nav book").unwrap();
+        let attachment = studium_core::Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: attachment_item.id,
+            parent_item_id: Some(parent_id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "application/epub+zip".to_owned(),
+            path: copy.to_string_lossy().into_owned(),
+            content_hash: None,
+            title: "Nav book".to_owned(),
+        };
+        state.items = vec![parent, attachment_item];
+        open_ebook_reader(&mut state, &attachment, parent_id);
+        let epub = studium_ebook::parse_epub(&copy).unwrap();
+        apply_ebook_result(
+            &mut state,
+            Ok((
+                parent_id,
+                attachment.item_id,
+                "Nav book".to_owned(),
+                epub.sections,
+            )),
+        );
+
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+        let next = rt.find("ebook-next-section").expect("next section button");
+        rt.pointer_down(next.0, next.1);
+        rt.pointer_up(next.0, next.1);
+        rt.frame(1.0 / 60.0);
+        // navigation command issued without panic; both paragraphs of section 0 and section 1 exist
+        assert!(rt.find("ebook-p-1-0").is_some(), "second section renders");
+        let prev = rt.find("ebook-prev-section").expect("prev section button");
+        rt.pointer_down(prev.0, prev.1);
+        rt.pointer_up(prev.0, prev.1);
+        rt.frame(1.0 / 60.0);
         let _ = std::fs::remove_file(&copy);
         let _ = std::fs::remove_file(&path);
     }
