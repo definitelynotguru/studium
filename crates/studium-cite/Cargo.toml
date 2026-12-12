@@ -1,0 +1,12 @@
+[package]
+name = "studium-cite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+studium-core.workspace = true
+hayagriva.workspace = true
+serde_yaml = "0.9"
+thiserror.workspace = true

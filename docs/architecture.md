@@ -1,0 +1,160 @@
+# Studium architecture
+
+## Shape
+
+Studium is a Rust workspace with a typed local-first core and thin adapters.
+
+```text
+┌─────────────────────────────────────────────────────────────┐
+│ Rune desktop shell                                          │
+│ windows, panes, menus, keyboard, PDF canvas, graph canvas   │
+└───────────────┬─────────────────────────────────────────────┘
+                │ commands / queries / event snapshots
+┌───────────────▼─────────────────────────────────────────────┐
+│ studium-core                                                │
+│ domain types, invariants, commands, queries, workspace model│
+└───────┬───────────────┬───────────────┬───────────────┬─────┘
+        │               │               │               │
+┌───────▼──────┐ ┌──────▼──────┐ ┌──────▼──────┐ ┌──────▼─────┐
+│ studium-store│ │ studium-pdf │ │studium-cite │ │studium-graph│
+│ SQLite + FTS │ │ PDFium seam │ │CSL/Hayagriva│ │edges/OpenAlex│
+└──────────────┘ └─────────────┘ └─────────────┘ └────────────┘
+```
+
+The CLI, Rune shell and future local HTTP API all use the same command and query surface. Domain logic must be executable headlessly.
+
+## Reference implementation lessons carried forward
+
+The reference implementation is a mature desktop research manager with these broad subsystems:
+
+- a main library window with a collection tree, item table, item details pane, tag selector and tabbed reader
+- a layered object model over SQLite with libraries, items, typed metadata, creators, collections, tags, notes, attachments, annotations, saved searches, feeds, relations, sync state and full text
+- a translation framework with hundreds of web translators and import/export translators
+- a citation pipeline using CSL styles and locales
+- a document reader covering PDF, EPUB and HTML snapshots with annotations
+- a document worker for PDF text extraction, annotation processing and structured-document text
+- a rich-text note editor
+- browser connector integration through a local HTTP server
+- file sync, object sync, groups, feeds, duplicate detection, retraction checking and plugin APIs
+
+Studium keeps the user-facing breadth but does not copy the legacy implementation structure. The core uses explicit typed state, deterministic persistence invariants and small module seams.
+
+## Core invariants
+
+1. Every object has a stable typed ID.
+2. Display names, paths and filenames are never identity.
+3. Metadata imported from external formats is parsed at boundaries and preserved when unknown.
+4. An item cannot reference a collection, creator role or relationship kind that does not exist.
+5. Attachment identity and file identity are separate; moving a file does not rewrite research identity.
+6. Annotation positions are content coordinates, independent of zoom or device scale.
+7. Relationship edges always carry provenance and confidence.
+8. Index data, thumbnails and rendered pages are derived artifacts and can be rebuilt from source truth.
+9. Every mutation is transactional across entity tables and derived-index updates.
+10. UI state never becomes the only copy of research state.
+
+## Persistence model
+
+SQLite is the source of truth. The first schema covers:
+
+- libraries
+- items and typed metadata fields
+- ordered creators and creator roles
+- tags
+- collections and collection membership
+- attachments and content hashes
+- notes
+- annotations
+- provenance-bearing graph edges
+- workspaces
+- FTS5 virtual index rows
+
+The schema deliberately separates durable truth from derived search data. FTS rows are updated in the same transaction as item mutations, but they remain rebuildable.
+
+## Search strategy
+
+SQLite FTS5 is the baseline because it is local-first, transactional and already embedded. Tantivy remains a possible second adapter if measurements show that ranking, indexing throughput or large-library behavior requires a dedicated search engine. The search interface must hide that choice from callers.
+
+## PDF strategy
+
+PDFium sits behind `studium-pdf`. The engine interface owns:
+
+- document open/close lifecycle
+- page count and dimensions
+- page rasterization requests
+- text extraction
+- annotation coordinate mapping
+- cancellation
+- cache keys based on document hash, page, scale, rotation and render flags
+
+The UI does not call PDFium directly. Rendering is asynchronous, with a small control coordinator and bounded worker pool. Page bitmaps and text layers have separate cache policies.
+
+## Knowledge graph strategy
+
+Relationships are durable rows before they are pixels. The graph layer builds projections for:
+
+- outgoing references
+- incoming citations
+- shared authors
+- shared topics
+- notes and evidence links
+- external works not yet in the library
+- discovery candidates and gaps
+
+OpenAlex is an optional enrichment adapter. Network use is explicit, cached, rate-limited and degradable offline. External entities are not silently merged into local items; matches carry confidence and provenance.
+
+## Workspace strategy
+
+Workspaces are projections over library data. They contain research questions, hypotheses, reading queue entries, evidence relationships and progress state. They must not fork items or notes into a separate document silo.
+
+## Rune shell strategy
+
+The Rune shell is intentionally thin:
+
+- view state mirrors snapshots and events from the core
+- commands are submitted through the shared command interface
+- expensive work is represented as cancellable tasks with progress states
+- lists are virtualized
+- visual parity scenarios drive whole-window screenshots and input behavior
+- accessibility labels and keyboard paths are part of the element tree, not an afterthought
+
+Rune is pre-release and pinned to revision `86ede81f47904d784d743574784e0f03643577d1`. Every Rune limitation encountered during implementation goes into [the gap log](rune-gap-log.md) with impact, repro and upstream status.
+
+## Module seams
+
+### Core command seam
+
+Small interface, deep implementation. UI and CLI submit `LibraryCommand` values and read snapshots through `LibraryQuery`. Callers do not know SQL, PDFium, Hayagriva or OpenAlex types.
+
+### Storage seam
+
+The store owns migrations, transactions, integrity checks, indexing and persistence errors. It accepts domain objects, not loose key-value bags.
+
+### Citation seam
+
+The citation adapter converts core items into bibliography inputs and returns formatted output. Hayagriva types remain inside `studium-cite` so the processor can evolve without infecting the UI or CLI.
+
+### PDF seam
+
+The PDF adapter owns PDFium objects and rendering details. Core code deals in document IDs, page numbers, extraction results, cache invalidations and annotation geometry.
+
+### Graph seam
+
+The graph adapter consumes relationship rows and external provider responses. It exposes neighborhoods, ranked discovery candidates and evidence-aware expansions.
+
+## Concurrency model
+
+- One logical command coordinator sequences mutations.
+- SQLite writes are serialized.
+- SQLite reads may be pooled after the first measured need.
+- PDF rendering, text extraction, indexing and external network work run in bounded workers.
+- Every worker task carries cancellation and progress state.
+- Tests can execute the same transitions synchronously.
+
+## Verification model
+
+- Unit tests cover invariants and pure transformations.
+- SQLite round trips cover persistence and migration behavior.
+- Property tests cover import/export and coordinate transformations.
+- Headless Rune tests cover element behavior.
+- Parity scenarios cover cross-surface behavior and whole-window visuals.
+- Randomized tests use deterministic seeds and emit reproduction data.

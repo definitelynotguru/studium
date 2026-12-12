@@ -1,0 +1,38 @@
+use crate::{CollectionId, GraphEdge, Item, ItemId, LibraryId, MetadataValue};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Small command surface shared by the UI, CLI, local API, tests, and future sync engine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "command", content = "payload", rename_all = "camelCase")]
+pub enum LibraryCommand {
+    CreateItem { item: Item },
+    UpdateItemFields { item_id: ItemId, fields: BTreeMap<String, MetadataValue> },
+    AddTag { item_id: ItemId, tag: String },
+    RemoveTag { item_id: ItemId, tag: String },
+    MoveItemToCollection { item_id: ItemId, collection_id: CollectionId },
+    RemoveItemFromCollection { item_id: ItemId, collection_id: CollectionId },
+    AddGraphEdge { edge: GraphEdge },
+    TrashItem { item_id: ItemId },
+    RestoreItem { item_id: ItemId },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", content = "payload", rename_all = "camelCase")]
+pub enum LibraryEvent {
+    ItemCreated { item_id: ItemId, library_id: LibraryId },
+    ItemUpdated { item_id: ItemId },
+    ItemTrashed { item_id: ItemId },
+    ItemRestored { item_id: ItemId },
+    CollectionMembershipChanged { collection_id: CollectionId, item_id: ItemId },
+    GraphEdgeAdded { source: ItemId, target: ItemId },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "query", content = "payload", rename_all = "camelCase")]
+pub enum LibraryQuery {
+    Item { item_id: ItemId },
+    ItemsInCollection { collection_id: CollectionId },
+    Search { text: String, limit: u32 },
+    GraphNeighborhood { item_id: ItemId, depth: u8 },
+}

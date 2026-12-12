@@ -1,0 +1,55 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/studium-core",
+    "crates/studium-store",
+    "crates/studium-cite",
+    "crates/studium-pdf",
+    "crates/studium-graph",
+    "crates/studium-cli",
+    "crates/studium-app",
+]
+default-members = [
+    "crates/studium-core",
+    "crates/studium-store",
+    "crates/studium-cite",
+    "crates/studium-graph",
+    "crates/studium-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+rust-version = "1.100"
+
+[workspace.dependencies]
+studium-core = { path = "crates/studium-core" }
+studium-store = { path = "crates/studium-store" }
+studium-cite = { path = "crates/studium-cite" }
+studium-graph = { path = "crates/studium-graph" }
+clap = { version = "4.6.10", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1.29.3", features = ["v7", "serde"] }
+time = { version = "0.3.55", features = ["serde", "formatting", "parsing"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+hayagriva = "0.10.1"
+pdfium-render = "0.9.7"
+walkdir = "2"
+sha2 = "0.11.3"
+unicode-normalization = "0.1"
+rune = { git = "https://github.com/anomalyco/rune", rev = "86ede81f47904d784d743574784e0f03643577d1" }
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "86ede81f47904d784d743574784e0f03643577d1" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "86ede81f47904d784d743574784e0f03643577d1" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "86ede81f47904d784d743574784e0f03643577d1" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "86ede81f47904d784d743574784e0f03643577d1" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "86ede81f47904d784d743574784e0f03643577d1" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"

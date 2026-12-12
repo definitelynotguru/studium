@@ -1,0 +1,15 @@
+[package]
+name = "studium-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "studium-app"
+path = "src/main.rs"
+
+[dependencies]
+studium-core.workspace = true
+studium-store.workspace = true
+rune.workspace = true

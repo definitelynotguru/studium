@@ -1,0 +1,77 @@
+# Glossary
+
+## Library
+
+A durable ownership boundary for research items, collections, files and settings. A personal library is local-first; group libraries are a future sync concept.
+
+## Item
+
+A citable or organizable research object. Items have a stable identity, an item kind, typed metadata fields, ordered creators, tags and relationships. Attachments, notes and annotations can be represented as related objects rather than anonymous payloads.
+
+## Metadata field
+
+A named fact about an item, such as title, date, DOI, publication title or abstract. Field validity depends on the item kind, but unknown imported fields are preserved rather than silently discarded.
+
+## Creator
+
+A person or organization contributing to an item in a named role and ordered position. The same person can appear with different roles on different items.
+
+## Collection
+
+A user-arranged grouping of items. Collections form a tree. Membership is many-to-many; putting an item in one collection does not remove it from another.
+
+## Tag
+
+A user- or system-assigned label attached to an item. Tags are not hierarchical.
+
+## Attachment
+
+A file, link, snapshot or embedded object associated with an item. An attachment has a link mode, content type, stable path meaning and content hash when available.
+
+## Note
+
+Rich text written by the user. Notes can stand alone or attach to an item, attachment, annotation or workspace object.
+
+## Annotation
+
+A positioned mark or comment on a document, image, PDF page, EPUB location or snapshot. Its coordinates belong to the annotated content and must survive zooming and rendering-scale changes.
+
+## Relationship
+
+A directed, provenance-bearing connection between research objects. Relationships have a kind, confidence, evidence and source. They are data, not merely a visualization.
+
+## Knowledge graph
+
+The queryable projection of relationships among items, creators, topics, notes, external works and workspace objects.
+
+## Provenance
+
+The record of where a fact or relationship came from: user action, imported metadata, PDF extraction, external enrichment or inference.
+
+## Workspace
+
+A research project view over a library. It contains research questions, hypotheses, reading queues, evidence links, notes and progress state without duplicating the underlying items.
+
+## Research question
+
+A question the workspace is trying to answer. It can link to evidence, notes, reading queue entries and hypotheses.
+
+## Hypothesis
+
+A falsifiable statement tracked by a workspace, with linked supporting and contradicting evidence.
+
+## Reading queue
+
+An ordered set of items and reading states inside a workspace.
+
+## Evidence
+
+A relationship between a research assertion and the item, note, annotation or external record that supports or contradicts it.
+
+## Parity scenario
+
+An executable comparison against the reference behavior or appearance. It includes initial data, actions, expected visible state and expected persistent effects.
+
+## Capability flag
+
+An explicit switch enabling an incomplete subsystem during development. Capability flags prevent partial implementations from silently becoming trusted behavior.

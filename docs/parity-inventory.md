@@ -1,0 +1,197 @@
+# Parity inventory
+
+This inventory is the behavioral contract for the port. It is intentionally explicit because visual similarity alone is not parity. Each row eventually becomes an executable scenario with initial fixtures, actions, screenshots and database assertions.
+
+Status values: `inventory`, `scenario`, `implemented`, `passing`.
+
+## Global application shell
+
+| Area | Behavior | Status |
+| --- | --- | --- |
+| Window | Opens at persisted size and position with platform-correct titlebar behavior | inventory |
+| Tabs | Library and reader tabs can open, close, reorder, restore, duplicate and display close-state affordances | inventory |
+| Menus | File, Edit, View, Go, Tools, Window and Help commands match platform conventions and enablement | inventory |
+| Keyboard | New tab/window, close, search, advanced search, import, copy citation/bibliography, navigation and editing shortcuts | inventory |
+| Command state | Commands disable when selection, editable state or active tab makes them invalid | inventory |
+| Undo | Item, collection, tag, note and metadata mutations participate in undo where reference behavior does | inventory |
+| Localization | Strings are externalized, plural-aware and layout-safe in long translations | inventory |
+| Accessibility | Every interactive control has role, label, focus order, keyboard path and screen-reader state | inventory |
+
+## Library pane
+
+| Area | Behavior | Status |
+| --- | --- | --- |
+| Collection tree | Shows personal library, collections, subcollections, saved searches, feeds, duplicates, trash and group sections | inventory |
+| Collection operations | Create, rename, delete, nest, drag, expand, collapse, select and persist state | inventory |
+| Membership | One item can belong to multiple collections; child items do not acquire incorrect independent membership | inventory |
+| Saved searches | Search objects are editable, named, persisted and re-evaluated | inventory |
+| Trash | Deleted items move to trash, restore correctly and retain relationships | inventory |
+| Feeds | Feed subscriptions refresh, mark read/unread, convert entries to library items and clean up old entries | inventory |
+| Groups | Group libraries display permission, ownership and sync state | inventory |
+
+## Item table
+
+| Area | Behavior | Status |
+| --- | --- | --- |
+| Columns | Title, creator, date, publication, DOI, URL, date added/modified and other configurable columns sort correctly | inventory |
+| Virtualization | Large libraries scroll smoothly without mounting every row | inventory |
+| Selection | Single, multiple, discontiguous, keyboard and rubber-band selection preserve ordering semantics | inventory |
+| Drag/drop | Items drag into collections, onto parents, out as files or citation data according to payload type | inventory |
+| Context menu | Item actions reflect item kind, attachment availability, selection count and editable state | inventory |
+| Quick search | Search updates incrementally, handles empty state and preserves selection behavior | inventory |
+| Advanced search | Multi-condition boolean queries, field-specific operators and saved conversion | inventory |
+| Duplicate view | Duplicate candidates group, compare and merge without losing unique metadata/files | inventory |
+| Retraction state | Retracted works surface visible warnings and metadata provenance | inventory |
+
+## Item details pane
+
+| Area | Behavior | Status |
+| --- | --- | --- |
+| Metadata editor | Type-aware field list updates on item-kind changes and validates input | inventory |
+| Creator editor | Add, remove, reorder, switch role and switch person/organization modes | inventory |
+| Tags | Add, remove, autocomplete, color assignment and filtering interactions | inventory |
+| Notes list | Child notes display, open, create and update ordering | inventory |
+| Attachments list | Files, links and snapshots display type-specific icons and actions | inventory |
+| Related items | User-created and imported relationships navigate both directions | inventory |
+| Info sections | Abstract, extra, dates, identifiers, rights and library catalog fields preserve formatting | inventory |
+| Custom sections | Plugin-like sections can be added through a stable extension seam later | inventory |
+| Empty/overflow | Long titles, missing metadata, many creators and narrow panes truncate or wrap correctly | inventory |
+
+## Notes
+
+| Area | Behavior | Status |
+| --- | --- | --- |
+| Rich text | Bold, italic, underline, strike, links, lists, headings, blockquotes, code and colors | inventory |
+| Embedded references | Citations and item links survive editing and export | inventory |
+| Child notes | Notes attach to items and annotations with correct navigation | inventory |
+| Autosave | Edits persist transactionally without focus-loss data loss | inventory |
+| Search | Note text participates in library search | inventory |
+| Export | HTML/Markdown/print behavior preserves citations and embedded media | inventory |
+
+## Attachments and files
+
+| Area | Behavior | Status |
+| --- | --- | --- |
+| Import file | Copies, links or embeds files according to user choice and attachment type | inventory |
+| Rename files | Metadata-driven naming templates apply predictably and reversibly | inventory |
+| Locate files | Missing, moved and externally changed files surface correct states | inventory |
+| Snapshots | Web snapshots preserve single-file content and reader behavior | inventory |
+| File hashing | Content hashes identify duplication and cache invalidation | inventory |
+| Storage sync | Future sync state is explicit and recoverable rather than a set of hidden flags | inventory |
+
+## PDF reader
+
+| Area | Behavior | Status |
+| --- | --- | --- |
+| Rendering | Pages render asynchronously without blocking library or metadata interaction | inventory |
+| Zoom | Zoom in/out, fit width, fit page, actual size and smooth trackpad zoom preserve focal point | inventory |
+| Scrolling | Continuous scroll, page scroll, keyboard navigation and split panes behave consistently | inventory |
+| Text layer | Selection, copying and search align with rendered glyphs | inventory |
+| Outline | Document outline navigates and reflects current page | inventory |
+| Thumbnails | Page thumbnails render lazily and cache independently | inventory |
+| Annotations | Highlight, underline, ink, text, image and note annotations render and edit at content coordinates | inventory |
+| Annotation sidebar | Annotation list filters, sorts, selects, navigates and syncs with page selection | inventory |
+| Colors | Annotation colors match picker, theme and exported representation | inventory |
+| Split view | Two panes can show different locations or documents with independent zoom/scroll | inventory |
+| State restore | Last read page, zoom and sidebar state restore per attachment | inventory |
+| Rotation | Page rotation transforms selection and annotation coordinates correctly | inventory |
+| Read aloud | Future parity item: voice, rate, highlighting and stopping behavior | inventory |
+
+## EPUB and snapshot reader
+
+| Area | Behavior | Status |
+| --- | --- | --- |
+| EPUB navigation | Spine, chapter, page-ish progress, font, spacing and theme controls | inventory |
+| Snapshot rendering | Archived pages render faithfully offline | inventory |
+| Annotations | Location-stable annotations survive reflow where possible | inventory |
+| Text search | Search finds and navigates matches across document structure | inventory |
+
+## Import and identifier lookup
+
+| Area | Behavior | Status |
+| --- | --- | --- |
+| File import | BibTeX, RIS, CSL JSON, RDF, MODS, CSV and library archive formats round-trip core metadata | inventory |
+| Folder import | PDFs and document files create parent/child structures, extract metadata and avoid duplicates | inventory |
+| Clipboard import | Supported bibliographic text imports from clipboard | inventory |
+| Identifier lookup | DOI, ISBN, PMID, arXiv and URL identifiers fetch metadata with explicit network behavior | inventory |
+| Web translation | Browser/page metadata import preserves translator extensibility concept without relying on legacy runtime | inventory |
+| PDF metadata | Title, author, DOI and references are extracted conservatively with provenance | inventory |
+| Errors | Malformed input reports actionable errors and never partially commits silent corruption | inventory |
+
+## Export and copy
+
+| Area | Behavior | Status |
+| --- | --- | --- |
+| Bibliographic export | BibTeX, BibLaTeX, RIS, CSL JSON and RDF exports preserve fields and creators | inventory |
+| Bibliography copy | Selected items copy formatted bibliography using current citation style and locale | inventory |
+| Citation copy | Selected items copy in-text citations with correct ordering and locators | inventory |
+| Quick copy | Configurable quick-copy format works from keyboard and drag/drop | inventory |
+| Report export | Printable item reports preserve notes, metadata and hierarchy | inventory |
+| Round trip | Export then import preserves stable semantics even when IDs intentionally differ | inventory |
+
+## Citations
+
+| Area | Behavior | Status |
+| --- | --- | --- |
+| Styles | CSL styles load, validate, update and render citations/bibliographies | inventory |
+| Locales | Terms, punctuation, dates and names localize correctly | inventory |
+| Style editor | Style selection and preview update deterministically | inventory |
+| Word integration | Future adapter seam for document processors; core citation state remains local | inventory |
+| RTF scan | Citation markers scan and transform documents | inventory |
+
+## Sync and collaboration
+
+| Area | Behavior | Status |
+| --- | --- | --- |
+| Account state | Sign-in, key validation and permission errors surface clearly | inventory |
+| Object sync | Items, collections, searches, tags, notes and relations sync with conflict behavior | inventory |
+| File sync | Storage upload/download, hash verification and partial progress are recoverable | inventory |
+| Groups | Roles, editable state, membership and shared library semantics | inventory |
+| Offline | Offline changes queue and reconcile explicitly after reconnect | inventory |
+| Migration | Local database migration validates counts, backs up and can roll back | inventory |
+
+## Knowledge graph
+
+These are native improvements beyond strict parity. They still require the same verification discipline.
+
+| Area | Behavior | Status |
+| --- | --- | --- |
+| Local citation graph | Shows every known outgoing reference and incoming citation among local items | inventory |
+| External works | Missing cited or citing works appear as distinct external nodes rather than fake local items | inventory |
+| Authors | Shared-author expansion distinguishes exact identifiers from name inference | inventory |
+| Topics | Topic relationships expose source and confidence | inventory |
+| Notes | Personal notes and annotations appear as connected research evidence | inventory |
+| Discovery | Unread or absent relevant work can be ranked as a gap candidate | inventory |
+| Layout | Force, timeline and focused-neighborhood layouts preserve interaction state | inventory |
+| Offline | Existing graph remains fully usable offline; enrichment is resumable | inventory |
+
+## Research workspaces
+
+| Area | Behavior | Status |
+| --- | --- | --- |
+| Questions | Create, edit, link, prioritize and close research questions | inventory |
+| Hypotheses | Track confidence, support and contradiction over time | inventory |
+| Reading queue | Ordered queue, status transitions, priority and progress | inventory |
+| Evidence board | Evidence snippets link back to exact annotations, notes or items | inventory |
+| Progress | Workspace progress reflects explicit states rather than inferred file counts alone | inventory |
+
+## Programmable interface
+
+| Area | Behavior | Status |
+| --- | --- | --- |
+| CLI | Import, search, cite, export and graph commands expose machine-readable and human output | inventory |
+| Local API | Documented local API exposes authenticated command/query access for automation | inventory |
+| Scripting safety | Mutating commands are transactional and idempotent where retries are expected | inventory |
+| Versioning | CLI/API schema versions are explicit and backward compatibility is deliberate | inventory |
+
+## First executable parity slices
+
+These are the first slices small enough to verify end to end:
+
+1. Create library, create journal article, edit title/creator/tag, search it, export it.
+2. Import a folder of PDFs, avoid duplicate files by hash, preserve missing metadata visibly.
+3. Open item in reader, render first pages, zoom, scroll, select text and restore position.
+4. Add a highlight annotation, edit its comment/color, restart and verify exact placement.
+5. Copy APA bibliography for two journal articles and compare expected output.
+6. Create collection hierarchy, move items, delete/restore and verify membership.
+7. Construct local citation graph from imported references and verify direction/provenance.
