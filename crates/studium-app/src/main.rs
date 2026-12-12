@@ -163,6 +163,7 @@ struct State {
     identifier_lookup_results: Latest<Result<ExternalWork, String>>,
     enriching_item: Option<ItemId>,
     graph_nodes: Vec<GraphNodeView>,
+    selected_graph_edges: Vec<GraphEdge>,
     related_items: Vec<ItemId>,
     selected_attachments: Vec<Attachment>,
     selected_notes: Vec<Note>,
@@ -440,6 +441,7 @@ impl State {
             identifier_lookup_results: Latest::default(),
             enriching_item: None,
             graph_nodes: Vec::new(),
+            selected_graph_edges: Vec::new(),
             related_items: Vec::new(),
             selected_attachments: Vec::new(),
             selected_notes: Vec::new(),
@@ -533,6 +535,7 @@ impl State {
 
     fn refresh_graph_context(&mut self) {
         self.graph_nodes.clear();
+        self.selected_graph_edges.clear();
         self.related_items.clear();
         self.related_item_input = TextEdit::default();
         self.sync_metadata_editor();
@@ -547,7 +550,9 @@ impl State {
         self.selected_attachments = store.attachments_for_item(item_id).unwrap_or_default();
         self.selected_notes = store.notes_for_item(item_id).unwrap_or_default();
         self.sync_note_editor();
-        for edge in store.graph_edges(item_id).unwrap_or_default() {
+        self.selected_graph_edges = store.graph_edges(item_id).unwrap_or_default();
+        let mut local_node_ids = BTreeSet::new();
+        for edge in self.selected_graph_edges.clone() {
             let other = if edge.source == item_id {
                 edge.target
             } else {
@@ -560,13 +565,16 @@ impl State {
             {
                 self.related_items.push(other);
             }
-            if let Some(other_item) = self.items.iter().find(|candidate| candidate.id == other) {
-                self.graph_nodes.push(GraphNodeView {
-                    item_id: Some(other),
-                    external_work_id: None,
-                    title: other_item.title(),
-                    kind: GraphNodeKind::LocalItem,
-                });
+            if local_node_ids.insert(other) {
+                if let Some(other_item) = self.items.iter().find(|candidate| candidate.id == other)
+                {
+                    self.graph_nodes.push(GraphNodeView {
+                        item_id: Some(other),
+                        external_work_id: None,
+                        title: other_item.title(),
+                        kind: GraphNodeKind::LocalItem,
+                    });
+                }
             }
             if self.graph_nodes.len() >= 5 {
                 break;
@@ -5999,6 +6007,198 @@ fn collect_external_work(s: &mut State, external_work_id: String) {
     s.status = format!("Collected discovered work '{}'", work.title);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CitationDirection {
+    Outgoing,
+    Incoming,
+}
+
+fn citation_relation(
+    center_item_id: ItemId,
+    edge: &GraphEdge,
+) -> Option<(CitationDirection, ItemId)> {
+    let outgoing_first = matches!(
+        edge.kind,
+        RelationshipKind::Cites | RelationshipKind::References
+    );
+    let incoming_first = matches!(
+        edge.kind,
+        RelationshipKind::CitedBy | RelationshipKind::ReferencedBy
+    );
+    if !outgoing_first && !incoming_first {
+        return None;
+    }
+    let other = if edge.source == center_item_id {
+        edge.target
+    } else if edge.target == center_item_id {
+        edge.source
+    } else {
+        return None;
+    };
+    let direction = if outgoing_first {
+        if edge.source == center_item_id {
+            CitationDirection::Outgoing
+        } else {
+            CitationDirection::Incoming
+        }
+    } else if edge.source == center_item_id {
+        CitationDirection::Incoming
+    } else {
+        CitationDirection::Outgoing
+    };
+    Some((direction, other))
+}
+
+fn graph_relationship_row(
+    key: String,
+    prefix: &'static str,
+    other_item_id: ItemId,
+    title: String,
+    edge: &GraphEdge,
+    text_color: Color,
+    secondary: Color,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(format!("Open related item {title}"))
+        .w_full()
+        .h(24.0)
+        .px(5.0)
+        .center_y()
+        .radius(radius::SM)
+        .fill(secondary.alpha(0.07))
+        .on_press(move |s: &mut State| {
+            if let Some(index) = s.items.iter().position(|item| item.id == other_item_id) {
+                s.selected = index;
+                s.selected_workspace = None;
+                s.refresh_graph_context();
+            }
+        })
+        .child(
+            text(format!(
+                "{prefix} {title} · {:?} · {:?} · {:.0}%",
+                edge.kind,
+                edge.provenance,
+                edge.confidence * 100.0
+            ))
+            .font(type_::LABEL)
+            .color(text_color)
+            .truncate(),
+        )
+}
+
+fn graph_relationship_panel(
+    state: &State,
+    center_item_id: ItemId,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+) -> El {
+    let title_for = |item_id: ItemId| {
+        state
+            .items
+            .iter()
+            .find(|item| item.id == item_id)
+            .map(Item::title)
+            .unwrap_or_else(|| "Missing item".to_owned())
+    };
+    let mut outgoing = Vec::new();
+    let mut incoming = Vec::new();
+    let mut other = Vec::new();
+    for edge in &state.selected_graph_edges {
+        if let Some((direction, other_item_id)) = citation_relation(center_item_id, edge) {
+            match direction {
+                CitationDirection::Outgoing => outgoing.push((edge, other_item_id)),
+                CitationDirection::Incoming => incoming.push((edge, other_item_id)),
+            }
+        } else {
+            let other_item_id = if edge.source == center_item_id {
+                edge.target
+            } else {
+                edge.source
+            };
+            if state.items.iter().any(|item| item.id == other_item_id) {
+                other.push((edge, other_item_id));
+            }
+        }
+    }
+    let mut panel = col()
+        .key("graph-relationships")
+        .w_full()
+        .gap(4.0)
+        .padding(5.0)
+        .radius(radius::SM)
+        .border(1.0, border)
+        .child(
+            text("Local graph relationships")
+                .font(type_::LABEL)
+                .color(secondary),
+        );
+    if outgoing.is_empty() && incoming.is_empty() && other.is_empty() {
+        return panel.child(
+            text("No local relationships are known yet.")
+                .font(type_::LABEL)
+                .color(secondary),
+        );
+    }
+    if !outgoing.is_empty() {
+        panel = panel.child(
+            text("Outgoing references")
+                .font(type_::LABEL)
+                .color(secondary),
+        );
+        for (index, (edge, other_item_id)) in outgoing.into_iter().enumerate() {
+            panel = panel.child(graph_relationship_row(
+                format!("graph-outgoing-{index}"),
+                "→",
+                other_item_id,
+                title_for(other_item_id),
+                edge,
+                text_color,
+                secondary,
+            ));
+        }
+    }
+    if !incoming.is_empty() {
+        panel = panel.child(
+            text("Incoming citations")
+                .font(type_::LABEL)
+                .color(secondary),
+        );
+        for (index, (edge, other_item_id)) in incoming.into_iter().enumerate() {
+            panel = panel.child(graph_relationship_row(
+                format!("graph-incoming-{index}"),
+                "←",
+                other_item_id,
+                title_for(other_item_id),
+                edge,
+                text_color,
+                secondary,
+            ));
+        }
+    }
+    if !other.is_empty() {
+        panel = panel.child(
+            text("Other local links")
+                .font(type_::LABEL)
+                .color(secondary),
+        );
+        for (index, (edge, other_item_id)) in other.into_iter().enumerate() {
+            panel = panel.child(graph_relationship_row(
+                format!("graph-other-{index}"),
+                "•",
+                other_item_id,
+                title_for(other_item_id),
+                edge,
+                text_color,
+                secondary,
+            ));
+        }
+    }
+    panel
+}
+
 fn graph_map(
     center_title: &str,
     nodes: &[GraphNodeView],
@@ -6900,7 +7100,8 @@ fn duplicate_review_section(
                                 .key(format!("duplicate-field-primary-{index}"))
                                 .role("button")
                                 .label("Use the primary item's value for this field")
-                                .w_full()
+                                .grow(1.0)
+                                .min_w(0.0)
                                 .h(28.0)
                                 .px(6.0)
                                 .center_y()
@@ -6928,7 +7129,8 @@ fn duplicate_review_section(
                                 .key(format!("duplicate-field-duplicate-{index}"))
                                 .role("button")
                                 .label("Use the duplicate item's value for this field")
-                                .w_full()
+                                .grow(1.0)
+                                .min_w(0.0)
                                 .h(28.0)
                                 .px(6.0)
                                 .center_y()
@@ -6987,6 +7189,9 @@ fn detail_pane(
         .key("details")
         .w(300.0)
         .h_full()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
         .padding(14.0)
         .gap(10.0)
         .fill(card)
@@ -7211,7 +7416,10 @@ fn detail_pane(
                     .color(text_color),
                 ),
         )
-        .child(graph_map(&item.title(), graph_nodes, text_color, secondary));
+        .child(graph_map(&item.title(), graph_nodes, text_color, secondary))
+        .child(graph_relationship_panel(
+            state, item.id, text_color, secondary, border,
+        ));
     let mut related = col()
         .key("detail-related")
         .w_full()
@@ -9288,6 +9496,115 @@ second"
     }
 
     #[test]
+    fn local_graph_relationships_group_direction_and_navigate() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let mut center = Item::new(library, ItemKind::JournalArticle);
+        center.set_field("title", "Center paper").unwrap();
+        let mut target = Item::new(library, ItemKind::JournalArticle);
+        target.set_field("title", "Referenced paper").unwrap();
+        let mut incoming = Item::new(library, ItemKind::JournalArticle);
+        incoming.set_field("title", "Citing paper").unwrap();
+        let mut related = Item::new(library, ItemKind::JournalArticle);
+        related.set_field("title", "Related paper").unwrap();
+        let center_id = center.id;
+        let target_id = target.id;
+        let incoming_id = incoming.id;
+        let related_id = related.id;
+        state.items = vec![center, target, incoming, related];
+        state.selected = 0;
+        let outgoing_edge = GraphEdge {
+            source: center_id,
+            target: target_id,
+            kind: RelationshipKind::Cites,
+            provenance: Provenance::ImportedMetadata,
+            confidence: 0.9,
+            evidence: None,
+        };
+        let incoming_edge = GraphEdge {
+            source: incoming_id,
+            target: center_id,
+            kind: RelationshipKind::Cites,
+            provenance: Provenance::OpenAlex,
+            confidence: 0.8,
+            evidence: None,
+        };
+        let related_edge = GraphEdge {
+            source: center_id,
+            target: related_id,
+            kind: RelationshipKind::UserRelated,
+            provenance: Provenance::User,
+            confidence: 1.0,
+            evidence: None,
+        };
+        assert_eq!(
+            citation_relation(center_id, &outgoing_edge),
+            Some((CitationDirection::Outgoing, target_id))
+        );
+        assert_eq!(
+            citation_relation(center_id, &incoming_edge),
+            Some((CitationDirection::Incoming, incoming_id))
+        );
+        state.selected_graph_edges = vec![outgoing_edge, incoming_edge, related_edge];
+        let mut rt = Runtime::new(state, view, (1400.0, 1600.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("graph-relationships").is_some());
+        assert!(rt.find("graph-outgoing-0").is_some());
+        assert!(rt.find("graph-incoming-0").is_some());
+        assert!(rt.find("graph-other-0").is_some());
+        let at = rt.find("graph-outgoing-0").expect("outgoing graph row");
+        rt.pointer_down(at.0, at.1);
+        rt.pointer_up(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.items[rt.state.selected].id, target_id);
+    }
+
+    #[test]
+    fn reciprocal_local_citation_edges_keep_one_visual_neighbor() {
+        let (path, mut state) = isolated_test_state("graph-dedupe");
+        let library = studium_core::LibraryId::new();
+        let mut center = Item::new(library, ItemKind::JournalArticle);
+        center.set_field("title", "Center").unwrap();
+        let mut target = Item::new(library, ItemKind::JournalArticle);
+        target.set_field("title", "Neighbor").unwrap();
+        let center_id = center.id;
+        let target_id = target.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&center).unwrap();
+            store.upsert_item(&target).unwrap();
+            for (source, target, kind) in [
+                (center_id, target_id, RelationshipKind::Cites),
+                (target_id, center_id, RelationshipKind::CitedBy),
+            ] {
+                store
+                    .add_graph_edge(&GraphEdge {
+                        source,
+                        target,
+                        kind,
+                        provenance: Provenance::ImportedMetadata,
+                        confidence: 1.0,
+                        evidence: None,
+                    })
+                    .unwrap();
+            }
+        }
+        state.items = vec![center, target];
+        state.selected = 0;
+        state.refresh_graph_context();
+        assert_eq!(state.selected_graph_edges.len(), 2);
+        assert_eq!(
+            state
+                .graph_nodes
+                .iter()
+                .filter(|node| node.item_id == Some(target_id))
+                .count(),
+            1
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn workspace_shell_renders_research_state() {
         let mut state = State::default();
         let library = studium_core::LibraryId::new();
@@ -10495,7 +10812,7 @@ second"
             .iter()
             .position(|item| item.id == newer_id)
             .unwrap();
-        let mut rt = Runtime::new(state, view, (1180.0, 1100.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new(state, view, (1400.0, 1600.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let version_at = rt.find("duplicate-version-0").expect("oldest version row");
         rt.pointer_down(version_at.0, version_at.1);

@@ -172,7 +172,7 @@ These are native improvements beyond strict parity. They still require the same 
 
 | Area | Behavior | Status |
 | --- | --- | --- |
-| Local citation graph | Shows every known outgoing reference and incoming citation among local items | inventory |
+| Local citation graph | Shows every known outgoing reference, incoming citation and other local link with direction, provenance, confidence and click navigation; radial nodes deduplicate reciprocal edges | scenario |
 | External works | Explicitly discovered referenced and citing works appear as distinct external nodes rather than fake local items | scenario |
 | Discovery collection | Clicking an external graph node collects it as a real deduplicated library item with metadata, creators, topics and cached-work provenance | scenario |
 | Authors | Shared-author expansion distinguishes exact identifiers from name inference | inventory |

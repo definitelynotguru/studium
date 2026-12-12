@@ -39,6 +39,9 @@ Behavioral fixtures extending this baseline:
 - `item_tree_renders_child_rows_with_indentation_keys` verifies mounted child rows and expansion controls.
 - `library_rows_exclude_deleted_items` verifies trashed rows leave the visible library model.
 - `knowledge_graph_map_renders_local_and_external_nodes` verifies the graph panel and heterogeneous local/external nodes.
+- `graph-relationships` / `graph-outgoing-N` / `graph-incoming-N` / `graph-other-N`: exhaustive local relationship lists with direction, provenance and confidence
+- `local_graph_relationships_group_direction_and_navigate` verifies citation direction grouping and graph-row navigation
+- `reciprocal_local_citation_edges_keep_one_visual_neighbor` verifies reciprocal edge visual deduplication
 - `detail-discover` is the explicit asynchronous scholarly-discovery entry point; the details fixture verifies it mounts beside the graph context.
 - `copy-citation` / `copy-bibliography` verify native citation copy controls mount in the details pane.
 - `detail-related` / `related-item-input` / `related-item-add` verify the related-items editor mounts in the details pane.
