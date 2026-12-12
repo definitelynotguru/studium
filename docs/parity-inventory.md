@@ -92,9 +92,9 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 
 | Area | Behavior | Status |
 | --- | --- | --- |
-| Rendering | Pages render asynchronously through latest-wins background work without blocking library or metadata interaction; incremental/continuous rendering remains inventory | scenario |
+| Rendering | Pages render asynchronously through latest-wins background work, and continuous mode incrementally prefetches a bounded nearby-page window through the byte-budgeted cache; large-document virtualization remains inventory | scenario |
 | Zoom | Toolbar and command-key zoom in/out/reset preserve per-attachment state; fit width, fit page, actual size and smooth focal trackpad zoom remain inventory | scenario |
-| Scrolling | Arrow/PageUp/PageDown/Home/End keyboard navigation and split panes behave consistently; continuous scroll and page-scroll modes remain inventory | scenario |
+| Scrolling | Continuous vertical scrolling and single-page mode persist per attachment, scroll position synchronizes the current page, and keyboard navigation programmatically reveals pages; fully independent split-pane scroll physics and mixed-size page-offset precision remain inventory | scenario |
 | Text layer | Selection, copying and search align with rendered glyphs | inventory |
 | PDF search | Visible matches paint byte-accurately and document-wide asynchronous search navigates matching pages forward and backward with wraparound; persistent document text indexing remains inventory | scenario |
 
@@ -107,7 +107,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Colors | Preset annotation colors persist and repaint text-note, highlight and underline visuals; full custom picker/export representation remains inventory | inventory |
 | Split view | Two panes can show different locations or documents with independent zoom/scroll | inventory |
 | State restore | Sidebar state and complete tab/window reader restoration match reference behavior | inventory |
-| Reading position | Last read page and zoom restore per attachment and persist across navigation | scenario |
+| Reading position | Last read page, zoom and continuous/single-page mode restore per attachment and persist across navigation | scenario |
 
 | Rotation | Page rotation transforms selection and annotation coordinates correctly | inventory |
 | Read aloud | Future parity item: voice, rate, highlighting and stopping behavior | inventory |

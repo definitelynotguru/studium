@@ -486,12 +486,39 @@ pub struct Attachment {
     pub title: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReaderScrollMode {
+    #[default]
+    Continuous,
+    Paginated,
+}
+
+impl ReaderScrollMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Continuous => "continuous",
+            Self::Paginated => "paginated",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "continuous" => Some(Self::Continuous),
+            "paginated" => Some(Self::Paginated),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReaderViewState {
     pub attachment_item_id: ItemId,
     pub page: u32,
     pub zoom: f32,
+    #[serde(default)]
+    pub scroll_mode: ReaderScrollMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

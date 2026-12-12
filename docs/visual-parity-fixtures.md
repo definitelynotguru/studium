@@ -108,6 +108,12 @@ Behavioral fixtures extending this baseline:
 - `reader_keyboard_navigation_and_zoom_shortcuts_update_active_pane` verifies keyboard page navigation, zoom shortcuts, actual-size reset and annotation-placement cancellation
 - `reader-search-previous` / `reader-search-next`: bidirectional document-match navigation controls
 - `document_search_navigation_wraps_forward_and_backward` verifies forward/backward wraparound navigation
+- `reader-scroll-mode`: persistent continuous/single-page mode toggle
+- `continuous-pages-primary` / `continuous-page-primary-N`: vertically stacked asynchronous continuous-reading page surfaces
+- `continuous_page_targets_prefetch_forward_with_one_previous_page` verifies bounded nearby-page prefetch targeting
+- `adjacent_continuous_pdf_result_caches_without_changing_current_page` verifies background continuous-page caching cannot hijack the current page
+- `continuous_scroll_offset_syncs_current_page_and_copies_cached_content` verifies continuous scroll positions synchronize current-page state and reuse cached glyphs/bitmaps
+- `continuous_scroll_mode_control_and_page_stack_are_structurally_present` verifies mode toggling and continuous/single-page structural surfaces
 - `local_attachment_rows_queue_open_and_reveal_system_path_requests` verifies native open/reveal path requests
 - `dropping_pdf_files_on_library_starts_batch_import` verifies drag-and-drop PDF import starts from the library surface
 - `batch_pdf_import_results_create_all_hierarchical_items` verifies multi-file import results all persist as parent/attachment hierarchies

@@ -13,8 +13,8 @@ use studium_cite::{fallback_reference, format_bibliography, format_citations};
 use studium_core::{
     AdvancedSearchQuery, Annotation, AnnotationKind, Attachment, ChildItemLink, Collection,
     EvidenceId, ExternalWork, GraphEdge, Item, ItemId, ItemKind, MetadataValue, Note, Provenance,
-    ReaderViewState, RelationshipKind, SavedSearch, SavedSearchId, SearchClause, SearchField,
-    SearchJoinMode, SearchOperator, Workspace, WorkspaceId,
+    ReaderScrollMode, ReaderViewState, RelationshipKind, SavedSearch, SavedSearchId, SearchClause,
+    SearchField, SearchJoinMode, SearchOperator, Workspace, WorkspaceId,
 };
 use studium_formats::{export_bibtex, export_csl_json, export_ris};
 use studium_graph::{
@@ -243,6 +243,15 @@ impl ReaderPane {
     }
 }
 
+struct ContinuousPdfPage {
+    bitmap: Pixels,
+    positioned: PositionedText,
+    page_text: String,
+    glyphs: Vec<PdfTextGlyph>,
+    page_width: f32,
+    page_height: f32,
+}
+
 struct PdfPaneState {
     page: u32,
     page_count: u32,
@@ -259,6 +268,9 @@ struct PdfPaneState {
     highlights: Vec<TextHighlight>,
     underline_rects: Vec<(Color, Vec<[f32; 4]>)>,
     annotations: Vec<Annotation>,
+    continuous_pages: BTreeMap<u32, ContinuousPdfPage>,
+    continuous_loading_page: Option<u32>,
+    scroll_synced_page: Option<u32>,
     error: Option<String>,
 }
 
@@ -280,6 +292,9 @@ impl Default for PdfPaneState {
             highlights: Vec::new(),
             underline_rects: Vec::new(),
             annotations: Vec::new(),
+            continuous_pages: BTreeMap::new(),
+            continuous_loading_page: None,
+            scroll_synced_page: None,
             error: None,
         }
     }
@@ -292,6 +307,9 @@ struct ReaderState {
     primary: PdfPaneState,
     secondary: Option<Box<PdfPaneState>>,
     active_pane: ReaderPane,
+    scroll_mode: ReaderScrollMode,
+    continuous_scroll_offset: Live<f32>,
+    continuous_scroll_source: Live<f32>,
     outline: Vec<PdfOutlineEntry>,
     outline_error: Option<String>,
     thumbnails: BTreeMap<u32, Pixels>,
@@ -314,6 +332,9 @@ impl ReaderState {
             primary: PdfPaneState::default(),
             secondary: None,
             active_pane: ReaderPane::Primary,
+            scroll_mode: ReaderScrollMode::Continuous,
+            continuous_scroll_offset: Live::new(0.0),
+            continuous_scroll_source: Live::new(0.0),
             outline: Vec::new(),
             outline_error: None,
             thumbnails: BTreeMap::new(),
@@ -3423,7 +3444,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         if let Some(reader) = s.reader.as_mut() {
             if reader.secondary.is_some() {
                 reader.secondary = None;
-                reader.active_pane = ReaderPane::Primary;
+                activate_reader_pane(reader, ReaderPane::Primary);
                 s.secondary_pdf_results.cancel();
             } else {
                 let mut secondary = PdfPaneState::default();
@@ -3434,7 +3455,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                 };
                 secondary.page_count = reader.primary.page_count;
                 reader.secondary = Some(Box::new(secondary));
-                reader.active_pane = ReaderPane::Secondary;
+                activate_reader_pane(reader, ReaderPane::Secondary);
                 request_secondary = true;
             }
         }
@@ -3538,7 +3559,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                 reader_button("reader-focus-primary", "Left", t.control_off, t.text).on_press(
                     |s: &mut State| {
                         if let Some(reader) = s.reader.as_mut() {
-                            reader.active_pane = ReaderPane::Primary;
+                            activate_reader_pane(reader, ReaderPane::Primary);
                         }
                     },
                 ),
@@ -3547,13 +3568,26 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                 reader_button("reader-focus-secondary", "Right", t.control_off, t.text).on_press(
                     |s: &mut State| {
                         if let Some(reader) = s.reader.as_mut() {
-                            reader.active_pane = ReaderPane::Secondary;
+                            activate_reader_pane(reader, ReaderPane::Secondary);
                         }
                     },
                 ),
             );
     }
     toolbar = toolbar
+        .child(
+            reader_button(
+                "reader-scroll-mode",
+                if reader.scroll_mode == ReaderScrollMode::Continuous {
+                    "Continuous"
+                } else {
+                    "Single page"
+                },
+                t.control_off,
+                t.text,
+            )
+            .on_press(|s: &mut State| toggle_reader_scroll_mode(s)),
+        )
         .child(search_field)
         .child(
             reader_button("reader-search-go", "Search", t.control_off, t.text)
@@ -3619,7 +3653,12 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
     };
 
     let width = if split { 510.0 } else { PDF_DISPLAY_WIDTH };
-    let mut pages = row().key("reader-pages").w_full().gap(16.0).center();
+    let mut pages = row()
+        .key("reader-pages")
+        .w_full()
+        .gap(16.0)
+        .justify_center()
+        .items_start();
     if active.page_count > 1 {
         pages = pages.child(thumbnail_sidebar(
             reader,
@@ -3672,6 +3711,8 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         ));
     }
 
+    let continuous_scroll_offset = reader.continuous_scroll_offset.clone();
+    let continuous_scroll_source = reader.continuous_scroll_source.clone();
     let viewport = col()
         .key("reader-viewport")
         .w_full()
@@ -3680,6 +3721,14 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .padding(18.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
+        })
+        .on_scroll_offset(move |pos: rune::ScrollPos| {
+            continuous_scroll_offset.set(pos.offset[1]);
+            continuous_scroll_source.set(match pos.source {
+                rune::ScrollSource::Direct => 1.0,
+                rune::ScrollSource::Momentum => 0.5,
+                _ => 0.0,
+            });
         })
         .child(pages);
 
@@ -3720,6 +3769,210 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         )
 }
 
+fn continuous_pdf_pane_view(
+    reader: &ReaderState,
+    pane_kind: ReaderPane,
+    width: f32,
+    accent: Color,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+) -> El {
+    let pane = reader.pane(pane_kind);
+    let suffix = pane_kind.suffix();
+    let active = reader.active_pane == pane_kind;
+    let mut continuous = col()
+        .key(format!("continuous-pages-{suffix}"))
+        .w(width)
+        .gap(CONTINUOUS_PAGE_GAP);
+    for page_number in 0..pane.page_count {
+        let content = pane.continuous_pages.get(&page_number);
+        let page_width = content
+            .map(|content| content.page_width)
+            .unwrap_or(pane.page_width);
+        let page_height = content
+            .map(|content| content.page_height)
+            .unwrap_or(pane.page_height);
+        let ratio = if page_height > 0.0 {
+            page_width / page_height
+        } else {
+            612.0 / 792.0
+        };
+        let height = width / ratio.max(0.1);
+        let is_current = page_number == pane.page;
+        let page_key = if is_current {
+            format!("pdf-page-{suffix}")
+        } else {
+            format!("continuous-page-{suffix}-{page_number}")
+        };
+        let text_key = if is_current {
+            format!("pdf-text-layer-{suffix}")
+        } else {
+            format!("pdf-text-layer-{suffix}-{page_number}")
+        };
+        let empty = PositionedText::new("", Vec::new()).view_box(page_width, page_height);
+        let positioned = content.map(|content| &content.positioned).unwrap_or(&empty);
+        let bitmap = content.map(|content| &content.bitmap);
+        let page_annotations = reader
+            .document_annotations
+            .iter()
+            .filter(|annotation| annotation.page_label == (page_number + 1).to_string())
+            .cloned()
+            .collect::<Vec<_>>();
+        let (highlights, underline_rects) = annotation_visuals(&page_annotations);
+        let mut page = el()
+            .key(page_key)
+            .size(width, height)
+            .origin(0.0, 0.0)
+            .live_scale(&pane.zoom)
+            .fill(Color::WHITE)
+            .child({
+                let mut layer = positioned_text(positioned)
+                    .key(text_key)
+                    .w_full()
+                    .h_full()
+                    .selection_color(accent.alpha(0.3));
+                for highlight in highlights {
+                    layer = layer.text_highlight(highlight);
+                }
+                if let Some(content) = content {
+                    for range in pdf_search_ranges(&content.page_text, &reader.search.text) {
+                        layer = layer
+                            .text_highlight(TextHighlight::new(range, search_highlight_color()));
+                    }
+                }
+                layer
+            });
+        if let Some(bitmap) = bitmap {
+            page = page.pixels(bitmap);
+        } else {
+            page = page.child(
+                text(format!("Rendering page {}…", page_number + 1))
+                    .font(type_::LABEL)
+                    .color(secondary),
+            );
+        }
+        if reader.placing_text_annotation {
+            page = page.child(
+                el().key(format!("text-annotation-target-{suffix}-{page_number}"))
+                    .absolute(0.0, 0.0)
+                    .size(width, height)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if let Some(point) = tx.press_point() {
+                            create_text_annotation_at(
+                                s,
+                                pane_kind,
+                                page_number,
+                                point.x,
+                                point.y,
+                                width,
+                                height,
+                            );
+                        }
+                    }),
+            );
+        }
+        for (annotation_index, annotation) in page_annotations.iter().enumerate() {
+            if annotation.kind != AnnotationKind::Text {
+                continue;
+            }
+            let Some(x_pdf) = annotation
+                .position
+                .get("x")
+                .and_then(|value| value.as_f64())
+            else {
+                continue;
+            };
+            let Some(y_pdf) = annotation
+                .position
+                .get("y")
+                .and_then(|value| value.as_f64())
+            else {
+                continue;
+            };
+            let x = x_pdf as f32 / page_width.max(1.0) * width;
+            let y = y_pdf as f32 / page_height.max(1.0) * height;
+            page = page.child(
+                el().key(format!(
+                    "continuous-text-note-{suffix}-{page_number}-{annotation_index}"
+                ))
+                .absolute((x - 7.0).max(0.0), (y - 7.0).max(0.0))
+                .size(14.0, 14.0)
+                .center()
+                .radius(7.0)
+                .fill(annotation_color(annotation, 0xff))
+                .child(text("T").font(type_::LABEL).color(Color::WHITE)),
+            );
+        }
+        for (annotation_index, (color, rects)) in underline_rects.iter().enumerate() {
+            for (rect_index, rect) in rects.iter().enumerate() {
+                let x = rect[0] / page_width.max(1.0) * width;
+                let y = (rect[1] + rect[3]) / page_height.max(1.0) * height - 2.0;
+                let w = (rect[2] / page_width.max(1.0) * width).max(1.0);
+                page = page.child(
+                    el().key(format!(
+                        "continuous-underline-{suffix}-{page_number}-{annotation_index}-{rect_index}"
+                    ))
+                    .absolute(x, y.max(0.0))
+                    .size(w, 2.0)
+                    .fill(*color),
+                );
+            }
+        }
+        let frame_key = if is_current {
+            format!("pdf-page-frame-{suffix}")
+        } else {
+            format!("continuous-frame-{suffix}-{page_number}")
+        };
+        continuous = continuous.child(
+            el().key(frame_key)
+                .size(width, height)
+                .clip_soft(0.0)
+                .radius(radius::SM)
+                .border(
+                    if is_current { 2.0 } else { 1.0 },
+                    if is_current { accent } else { border },
+                )
+                .child(page),
+        );
+    }
+
+    col()
+        .key(format!("pdf-pane-{suffix}"))
+        .w(width)
+        .gap(6.0)
+        .child(
+            row()
+                .key(format!("pdf-pane-activate-{suffix}"))
+                .role("button")
+                .label(format!("Focus {} PDF pane", suffix))
+                .h(24.0)
+                .px(8.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(if active {
+                    accent.alpha(0.18)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |s: &mut State| {
+                    if let Some(reader) = s.reader.as_mut() {
+                        activate_reader_pane(reader, pane_kind);
+                    }
+                })
+                .child(
+                    text(if pane.page_count == 0 {
+                        format!("{} · page …", suffix)
+                    } else {
+                        format!("{} · page {} of {}", suffix, pane.page + 1, pane.page_count)
+                    })
+                    .font(type_::LABEL)
+                    .color(if active { text_color } else { secondary }),
+                ),
+        )
+        .child(continuous)
+}
+
 fn pdf_pane_view(
     reader: &ReaderState,
     pane_kind: ReaderPane,
@@ -3729,6 +3982,11 @@ fn pdf_pane_view(
     secondary: Color,
     border: Color,
 ) -> El {
+    if reader.scroll_mode == ReaderScrollMode::Continuous {
+        return continuous_pdf_pane_view(
+            reader, pane_kind, width, accent, text_color, secondary, border,
+        );
+    }
     let pane = reader.pane(pane_kind);
     let suffix = pane_kind.suffix();
     let ratio = if pane.page_height > 0.0 {
@@ -3760,6 +4018,7 @@ fn pdf_pane_view(
             }
             layer
         });
+    let current_page_number = pane.page;
     if reader.placing_text_annotation {
         page = page.child(
             el().key(format!("text-annotation-target-{suffix}"))
@@ -3767,7 +4026,15 @@ fn pdf_pane_view(
                 .size(width, height)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     if let Some(point) = tx.press_point() {
-                        create_text_annotation_at(s, pane_kind, point.x, point.y, width, height);
+                        create_text_annotation_at(
+                            s,
+                            pane_kind,
+                            current_page_number,
+                            point.x,
+                            point.y,
+                            width,
+                            height,
+                        );
                     }
                 }),
         );
@@ -3838,7 +4105,7 @@ fn pdf_pane_view(
                 })
                 .on_press(move |s: &mut State| {
                     if let Some(reader) = s.reader.as_mut() {
-                        reader.active_pane = pane_kind;
+                        activate_reader_pane(reader, pane_kind);
                     }
                 })
                 .child(
@@ -4723,6 +4990,33 @@ fn search_pdf_document(
     })
 }
 
+fn prepare_pdf_page_navigation(
+    reader: &mut ReaderState,
+    db: PathBuf,
+    pane_kind: ReaderPane,
+    page: u32,
+) -> Option<bool> {
+    let attachment_item_id = reader.attachment_item_id;
+    let continuous = reader.scroll_mode == ReaderScrollMode::Continuous;
+    let pane = reader.pane_mut(pane_kind);
+    if pane.page_count == 0 || page >= pane.page_count || pane.page == page {
+        return None;
+    }
+    pane.page = page;
+    pane.error = None;
+    pane.selection_range = None;
+    pane.selected_text.clear();
+    let copied = continuous && copy_continuous_page_into_pane(pane, page);
+    if copied {
+        pane.annotations = load_page_annotation_models(db, attachment_item_id, page);
+        let (highlights, underlines) = annotation_visuals(&pane.annotations);
+        pane.highlights = highlights;
+        pane.underline_rects = underlines;
+    }
+    pane.loading = !copied;
+    Some(!copied)
+}
+
 fn go_to_search_match(s: &mut State, direction: i32) {
     let Some((pane_kind, current_page, pages)) = s.reader.as_ref().and_then(|reader| {
         let query = reader.search.text.trim();
@@ -4756,20 +5050,15 @@ fn go_to_search_match(s: &mut State, direction: i32) {
     let Some(target_page) = target_page else {
         return;
     };
-    let mut should_request = false;
-    if let Some(reader) = s.reader.as_mut() {
-        let pane = reader.pane_mut(pane_kind);
-        if pane.page != target_page {
-            pane.page = target_page;
-            pane.loading = true;
-            pane.error = None;
-            pane.selection_range = None;
-            pane.selected_text.clear();
-            should_request = true;
+    let navigation = s.reader.as_mut().and_then(|reader| {
+        prepare_pdf_page_navigation(reader, s.db_path.clone(), pane_kind, target_page)
+    });
+    if let Some(needs_render) = navigation {
+        if needs_render {
+            request_pdf_page(s, pane_kind);
+        } else {
+            request_continuous_fill(s);
         }
-    }
-    if should_request {
-        request_pdf_page(s, pane_kind);
         request_pdf_thumbnails(s);
         persist_reader_view_state(s);
     }
@@ -4791,20 +5080,15 @@ fn change_reader_page(s: &mut State, delta: i32) {
         return;
     };
     let next_page = (page + delta).max(0) as u32;
-    let mut should_request = false;
-    if let Some(reader) = s.reader.as_mut() {
-        let pane = reader.pane_mut(pane_kind);
-        if pane.page != next_page && pane.page_count > 0 && next_page < pane.page_count {
-            pane.page = next_page;
-            pane.loading = true;
-            pane.error = None;
-            pane.selection_range = None;
-            pane.selected_text.clear();
-            should_request = true;
+    let navigation = s.reader.as_mut().and_then(|reader| {
+        prepare_pdf_page_navigation(reader, s.db_path.clone(), pane_kind, next_page)
+    });
+    if let Some(needs_render) = navigation {
+        if needs_render {
+            request_pdf_page(s, pane_kind);
+        } else {
+            request_continuous_fill(s);
         }
-    }
-    if should_request {
-        request_pdf_page(s, pane_kind);
         persist_reader_view_state(s);
     }
 }
@@ -4813,23 +5097,42 @@ fn go_to_reader_page(s: &mut State, page: u32) {
     let Some(pane_kind) = s.reader.as_ref().map(|reader| reader.active_pane) else {
         return;
     };
-    let mut should_request = false;
-    if let Some(reader) = s.reader.as_mut() {
-        let pane = reader.pane_mut(pane_kind);
-        if pane.page_count > 0 && page < pane.page_count && pane.page != page {
-            pane.page = page;
-            pane.loading = true;
-            pane.error = None;
-            pane.selection_range = None;
-            pane.selected_text.clear();
-            should_request = true;
+    let navigation = s
+        .reader
+        .as_mut()
+        .and_then(|reader| prepare_pdf_page_navigation(reader, s.db_path.clone(), pane_kind, page));
+    if let Some(needs_render) = navigation {
+        if needs_render {
+            request_pdf_page(s, pane_kind);
+        } else {
+            request_continuous_fill(s);
         }
-    }
-    if should_request {
-        request_pdf_page(s, pane_kind);
         request_pdf_thumbnails(s);
         persist_reader_view_state(s);
     }
+}
+
+fn activate_reader_pane(reader: &mut ReaderState, pane_kind: ReaderPane) {
+    reader.active_pane = pane_kind;
+    if reader.scroll_mode == ReaderScrollMode::Continuous {
+        reader.pane_mut(pane_kind).scroll_synced_page = None;
+    }
+}
+
+fn toggle_reader_scroll_mode(s: &mut State) {
+    let Some(reader) = s.reader.as_mut() else {
+        return;
+    };
+    reader.scroll_mode = match reader.scroll_mode {
+        ReaderScrollMode::Continuous => ReaderScrollMode::Paginated,
+        ReaderScrollMode::Paginated => ReaderScrollMode::Continuous,
+    };
+    reader.primary.scroll_synced_page = None;
+    if let Some(secondary) = reader.secondary.as_deref_mut() {
+        secondary.scroll_synced_page = None;
+    }
+    persist_reader_view_state(s);
+    request_continuous_fill(s);
 }
 
 fn persist_reader_view_state(s: &State) {
@@ -4840,6 +5143,7 @@ fn persist_reader_view_state(s: &State) {
         attachment_item_id: reader.attachment_item_id,
         page: reader.primary.page,
         zoom: reader.primary.zoom.get(),
+        scroll_mode: reader.scroll_mode,
     };
     if let Ok(store) = Store::open(s.db_path.clone()) {
         let _ = store.upsert_reader_view_state(state);
@@ -8249,6 +8553,7 @@ fn open_pdf_attachment_reader(s: &mut State, attachment: &Attachment, fallback_p
         if let Ok(Some(saved)) = store.reader_view_state(attachment_item_id) {
             reader.primary.page = saved.page;
             reader.primary.zoom.set(saved.zoom.clamp(0.5, 4.0));
+            reader.scroll_mode = saved.scroll_mode;
         }
         reader.document_annotations = store
             .annotations_for_attachment(attachment_item_id)
@@ -8379,6 +8684,233 @@ fn request_pdf_outline(s: &mut State) {
         });
 }
 
+fn continuous_page_from_loaded(loaded: &LoadedPdfPage) -> ContinuousPdfPage {
+    let bitmap = Pixels::new();
+    bitmap.set(
+        loaded.image.width,
+        loaded.image.height,
+        loaded.image.rgba.clone(),
+    );
+    let positioned =
+        positioned_from_glyphs(loaded.glyphs.clone(), loaded.page_width, loaded.page_height);
+    ContinuousPdfPage {
+        bitmap,
+        page_text: positioned.text().to_owned(),
+        positioned,
+        glyphs: loaded.glyphs.clone(),
+        page_width: loaded.page_width,
+        page_height: loaded.page_height,
+    }
+}
+
+fn continuous_desired_pages(page: u32, page_count: u32) -> Vec<u32> {
+    if page_count == 0 || page >= page_count {
+        return Vec::new();
+    }
+    let mut pages = vec![page];
+    for next in page + 1..=(page + 2).min(page_count - 1) {
+        pages.push(next);
+    }
+    if page > 0 {
+        pages.push(page - 1);
+    }
+    pages
+}
+
+fn request_pdf_page_number(s: &mut State, pane: ReaderPane, page: u32, continuous_prefetch: bool) {
+    let Some(reader) = s.reader.as_mut() else {
+        return;
+    };
+    if pane == ReaderPane::Secondary && reader.secondary.is_none() {
+        return;
+    }
+    if continuous_prefetch {
+        reader.pane_mut(pane).continuous_loading_page = Some(page);
+    } else {
+        reader.pane_mut(pane).continuous_loading_page = None;
+    }
+    let request = (reader.path.clone(), page, reader.item_id, pane);
+    let requester = |(path, page, item_id, pane)| load_pdf_page(path, page, item_id, pane);
+    match pane {
+        ReaderPane::Primary => s.primary_pdf_results.request(request, requester),
+        ReaderPane::Secondary => s.secondary_pdf_results.request(request, requester),
+    }
+}
+
+fn request_continuous_fill(s: &mut State) {
+    let requests = {
+        let Some(reader) = s.reader.as_ref() else {
+            return;
+        };
+        if reader.scroll_mode != ReaderScrollMode::Continuous {
+            return;
+        }
+        let mut requests = Vec::new();
+        for pane_kind in [ReaderPane::Primary, ReaderPane::Secondary] {
+            if pane_kind == ReaderPane::Secondary && reader.secondary.is_none() {
+                continue;
+            }
+            let pane = reader.pane(pane_kind);
+            if pane.loading || pane.page_count == 0 {
+                continue;
+            }
+            let desired = continuous_desired_pages(pane.page, pane.page_count);
+            let missing = desired
+                .iter()
+                .copied()
+                .find(|page| !pane.continuous_pages.contains_key(page));
+            let Some(missing) = missing else {
+                continue;
+            };
+            if let Some(loading) = pane.continuous_loading_page {
+                if desired.contains(&loading) {
+                    continue;
+                }
+            }
+            requests.push((pane_kind, missing));
+        }
+        requests
+    };
+    for (pane_kind, page) in requests {
+        request_pdf_page_number(s, pane_kind, page, true);
+    }
+}
+
+const CONTINUOUS_PAGE_GAP: f32 = 14.0;
+const CONTINUOUS_TOP_PADDING: f32 = 18.0;
+
+fn continuous_display_width(reader: &ReaderState) -> f32 {
+    if reader.secondary.is_some() {
+        510.0
+    } else {
+        PDF_DISPLAY_WIDTH
+    }
+}
+
+fn continuous_page_height(pane: &PdfPaneState, width: f32) -> f32 {
+    let ratio = if pane.page_height > 0.0 {
+        pane.page_width / pane.page_height
+    } else {
+        612.0 / 792.0
+    };
+    width / ratio.max(0.1)
+}
+
+fn continuous_page_at_offset(pane: &PdfPaneState, width: f32, offset: f32) -> u32 {
+    if pane.page_count == 0 {
+        return 0;
+    }
+    let stride = continuous_page_height(pane, width) + CONTINUOUS_PAGE_GAP;
+    let content_offset = (offset - CONTINUOUS_TOP_PADDING).max(0.0);
+    (((content_offset + stride * 0.45) / stride).floor().max(0.0) as u32).min(pane.page_count - 1)
+}
+
+fn continuous_offset_for_page(pane: &PdfPaneState, width: f32, page: u32) -> f32 {
+    let stride = continuous_page_height(pane, width) + CONTINUOUS_PAGE_GAP;
+    CONTINUOUS_TOP_PADDING + page as f32 * stride
+}
+
+fn copy_continuous_page_into_pane(pane: &mut PdfPaneState, page: u32) -> bool {
+    let Some(content) = pane.continuous_pages.get(&page) else {
+        return false;
+    };
+    pane.bitmap = content.bitmap.clone();
+    pane.positioned = content.positioned.clone();
+    pane.page_text = content.page_text.clone();
+    pane.glyphs = content.glyphs.clone();
+    pane.page_width = content.page_width;
+    pane.page_height = content.page_height;
+    true
+}
+
+fn sync_continuous_scroll(s: &mut State, tx: &mut Tx) -> bool {
+    struct UserScrollChange {
+        pane: ReaderPane,
+        page: u32,
+    }
+    let Some(reader) = s.reader.as_ref() else {
+        return false;
+    };
+    if reader.scroll_mode != ReaderScrollMode::Continuous {
+        return false;
+    }
+    let offset = reader.continuous_scroll_offset.get();
+    let source = reader.continuous_scroll_source.get();
+    let user_driven = source > 0.0;
+    let width = continuous_display_width(reader);
+    let mut programmatic = Vec::new();
+    let mut user_changes = Vec::new();
+    for pane_kind in [reader.active_pane] {
+        let pane = reader.pane(pane_kind);
+        if pane.page_count == 0 {
+            continue;
+        }
+        if pane.scroll_synced_page != Some(pane.page) {
+            programmatic.push((pane_kind, pane.page));
+        } else if user_driven {
+            let page = continuous_page_at_offset(pane, width, offset);
+            if page != pane.page {
+                user_changes.push(UserScrollChange {
+                    pane: pane_kind,
+                    page,
+                });
+            }
+        }
+    }
+    let mut changed = false;
+    if !programmatic.is_empty() {
+        if let Some(reader) = s.reader.as_mut() {
+            for (pane_kind, page) in programmatic {
+                let pane = reader.pane_mut(pane_kind);
+                let y = continuous_offset_for_page(pane, width, page);
+                pane.scroll_synced_page = Some(page);
+                tx.scroll_to_instant("reader-viewport", 0.0, y);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+    let mut needs_persist = false;
+    for change in user_changes {
+        let missing = {
+            let Some(reader) = s.reader.as_mut() else {
+                return changed;
+            };
+            let attachment_item_id = reader.attachment_item_id;
+            let pane = reader.pane_mut(change.pane);
+            pane.page = change.page;
+            pane.scroll_synced_page = Some(change.page);
+            pane.selection_range = None;
+            pane.selected_text.clear();
+            pane.error = None;
+            let copied = copy_continuous_page_into_pane(pane, change.page);
+            pane.annotations =
+                load_page_annotation_models(s.db_path.clone(), attachment_item_id, change.page);
+            let (highlights, underlines) = annotation_visuals(&pane.annotations);
+            pane.highlights = highlights;
+            pane.underline_rects = underlines;
+            if copied {
+                pane.loading = false;
+                false
+            } else {
+                pane.loading = true;
+                true
+            }
+        };
+        if missing {
+            request_pdf_page_number(s, change.pane, change.page, false);
+        }
+        needs_persist = true;
+        changed = true;
+    }
+    if needs_persist {
+        persist_reader_view_state(s);
+        request_pdf_thumbnails(s);
+        request_continuous_fill(s);
+    }
+    changed
+}
+
 fn request_pdf_page(s: &mut State, pane: ReaderPane) {
     let Some(reader) = s.reader.as_ref() else {
         return;
@@ -8387,12 +8919,7 @@ fn request_pdf_page(s: &mut State, pane: ReaderPane) {
         return;
     }
     let page = reader.pane(pane).page;
-    let request = (reader.path.clone(), page, reader.item_id, pane);
-    let requester = |(path, page, item_id, pane)| load_pdf_page(path, page, item_id, pane);
-    match pane {
-        ReaderPane::Primary => s.primary_pdf_results.request(request, requester),
-        ReaderPane::Secondary => s.secondary_pdf_results.request(request, requester),
-    }
+    request_pdf_page_number(s, pane, page, false);
 }
 
 static PDF_PAGE_CACHE: OnceLock<Mutex<PageImageCache>> = OnceLock::new();
@@ -8525,6 +9052,7 @@ fn range_from_position(position: &serde_json::Value) -> Option<Range<usize>> {
 fn create_text_annotation_at(
     s: &mut State,
     pane_kind: ReaderPane,
+    page: u32,
     x: f32,
     y: f32,
     width: f32,
@@ -8541,7 +9069,7 @@ fn create_text_annotation_at(
         Some((
             item.library_id,
             reader.attachment_item_id,
-            pane.page,
+            page,
             pane.page_width,
             pane.page_height,
         ))
@@ -8773,7 +9301,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let enrichment = s.enrichment_results.take();
     let identifier_lookup = s.identifier_lookup_results.take();
     let pdf_import = s.pdf_import_results.take();
-    let mut changed = false;
+    let mut changed = sync_continuous_scroll(s, tx);
     if let Some(result) = primary {
         changed |= apply_pdf_result(s, result, ReaderPane::Primary);
     }
@@ -8875,38 +9403,63 @@ fn apply_pdf_result(
     match result {
         Ok(loaded)
             if loaded.item_id == reader.item_id
-                && (loaded.page == reader.pane(loaded.pane).page
-                    || reader.pane(loaded.pane).page >= loaded.page_count)
                 && (loaded.pane != ReaderPane::Secondary || reader.secondary.is_some()) =>
         {
+            let current_target = loaded.page == reader.pane(loaded.pane).page
+                || reader.pane(loaded.pane).page >= loaded.page_count;
+            let continuous_target = reader.scroll_mode == ReaderScrollMode::Continuous
+                && loaded.page < loaded.page_count;
+            if !current_target && !continuous_target {
+                return false;
+            }
+            let continuous_page = continuous_target.then(|| continuous_page_from_loaded(&loaded));
+            let continuous_bitmap = continuous_page
+                .as_ref()
+                .map(|continuous_page| continuous_page.bitmap.clone());
             let attachment_item_id = reader.attachment_item_id;
             let pane = reader.pane_mut(loaded.pane);
-            pane.page = loaded.page;
-            pane.bitmap
-                .set(loaded.image.width, loaded.image.height, loaded.image.rgba);
-            pane.glyphs = loaded.glyphs.clone();
-            pane.positioned =
-                positioned_from_glyphs(loaded.glyphs, loaded.page_width, loaded.page_height);
-            pane.page_text = pane.positioned.text().to_owned();
-            pane.annotations =
-                load_page_annotation_models(s.db_path.clone(), attachment_item_id, loaded.page);
-            let (highlights, underlines) = annotation_visuals(&pane.annotations);
-            pane.highlights = highlights;
-            pane.underline_rects = underlines;
+            if pane.continuous_loading_page == Some(loaded.page) {
+                pane.continuous_loading_page = None;
+            }
             pane.page_count = loaded.page_count;
-            pane.page_width = loaded.page_width;
-            pane.page_height = loaded.page_height;
-            pane.loading = false;
-            pane.error = None;
-            let page_annotations = pane.annotations.clone();
-            for annotation in &page_annotations {
-                upsert_document_annotation(reader, annotation);
+            if let Some(continuous_page) = continuous_page {
+                pane.continuous_pages.insert(loaded.page, continuous_page);
+                let current = pane.page;
+                pane.continuous_pages
+                    .retain(|page, _| page.abs_diff(current) <= 3);
+            }
+            if current_target {
+                pane.page = loaded.page;
+                if let Some(bitmap) = continuous_bitmap {
+                    pane.bitmap = bitmap;
+                } else {
+                    pane.bitmap
+                        .set(loaded.image.width, loaded.image.height, loaded.image.rgba);
+                }
+                pane.glyphs = loaded.glyphs.clone();
+                pane.positioned =
+                    positioned_from_glyphs(loaded.glyphs, loaded.page_width, loaded.page_height);
+                pane.page_text = pane.positioned.text().to_owned();
+                pane.annotations =
+                    load_page_annotation_models(s.db_path.clone(), attachment_item_id, loaded.page);
+                let (highlights, underlines) = annotation_visuals(&pane.annotations);
+                pane.highlights = highlights;
+                pane.underline_rects = underlines;
+                pane.page_width = loaded.page_width;
+                pane.page_height = loaded.page_height;
+                pane.loading = false;
+                pane.error = None;
+                let page_annotations = pane.annotations.clone();
+                for annotation in &page_annotations {
+                    upsert_document_annotation(reader, annotation);
+                }
             }
         }
         Ok(_) => return false,
         Err(error) => {
             let pane = reader.pane_mut(result_pane);
             pane.loading = false;
+            pane.continuous_loading_page = None;
             pane.error = Some(error);
         }
     }
@@ -8936,6 +9489,7 @@ fn apply_pdf_result(
             .or_insert_with(|| TextEdit::new(comment.unwrap_or_default()));
     }
     request_pdf_thumbnails(s);
+    request_continuous_fill(s);
     true
 }
 
@@ -10314,6 +10868,119 @@ second"
     }
 
     #[test]
+    fn continuous_page_targets_prefetch_forward_with_one_previous_page() {
+        assert_eq!(continuous_desired_pages(0, 4), vec![0, 1, 2]);
+        assert_eq!(continuous_desired_pages(2, 5), vec![2, 3, 4, 1]);
+        assert_eq!(continuous_desired_pages(4, 5), vec![4, 3]);
+        assert!(continuous_desired_pages(5, 5).is_empty());
+    }
+
+    #[test]
+    fn adjacent_continuous_pdf_result_caches_without_changing_current_page() {
+        let item_id = ItemId::new();
+        let mut state = State::default();
+        state.reader = Some(ReaderState::new(
+            item_id,
+            ItemId::new(),
+            PathBuf::from("paper.pdf"),
+        ));
+        state.reader.as_mut().unwrap().primary.page_count = 3;
+        let loaded = LoadedPdfPage {
+            item_id,
+            pane: ReaderPane::Primary,
+            page: 1,
+            page_count: 3,
+            page_width: 612.0,
+            page_height: 792.0,
+            image: PdfPageImage {
+                width: 1,
+                height: 1,
+                rgba: vec![255, 255, 255, 255],
+            },
+            glyphs: vec![PdfTextGlyph {
+                index: 0,
+                character: 'A',
+                x: 1.0,
+                y: 2.0,
+                width: 3.0,
+                height: 4.0,
+            }],
+        };
+        assert!(apply_pdf_result(
+            &mut state,
+            Ok(loaded),
+            ReaderPane::Primary
+        ));
+        let pane = &state.reader.as_ref().unwrap().primary;
+        assert_eq!(pane.page, 0);
+        assert!(pane.continuous_pages.contains_key(&1));
+        assert_eq!(pane.continuous_pages[&1].page_text, "A");
+        assert_eq!(pane.continuous_loading_page, None);
+    }
+
+    #[test]
+    fn continuous_scroll_offset_syncs_current_page_and_copies_cached_content() {
+        let mut state = State::default();
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.primary.page_count = 3;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        reader.primary.loading = false;
+        reader.primary.scroll_synced_page = Some(0);
+        let positioned = PositionedText::new("cached", vec![[0.0; 4]; 6]);
+        reader.primary.continuous_pages.insert(
+            1,
+            ContinuousPdfPage {
+                bitmap: Pixels::new(),
+                page_text: "cached".into(),
+                positioned,
+                glyphs: vec![],
+                page_width: 612.0,
+                page_height: 792.0,
+            },
+        );
+        let width = continuous_display_width(&reader);
+        let target = continuous_offset_for_page(&reader.primary, width, 1);
+        reader.continuous_scroll_offset.set(target);
+        reader.continuous_scroll_source.set(1.0);
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.update(|s, tx| {
+            assert!(sync_continuous_scroll(s, tx));
+        });
+        let pane = &rt.state.reader.as_ref().unwrap().primary;
+        assert_eq!(pane.page, 1);
+        assert_eq!(pane.page_text, "cached");
+        assert!(!pane.loading);
+        assert_eq!(pane.scroll_synced_page, Some(1));
+    }
+
+    #[test]
+    fn continuous_scroll_mode_control_and_page_stack_are_structurally_present() {
+        let mut state = State::default();
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.primary.loading = false;
+        reader.primary.page_count = 3;
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("reader-scroll-mode").is_some());
+        assert!(rt.find("continuous-pages-primary").is_some());
+        assert!(rt.find("continuous-page-primary-1").is_some());
+        assert!(rt.find("continuous-page-primary-2").is_some());
+        let toggle_at = rt.find("reader-scroll-mode").expect("scroll mode toggle");
+        rt.pointer_down(toggle_at.0, toggle_at.1);
+        rt.pointer_up(toggle_at.0, toggle_at.1);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.reader.as_ref().unwrap().scroll_mode,
+            ReaderScrollMode::Paginated
+        );
+        assert!(rt.find("continuous-pages-primary").is_none());
+        assert!(rt.find("pdf-page-primary").is_some());
+    }
+
+    #[test]
     fn deleting_annotation_rebuilds_page_visuals() {
         let annotation_id = ItemId::new();
         let mut pane = PdfPaneState::default();
@@ -10417,9 +11084,27 @@ second"
         let open_at = rt
             .find("annotation-open-0")
             .expect("annotation open control");
+        eprintln!("open_at={open_at:?}");
         rt.pointer_down(open_at.0, open_at.1);
         rt.pointer_up(open_at.0, open_at.1);
+        eprintln!(
+            "after pointer page={}",
+            rt.state.reader.as_ref().unwrap().primary.page
+        );
         rt.frame(1.0 / 60.0);
+        eprintln!(
+            "after frame page={}",
+            rt.state.reader.as_ref().unwrap().primary.page
+        );
+        let reader_debug = rt.state.reader.as_ref().unwrap();
+        eprintln!(
+            "debug page={} synced={:?} mode={:?} loading={} status={}",
+            reader_debug.primary.page,
+            reader_debug.primary.scroll_synced_page,
+            reader_debug.scroll_mode,
+            reader_debug.primary.loading,
+            rt.state.status
+        );
         assert_eq!(rt.state.reader.as_ref().unwrap().primary.page, 1);
         let _ = std::fs::remove_file(&path);
     }
@@ -10878,7 +11563,15 @@ second"
             reader.primary.page_width = 600.0;
             reader.primary.page_height = 800.0;
         }
-        create_text_annotation_at(&mut state, ReaderPane::Primary, 150.0, 100.0, 300.0, 400.0);
+        create_text_annotation_at(
+            &mut state,
+            ReaderPane::Primary,
+            0,
+            150.0,
+            100.0,
+            300.0,
+            400.0,
+        );
         let reader = state.reader.as_ref().unwrap();
         assert!(!reader.placing_text_annotation);
         assert_eq!(reader.primary.annotations.len(), 1);
@@ -11616,6 +12309,7 @@ second"
                     attachment_item_id: attachment_item.id,
                     page: 3,
                     zoom: 2.0,
+                    scroll_mode: studium_core::ReaderScrollMode::Paginated,
                 })
                 .unwrap();
         }
@@ -11631,6 +12325,7 @@ second"
         assert_eq!(reader.attachment_item_id, attachment_item.id);
         assert_eq!(reader.primary.page, 3);
         assert_eq!(reader.primary.zoom.get(), 2.0);
+        assert_eq!(reader.scroll_mode, ReaderScrollMode::Paginated);
         let _ = std::fs::remove_file(&path);
     }
     #[test]

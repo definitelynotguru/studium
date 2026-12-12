@@ -64,6 +64,10 @@ A falsifiable statement tracked by a workspace, with linked supporting and contr
 
 An ordered set of items, priorities and reading states inside a workspace.
 
+## Reader scroll mode
+
+How a document reader moves through pages: continuously as a vertical flow, or one page at a time. The mode is part of reading position because returning to a document should preserve how it was being read.
+
 ## Evidence
 
 A relationship between a research assertion and the item, note, annotation or external record that supports or contradicts it.

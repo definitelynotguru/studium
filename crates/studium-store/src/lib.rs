@@ -84,6 +84,11 @@ impl Store {
             "work_type",
             "ALTER TABLE external_works ADD COLUMN work_type TEXT",
         )?;
+        self.ensure_column(
+            "attachment_view_states",
+            "scroll_mode",
+            "ALTER TABLE attachment_view_states ADD COLUMN scroll_mode TEXT NOT NULL DEFAULT 'continuous'",
+        )?;
         Ok(())
     }
 
@@ -768,8 +773,8 @@ impl Store {
                 params![primary_attachment_id, duplicate_attachment_id],
             )?;
             tx.execute(
-                "INSERT OR IGNORE INTO attachment_view_states (attachment_item_id, page, zoom)
-                 SELECT ?1, page, zoom FROM attachment_view_states WHERE attachment_item_id = ?2",
+                "INSERT OR IGNORE INTO attachment_view_states (attachment_item_id, page, zoom, scroll_mode)
+                 SELECT ?1, page, zoom, scroll_mode FROM attachment_view_states WHERE attachment_item_id = ?2",
                 params![primary_attachment_id, duplicate_attachment_id],
             )?;
             tx.execute(
@@ -1447,16 +1452,18 @@ impl Store {
 
     pub fn upsert_reader_view_state(&self, state: ReaderViewState) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO attachment_view_states (attachment_item_id, page, zoom)
-             VALUES (?1, ?2, ?3)
+            "INSERT INTO attachment_view_states (attachment_item_id, page, zoom, scroll_mode)
+             VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(attachment_item_id) DO UPDATE SET
                page = excluded.page,
                zoom = excluded.zoom,
+               scroll_mode = excluded.scroll_mode,
                updated_at = CURRENT_TIMESTAMP",
             params![
                 state.attachment_item_id.to_string(),
                 state.page,
                 state.zoom.clamp(0.25, 8.0),
+                state.scroll_mode.as_str(),
             ],
         )?;
         Ok(())
@@ -1465,13 +1472,18 @@ impl Store {
     pub fn reader_view_state(&self, attachment_item_id: ItemId) -> Result<Option<ReaderViewState>> {
         self.conn
             .query_row(
-                "SELECT page, zoom FROM attachment_view_states WHERE attachment_item_id = ?1",
+                "SELECT page, zoom, scroll_mode FROM attachment_view_states WHERE attachment_item_id = ?1",
                 params![attachment_item_id.to_string()],
                 |row| {
                     Ok(ReaderViewState {
                         attachment_item_id,
                         page: row.get::<_, u32>(0)?,
                         zoom: row.get::<_, f32>(1)?,
+                        scroll_mode: row
+                            .get::<_, String>(2)
+                            .ok()
+                            .and_then(|mode| studium_core::ReaderScrollMode::parse(&mode))
+                            .unwrap_or_default(),
                     })
                 },
             )
@@ -2120,6 +2132,7 @@ CREATE TABLE IF NOT EXISTS attachment_view_states (
     attachment_item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     page INTEGER NOT NULL DEFAULT 0,
     zoom REAL NOT NULL DEFAULT 1.0,
+    scroll_mode TEXT NOT NULL DEFAULT 'continuous',
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -2487,6 +2500,7 @@ mod tests {
             attachment_item_id: attachment.id,
             page: 7,
             zoom: 1.5,
+            scroll_mode: studium_core::ReaderScrollMode::Paginated,
         };
         store.upsert_reader_view_state(state).unwrap();
         assert_eq!(store.reader_view_state(attachment.id).unwrap(), Some(state));
@@ -3094,6 +3108,7 @@ mod tests {
                 attachment_item_id: duplicate_attachment_item.id,
                 page: 7,
                 zoom: 1.5,
+                scroll_mode: studium_core::ReaderScrollMode::Paginated,
             })
             .unwrap();
 
