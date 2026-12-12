@@ -25,6 +25,7 @@ studium search "memory safety"
 studium cite --style apa
 studium export --format bibtex
 studium item lookup 10.1038/nature12373
+studium item lookup arXiv:1706.03762
 studium enrich <item-id> --discover 5
 studium graph --collection rust
 studium serve --addr 127.0.0.1:8642

@@ -104,6 +104,8 @@ pub enum EnrichmentError {
     Http(#[from] ureq::Error),
     #[error("the provider response did not contain a work id or title")]
     MalformedResponse,
+    #[error("unsupported scholarly identifier `{0}`")]
+    UnsupportedIdentifier(String),
 }
 
 pub type EnrichmentResult<T> = std::result::Result<T, EnrichmentError>;
@@ -115,6 +117,7 @@ pub type EnrichmentResult<T> = std::result::Result<T, EnrichmentError>;
 /// background work without embedding a runtime choice in the graph crate.
 pub trait WorkEnrichmentProvider {
     fn work_by_doi(&self, doi: &str) -> EnrichmentResult<Option<ExternalWork>>;
+    fn work_by_pmid(&self, pmid: &str) -> EnrichmentResult<Option<ExternalWork>>;
     fn search_work(&self, title: &str) -> EnrichmentResult<Option<ExternalWork>>;
     fn work(&self, openalex_id: &str) -> EnrichmentResult<Option<ExternalWork>>;
     fn citing_works(&self, openalex_id: &str, limit: usize) -> EnrichmentResult<Vec<ExternalWork>>;
@@ -164,6 +167,86 @@ pub fn enrich_item_metadata(
         discovered,
         discovery_failures,
     }))
+}
+
+pub fn work_by_identifier(
+    provider: &dyn WorkEnrichmentProvider,
+    identifier: &str,
+) -> EnrichmentResult<Option<ExternalWork>> {
+    let identifier = identifier.trim();
+    let lowercase = identifier.to_ascii_lowercase();
+    if lowercase.starts_with("pmid:") {
+        return provider.work_by_pmid(identifier[5..].trim());
+    }
+    if lowercase.starts_with("arxiv:") {
+        return provider.work_by_doi(&format!("10.48550/arXiv.{}", identifier[6..].trim()));
+    }
+    if lowercase.contains("arxiv.org/abs/") {
+        let id = identifier
+            .split("arxiv.org/abs/")
+            .nth(1)
+            .unwrap_or_default()
+            .trim_end_matches('/')
+            .trim();
+        return provider.work_by_doi(&format!("10.48550/arXiv.{id}"));
+    }
+    if identifier.bytes().all(|byte| byte.is_ascii_digit()) && (6..=10).contains(&identifier.len())
+    {
+        return provider.work_by_pmid(identifier);
+    }
+    if looks_like_arxiv_id(identifier) {
+        return provider.work_by_doi(&format!("10.48550/arXiv.{identifier}"));
+    }
+    if lowercase.starts_with("10.")
+        || lowercase.starts_with("doi:")
+        || lowercase.contains("doi.org/")
+    {
+        return provider.work_by_doi(identifier);
+    }
+    Err(EnrichmentError::UnsupportedIdentifier(
+        identifier.to_owned(),
+    ))
+}
+
+fn looks_like_arxiv_id(identifier: &str) -> bool {
+    let (prefix, suffix) = identifier.split_once('/').unwrap_or((identifier, ""));
+    if !suffix.is_empty() {
+        return matches!(
+            prefix,
+            "astro-ph"
+                | "cond-mat"
+                | "cs"
+                | "econ"
+                | "eess"
+                | "gr-qc"
+                | "hep-ex"
+                | "hep-lat"
+                | "hep-ph"
+                | "hep-th"
+                | "math"
+                | "math-ph"
+                | "nlin"
+                | "nucl-ex"
+                | "nucl-th"
+                | "physics"
+                | "q-bio"
+                | "q-fin"
+                | "quant-ph"
+                | "stat"
+        );
+    }
+    let mut parts = identifier.split('.');
+    let Some(date) = parts.next() else {
+        return false;
+    };
+    let Some(number) = parts.next() else {
+        return false;
+    };
+    parts.next().is_none()
+        && date.len() == 4
+        && date.bytes().all(|byte| byte.is_ascii_digit())
+        && (4..=5).contains(&number.len())
+        && number.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 #[derive(Debug, Clone)]
@@ -230,6 +313,13 @@ impl WorkEnrichmentProvider for OpenAlexClient {
         let normalized = normalize_doi(doi);
         let encoded = percent_encode(&normalized);
         let url = self.endpoint(&format!("/works/doi:{encoded}"), &[]);
+        Ok(self
+            .get_json::<OpenAlexWork>(&url)?
+            .map(OpenAlexWork::into_external_work))
+    }
+
+    fn work_by_pmid(&self, pmid: &str) -> EnrichmentResult<Option<ExternalWork>> {
+        let url = self.endpoint(&format!("/works/pmid:{}", percent_encode(pmid.trim())), &[]);
         Ok(self
             .get_json::<OpenAlexWork>(&url)?
             .map(OpenAlexWork::into_external_work))
@@ -455,6 +545,13 @@ mod tests {
         assert!(item.tags.contains("Memory safety"));
     }
 
+    #[test]
+    fn identifier_classifier_recognizes_arxiv_forms() {
+        assert!(looks_like_arxiv_id("1706.03762"));
+        assert!(looks_like_arxiv_id("hep-ph/9905221"));
+        assert!(!looks_like_arxiv_id("10.1038/nature12373"));
+    }
+
     struct MockProvider;
 
     impl WorkEnrichmentProvider for MockProvider {
@@ -471,6 +568,10 @@ mod tests {
                 topics: vec![],
                 referenced_work_ids: vec!["reference".into()],
             }))
+        }
+
+        fn work_by_pmid(&self, _pmid: &str) -> EnrichmentResult<Option<ExternalWork>> {
+            unreachable!()
         }
 
         fn search_work(&self, _title: &str) -> EnrichmentResult<Option<ExternalWork>> {
@@ -541,5 +642,15 @@ mod tests {
         let enrichment = enrich_item_metadata(&client, &item, 4).unwrap().unwrap();
         assert!(!enrichment.work.authorships.is_empty());
         assert!(!enrichment.discovered.is_empty());
+        assert!(
+            work_by_identifier(&client, "pmid:23044704")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            work_by_identifier(&client, "arXiv:1706.03762")
+                .unwrap()
+                .is_some()
+        );
     }
 }

@@ -18,8 +18,8 @@ use studium_formats::{
     item_from_ris_entry, parse_bibtex, parse_csl_json, parse_ris,
 };
 use studium_graph::{
-    KnowledgeGraph, OpenAlexClient, WorkEnrichmentProvider, enrich_item_metadata,
-    item_from_external_work,
+    KnowledgeGraph, OpenAlexClient, enrich_item_metadata, item_from_external_work,
+    work_by_identifier,
 };
 use studium_pdf::{PdfEngine, PdfiumEngine};
 use studium_store::Store;
@@ -182,9 +182,9 @@ enum ItemCommands {
         #[arg(long)]
         title: String,
     },
-    /// Create a collected item from a DOI identifier using OpenAlex metadata
+    /// Create a collected item from a DOI, PMID, or arXiv identifier using OpenAlex metadata
     Lookup {
-        /// DOI, DOI URL, or doi:-prefixed identifier
+        /// DOI, PMID, arXiv id, or identifier URL
         identifier: String,
         /// Emit JSON
         #[arg(long)]
@@ -580,7 +580,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             ItemCommands::Lookup { identifier, json } => {
                 let client = OpenAlexClient::default();
-                let work = client.work_by_doi(&identifier)?.ok_or_else(|| {
+                let work = work_by_identifier(&client, &identifier)?.ok_or_else(|| {
                     format!("no scholarly work matched identifier '{identifier}'")
                 })?;
                 let duplicate = work.doi.as_ref().and_then(|doi| {

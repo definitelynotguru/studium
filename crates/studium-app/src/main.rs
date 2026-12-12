@@ -16,7 +16,7 @@ use studium_core::{
     Workspace,
 };
 use studium_graph::{
-    OpenAlexClient, WorkEnrichmentProvider, enrich_item_metadata, item_from_external_work,
+    OpenAlexClient, enrich_item_metadata, item_from_external_work, work_by_identifier,
 };
 use studium_pdf::{PageImageCache, PdfEngine, PdfPageImage, PdfTextGlyph, PdfiumEngine};
 use studium_store::Store;
@@ -1258,8 +1258,8 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
 
     let identifier_input = text_input(&s.identifier_input, type_::BODY)
         .key("identifier-input")
-        .label("Lookup item by DOI")
-        .placeholder("DOI", t.text_secondary)
+        .label("Lookup item by identifier")
+        .placeholder("DOI/PMID/arXiv", t.text_secondary)
         .single_line()
         .color(t.text)
         .w(150.0)
@@ -1275,7 +1275,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     let identifier_button = row()
         .key("identifier-lookup")
         .role("button")
-        .label("Look up DOI")
+        .label("Look up identifier")
         .h(32.0)
         .px(8.0)
         .center()
@@ -2590,7 +2590,7 @@ fn apply_pdf_selection(
 fn request_identifier_lookup(s: &mut State) {
     let identifier = s.identifier_input.text.trim().to_owned();
     if identifier.is_empty() {
-        s.status = "Enter a DOI before lookup".to_owned();
+        s.status = "Enter a DOI, PMID, or arXiv id before lookup".to_owned();
         return;
     }
     s.status = format!("Looking up {identifier}…");
@@ -2602,8 +2602,7 @@ fn request_identifier_lookup(s: &mut State) {
 
 fn lookup_identifier_background(identifier: String) -> Result<ExternalWork, String> {
     let client = OpenAlexClient::default();
-    client
-        .work_by_doi(&identifier)
+    work_by_identifier(&client, &identifier)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("no scholarly work matched '{identifier}'"))
 }
