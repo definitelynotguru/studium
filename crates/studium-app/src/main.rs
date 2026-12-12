@@ -446,6 +446,7 @@ struct ReaderState {
     continuous_scroll_offset: Live<f32>,
     viewport_size: Live<[f32; 2]>,
     continuous_scroll_source: Live<f32>,
+    pending_zoom_anchor: Option<f32>,
     outline: Vec<PdfOutlineEntry>,
     outline_error: Option<String>,
     thumbnails: BTreeMap<u32, Pixels>,
@@ -488,6 +489,7 @@ impl ReaderState {
             continuous_scroll_offset: Live::new(0.0),
             viewport_size: Live::new([0.0, 0.0]),
             continuous_scroll_source: Live::new(0.0),
+            pending_zoom_anchor: None,
             outline: Vec::new(),
             outline_error: None,
             thumbnails: BTreeMap::new(),
@@ -12758,10 +12760,21 @@ fn set_active_reader_zoom(s: &mut State, zoom: f32) {
         return;
     };
     let pane_kind = reader.active_pane;
-    let pane = reader.active_mut();
-    pane.zoom.set(zoom.clamp(0.5, 4.0));
-    pane.scroll_synced_page = None;
     let continuous = reader.scroll_mode == ReaderScrollMode::Continuous;
+    let old_zoom = reader.active().zoom.get();
+    let new_zoom = zoom.clamp(0.5, 4.0);
+    if continuous && (new_zoom - old_zoom).abs() > f32::EPSILON && old_zoom > 0.0 {
+        // Focal-point anchoring: page dimensions scale linearly with zoom, so the
+        // document-space scroll position scales by the same ratio. Stash the target
+        // offset for the programmatic re-sync instead of snapping to the page top.
+        let offset = reader.continuous_scroll_offset.get();
+        if offset > 0.0 {
+            reader.pending_zoom_anchor = Some(offset / old_zoom * new_zoom);
+        }
+    }
+    let pane = reader.active_mut();
+    pane.zoom.set(new_zoom);
+    pane.scroll_synced_page = None;
     if continuous {
         request_continuous_fill(s);
     }
@@ -12806,11 +12819,16 @@ fn sync_continuous_scroll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
     if !programmatic.is_empty() {
         if let Some(reader) = s.reader.as_mut() {
+            let anchor = reader.pending_zoom_anchor.take();
             for (pane_kind, page) in programmatic {
                 let pane = reader.pane_mut(pane_kind);
                 pane.scroll_synced_page = Some(page);
-                let key = format!("continuous-page-{}-{page}", pane_kind.suffix());
-                tx.scroll_key_to(&key, 0.0);
+                if let Some(target) = anchor {
+                    tx.scroll_to_y("reader-viewport", target);
+                } else {
+                    let key = format!("continuous-page-{}-{page}", pane_kind.suffix());
+                    tx.scroll_key_to(&key, 0.0);
+                }
                 changed = true;
             }
         }
@@ -22478,6 +22496,43 @@ second"
             "no destructive action ran"
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn continuous_zoom_preserves_focal_scroll_position() {
+        let mut state = State::default();
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.scroll_mode = ReaderScrollMode::Continuous;
+        reader.primary.loading = false;
+        reader.primary.page_count = 10;
+        reader.primary.zoom.set(1.0);
+        reader.continuous_scroll_offset.set(300.0);
+        state.reader = Some(reader);
+        // zooming in doubles dimensions, so the anchored offset doubles
+        set_active_reader_zoom(&mut state, 2.0);
+        let anchor = state.reader.as_ref().unwrap().pending_zoom_anchor;
+        assert_eq!(anchor, Some(600.0));
+        // zooming back out halves it again relative to the new zoom
+        state
+            .reader
+            .as_mut()
+            .unwrap()
+            .continuous_scroll_offset
+            .set(600.0);
+        state.reader.as_mut().unwrap().pending_zoom_anchor = None;
+        set_active_reader_zoom(&mut state, 1.0);
+        assert_eq!(
+            state.reader.as_ref().unwrap().pending_zoom_anchor,
+            Some(300.0)
+        );
+        // paginated mode never anchors: page navigation re-syncs instead
+        state.reader.as_mut().unwrap().scroll_mode = ReaderScrollMode::Paginated;
+        set_active_reader_zoom(&mut state, 2.0);
+        assert_eq!(
+            state.reader.as_ref().unwrap().pending_zoom_anchor,
+            Some(300.0),
+            "paginated zoom leaves any previous anchor untouched"
+        );
     }
 
     #[test]
