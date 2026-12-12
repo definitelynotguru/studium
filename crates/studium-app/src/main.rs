@@ -1097,9 +1097,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .child(tab_strip(s, cx.system_dark()))
         .child(
-            el().key("tab-content")
+            col()
+                .key("tab-content")
                 .w_full()
-                .growth(GrowthSpec::default())
+                .grow(1.0)
+                .min_h(0.0)
                 .child(content),
         )
 }
@@ -14913,6 +14915,8 @@ second"
         reader.ink_tool_active = true;
         state.reader = Some(reader);
         let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.settle_all();
         rt.frame(0.0);
         assert!(rt.find("reader-ink").is_some());
         let target = rt.find("ink-target-primary").expect("ink target");
