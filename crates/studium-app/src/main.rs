@@ -4236,7 +4236,37 @@ fn library_row_view(
             }
         })
         .drag_out(move |s: &State| {
-            drag_out_file_for_item(s, item_id).map(|path| rune::DragItem::new().file(path))
+            let file = drag_out_file_for_item(s, item_id);
+            let item = s.items.get(item_index);
+            let citation = item.and_then(|item| {
+                (!matches!(
+                    item.kind,
+                    ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+                ))
+                .then(|| {
+                    format_bibliography(&[item], "apa")
+                        .ok()
+                        .map(|entries| {
+                            entries.join(
+                                "
+",
+                            )
+                        })
+                        .filter(|text| !text.trim().is_empty())
+                        .unwrap_or_else(|| fallback_reference(item))
+                })
+            });
+            if file.is_none() && citation.is_none() {
+                return None;
+            }
+            let mut drag = rune::DragItem::new();
+            if let Some(path) = file {
+                drag = drag.file(path);
+            }
+            if let Some(text) = citation {
+                drag = drag.text(text);
+            }
+            Some(drag)
         });
     if library_row.has_children {
         row_content = row_content.child(
