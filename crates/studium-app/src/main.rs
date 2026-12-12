@@ -409,6 +409,31 @@ struct ActiveImageRect {
     current: [f32; 2],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnnotationSidebarSort {
+    Page,
+    Kind,
+    Color,
+}
+
+impl AnnotationSidebarSort {
+    fn label(self) -> &'static str {
+        match self {
+            AnnotationSidebarSort::Page => "page",
+            AnnotationSidebarSort::Kind => "kind",
+            AnnotationSidebarSort::Color => "color",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            AnnotationSidebarSort::Page => AnnotationSidebarSort::Kind,
+            AnnotationSidebarSort::Kind => AnnotationSidebarSort::Color,
+            AnnotationSidebarSort::Color => AnnotationSidebarSort::Page,
+        }
+    }
+}
+
 struct ReaderState {
     item_id: ItemId,
     attachment_item_id: ItemId,
@@ -425,6 +450,7 @@ struct ReaderState {
     thumbnails: BTreeMap<u32, Pixels>,
     document_annotations: Vec<Annotation>,
     annotation_filter: TextEdit,
+    annotation_sort: AnnotationSidebarSort,
     search: TextEdit,
     searching_document: bool,
     document_search_query: Option<String>,
@@ -466,6 +492,7 @@ impl ReaderState {
             thumbnails: BTreeMap::new(),
             document_annotations: Vec::new(),
             annotation_filter: TextEdit::default(),
+            annotation_sort: AnnotationSidebarSort::Page,
             search: TextEdit::default(),
             searching_document: false,
             document_search_query: None,
@@ -7353,10 +7380,46 @@ fn annotation_sidebar(
                         .expect("annotation filter only exists while a reader is open");
                     &mut reader.annotation_filter
                 }),
+        )
+        .child(
+            row()
+                .key("annotation-sort-cycle")
+                .role("button")
+                .label("Cycle annotation sort order")
+                .h(24.0)
+                .px(8.0)
+                .center()
+                .radius(radius::SM)
+                .fill(secondary.alpha(0.12))
+                .on_press(|s: &mut State| {
+                    let reader = s
+                        .reader
+                        .as_mut()
+                        .expect("sort control only exists while a reader is open");
+                    reader.annotation_sort = reader.annotation_sort.next();
+                })
+                .child(
+                    text(format!("Sort: {}", reader.annotation_sort.label()))
+                        .font(type_::LABEL)
+                        .color(text_color),
+                ),
         );
     let filter_query = reader.annotation_filter.text.clone();
-    for (index, annotation) in reader
-        .document_annotations
+    let mut sorted_annotations = reader.document_annotations.clone();
+    match reader.annotation_sort {
+        AnnotationSidebarSort::Page => {}
+        AnnotationSidebarSort::Kind => sorted_annotations.sort_by(|a, b| {
+            format!("{:?}", a.kind)
+                .cmp(&format!("{:?}", b.kind))
+                .then_with(|| a.sort_index.cmp(&b.sort_index))
+        }),
+        AnnotationSidebarSort::Color => sorted_annotations.sort_by(|a, b| {
+            a.color
+                .cmp(&b.color)
+                .then_with(|| a.sort_index.cmp(&b.sort_index))
+        }),
+    }
+    for (index, annotation) in sorted_annotations
         .iter()
         .enumerate()
         .filter(|(_, annotation)| annotation_matches_filter(annotation, &filter_query))
@@ -19123,6 +19186,73 @@ second"
         assert!(rt.find("annotation-comment-0").is_some());
         assert!(rt.find("annotation-delete-0").is_some());
         assert!(rt.find("annotation-color-0-red").is_some());
+    }
+
+    #[test]
+    fn annotation_sidebar_sort_cycles_and_reorders() {
+        let mut state = State::default();
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.primary.loading = false;
+        let make = |kind: AnnotationKind, color: &str, sort_index: &str, text_: &str| Annotation {
+            id: ItemId::new(),
+            attachment_item_id: reader.attachment_item_id,
+            kind,
+            page_label: "1".into(),
+            sort_index: sort_index.into(),
+            position: serde_json::json!({"range": [0, 4]}),
+            text: Some(text_.into()),
+            comment: None,
+            color: color.into(),
+        };
+        reader.document_annotations = vec![
+            make(
+                AnnotationKind::Highlight,
+                "#ffd400",
+                "00001",
+                "first-page-order",
+            ),
+            make(
+                AnnotationKind::Underline,
+                "#2ea8ff",
+                "00002",
+                "second-page-order",
+            ),
+            make(
+                AnnotationKind::Highlight,
+                "#2ea8ff",
+                "00003",
+                "third-page-order",
+            ),
+        ];
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("annotation-sort-cycle").is_some());
+        assert!(rt.find("annotation-0").is_some());
+        rt.click("annotation-sort-cycle");
+        rt.frame(0.1);
+        rt.update(|s: &mut State, _| {
+            assert_eq!(
+                s.reader.as_ref().unwrap().annotation_sort,
+                AnnotationSidebarSort::Kind
+            );
+        });
+        rt.click("annotation-sort-cycle");
+        rt.frame(0.2);
+        rt.update(|s: &mut State, _| {
+            assert_eq!(
+                s.reader.as_ref().unwrap().annotation_sort,
+                AnnotationSidebarSort::Color
+            );
+        });
+        rt.click("annotation-sort-cycle");
+        rt.frame(0.3);
+        rt.update(|s: &mut State, _| {
+            assert_eq!(
+                s.reader.as_ref().unwrap().annotation_sort,
+                AnnotationSidebarSort::Page
+            );
+        });
     }
 
     #[test]
