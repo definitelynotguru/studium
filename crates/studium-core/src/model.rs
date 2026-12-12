@@ -552,6 +552,8 @@ pub struct ExternalWork {
     pub id: String,
     pub title: String,
     pub doi: Option<String>,
+    #[serde(default)]
+    pub work_type: Option<String>,
     pub publication_year: Option<i32>,
     pub cited_by_count: u64,
     pub authorships: Vec<String>,

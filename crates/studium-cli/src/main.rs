@@ -17,7 +17,10 @@ use studium_formats::{
     export_bibtex, export_csl_json, export_ris, item_from_bibtex_entry, item_from_csl_item,
     item_from_ris_entry, parse_bibtex, parse_csl_json, parse_ris,
 };
-use studium_graph::{KnowledgeGraph, OpenAlexClient, enrich_item_metadata};
+use studium_graph::{
+    KnowledgeGraph, OpenAlexClient, WorkEnrichmentProvider, enrich_item_metadata,
+    item_from_external_work,
+};
 use studium_pdf::{PdfEngine, PdfiumEngine};
 use studium_store::Store;
 use walkdir::WalkDir;
@@ -178,6 +181,14 @@ enum ItemCommands {
         /// Item title
         #[arg(long)]
         title: String,
+    },
+    /// Create a collected item from a DOI identifier using OpenAlex metadata
+    Lookup {
+        /// DOI, DOI URL, or doi:-prefixed identifier
+        identifier: String,
+        /// Emit JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Show an item
     Show {
@@ -566,6 +577,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 item.set_field("title", title)?;
                 store.apply(LibraryCommand::CreateItem { item: item.clone() })?;
                 println!("{}\t{}", item.id, item.title());
+            }
+            ItemCommands::Lookup { identifier, json } => {
+                let client = OpenAlexClient::default();
+                let work = client.work_by_doi(&identifier)?.ok_or_else(|| {
+                    format!("no scholarly work matched identifier '{identifier}'")
+                })?;
+                let duplicate = work.doi.as_ref().and_then(|doi| {
+                    store.list_items(100_000).ok()?.into_iter().find(|item| {
+                        item.fields
+                            .get("DOI")
+                            .or_else(|| item.fields.get("doi"))
+                            .map(|value| value.as_text().eq_ignore_ascii_case(doi))
+                            .unwrap_or(false)
+                    })
+                });
+                if let Some(existing) = duplicate {
+                    println!("duplicate	{}	{}", existing.id, existing.title());
+                } else {
+                    let item = item_from_external_work(library, &work)?;
+                    store.apply(LibraryCommand::CreateItem { item: item.clone() })?;
+                    store.upsert_external_work(&work)?;
+                    store.link_external_work(item.id, &work.id)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&item)?);
+                    } else {
+                        println!("{}	{}", item.id, item.title());
+                    }
+                }
             }
             ItemCommands::Show { item_id, json } => {
                 let item = load_item(&store, &item_id)?;

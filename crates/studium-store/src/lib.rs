@@ -59,6 +59,11 @@ impl Store {
             "topics_json",
             "ALTER TABLE external_works ADD COLUMN topics_json TEXT NOT NULL DEFAULT '[]'",
         )?;
+        self.ensure_column(
+            "external_works",
+            "work_type",
+            "ALTER TABLE external_works ADD COLUMN work_type TEXT",
+        )?;
         Ok(())
     }
 
@@ -1095,11 +1100,12 @@ impl Store {
 
     pub fn upsert_external_work(&self, work: &ExternalWork) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO external_works (id, title, doi, publication_year, cited_by_count, authorships_json, topics_json, referenced_works_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CURRENT_TIMESTAMP)
+            "INSERT INTO external_works (id, title, doi, work_type, publication_year, cited_by_count, authorships_json, topics_json, referenced_works_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CURRENT_TIMESTAMP)
              ON CONFLICT(id) DO UPDATE SET
                title = excluded.title,
                doi = excluded.doi,
+               work_type = excluded.work_type,
                publication_year = excluded.publication_year,
                cited_by_count = excluded.cited_by_count,
                authorships_json = excluded.authorships_json,
@@ -1110,6 +1116,7 @@ impl Store {
                 work.id,
                 work.title,
                 work.doi,
+                work.work_type,
                 work.publication_year,
                 work.cited_by_count as i64,
                 serde_json::to_string(&work.authorships)?,
@@ -1132,7 +1139,7 @@ impl Store {
     pub fn external_work(&self, external_work_id: &str) -> Result<Option<ExternalWork>> {
         self.conn
             .query_row(
-                "SELECT id, title, doi, publication_year, cited_by_count, authorships_json, topics_json, referenced_works_json
+                "SELECT id, title, doi, work_type, publication_year, cited_by_count, authorships_json, topics_json, referenced_works_json
                  FROM external_works WHERE id = ?1",
                 params![external_work_id],
                 external_work_from_row,
@@ -1143,7 +1150,7 @@ impl Store {
 
     pub fn external_works_for_item(&self, item_id: ItemId) -> Result<Vec<ExternalWork>> {
         let mut stmt = self.conn.prepare(
-            "SELECT w.id, w.title, w.doi, w.publication_year, w.cited_by_count, w.authorships_json, w.topics_json, w.referenced_works_json
+            "SELECT w.id, w.title, w.doi, w.work_type, w.publication_year, w.cited_by_count, w.authorships_json, w.topics_json, w.referenced_works_json
              FROM external_works w
              JOIN item_external_works link ON link.external_work_id = w.id
              WHERE link.item_id = ?1
@@ -1367,15 +1374,16 @@ fn saved_search_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SavedSearc
 }
 
 fn external_work_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExternalWork> {
-    let authorships_json = row.get::<_, String>(5)?;
-    let topics_json = row.get::<_, String>(6)?;
-    let referenced_json = row.get::<_, String>(7)?;
+    let authorships_json = row.get::<_, String>(6)?;
+    let topics_json = row.get::<_, String>(7)?;
+    let referenced_json = row.get::<_, String>(8)?;
     Ok(ExternalWork {
         id: row.get(0)?,
         title: row.get(1)?,
         doi: row.get(2)?,
-        publication_year: row.get(3)?,
-        cited_by_count: row.get::<_, i64>(4)?.max(0) as u64,
+        work_type: row.get(3)?,
+        publication_year: row.get(4)?,
+        cited_by_count: row.get::<_, i64>(5)?.max(0) as u64,
         authorships: serde_json::from_str(&authorships_json).unwrap_or_default(),
         topics: serde_json::from_str(&topics_json).unwrap_or_default(),
         referenced_work_ids: serde_json::from_str(&referenced_json).unwrap_or_default(),
@@ -1516,6 +1524,7 @@ CREATE TABLE IF NOT EXISTS external_works (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     doi TEXT,
+    work_type TEXT,
     publication_year INTEGER,
     cited_by_count INTEGER NOT NULL DEFAULT 0,
     authorships_json TEXT NOT NULL,
@@ -1767,6 +1776,7 @@ mod tests {
             id: "https://openalex.org/W1".into(),
             title: "External paper".into(),
             doi: Some("10.1234/example".into()),
+            work_type: Some("article".into()),
             publication_year: Some(2024),
             cited_by_count: 12,
             authorships: vec!["Ada Lovelace".into()],

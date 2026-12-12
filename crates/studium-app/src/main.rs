@@ -11,10 +11,13 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use studium_core::{
     AdvancedSearchQuery, Annotation, AnnotationKind, Attachment, ChildItemLink, Collection,
-    EvidenceId, Item, ItemId, ItemKind, MetadataValue, Note, ReaderViewState, SavedSearch,
-    SavedSearchId, SearchClause, SearchField, SearchJoinMode, SearchOperator, Workspace,
+    EvidenceId, ExternalWork, Item, ItemId, ItemKind, MetadataValue, Note, ReaderViewState,
+    SavedSearch, SavedSearchId, SearchClause, SearchField, SearchJoinMode, SearchOperator,
+    Workspace,
 };
-use studium_graph::{OpenAlexClient, enrich_item_metadata};
+use studium_graph::{
+    OpenAlexClient, WorkEnrichmentProvider, enrich_item_metadata, item_from_external_work,
+};
 use studium_pdf::{PageImageCache, PdfEngine, PdfPageImage, PdfTextGlyph, PdfiumEngine};
 use studium_store::Store;
 
@@ -103,6 +106,7 @@ struct State {
     secondary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
     pdf_search_results: Latest<Result<PdfDocumentSearch, String>>,
     enrichment_results: Latest<Result<ItemEnrichment, String>>,
+    identifier_lookup_results: Latest<Result<ExternalWork, String>>,
     enriching_item: Option<ItemId>,
     graph_nodes: Vec<GraphNodeView>,
     selected_attachments: Vec<Attachment>,
@@ -113,6 +117,7 @@ struct State {
     creator_editor: CreatorEditorState,
     tag_editor: TagEditorState,
     collection_name: TextEdit,
+    identifier_input: TextEdit,
     saved_search_name: TextEdit,
     workspace_name: TextEdit,
     workspace_question: TextEdit,
@@ -330,6 +335,7 @@ impl State {
             secondary_pdf_results: Latest::default(),
             pdf_search_results: Latest::default(),
             enrichment_results: Latest::default(),
+            identifier_lookup_results: Latest::default(),
             enriching_item: None,
             graph_nodes: Vec::new(),
             selected_attachments: Vec::new(),
@@ -340,6 +346,7 @@ impl State {
             creator_editor: CreatorEditorState::default(),
             tag_editor: TagEditorState::default(),
             collection_name: TextEdit::default(),
+            identifier_input: TextEdit::default(),
             saved_search_name: TextEdit::default(),
             workspace_name: TextEdit::default(),
             workspace_question: TextEdit::default(),
@@ -1211,6 +1218,34 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             &mut s.filter
         });
 
+    let identifier_input = text_input(&s.identifier_input, type_::BODY)
+        .key("identifier-input")
+        .label("Lookup item by DOI")
+        .placeholder("DOI", t.text_secondary)
+        .single_line()
+        .color(t.text)
+        .w(150.0)
+        .h(32.0)
+        .px(8.0)
+        .radius(radius::SM)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .focus_border(accent)
+        .on_edit(|s: &mut State| &mut s.identifier_input)
+        .on_submit(|s: &mut State, _| request_identifier_lookup(s));
+
+    let identifier_button = row()
+        .key("identifier-lookup")
+        .role("button")
+        .label("Look up DOI")
+        .h(32.0)
+        .px(8.0)
+        .center()
+        .radius(radius::SM)
+        .fill(t.control_off)
+        .child(text("Lookup").font(type_::LABEL).color(t.text))
+        .on_press(|s: &mut State| request_identifier_lookup(s));
+
     let new_item_button = row()
         .key("new-item")
         .role("button")
@@ -1291,6 +1326,8 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 .grow(1.0),
         )
         .child(search)
+        .child(identifier_input)
+        .child(identifier_button)
         .child(new_item_button)
         .child(new_note_button)
         .child(trash_button)
@@ -2512,6 +2549,94 @@ fn apply_pdf_selection(
     }
 }
 
+fn request_identifier_lookup(s: &mut State) {
+    let identifier = s.identifier_input.text.trim().to_owned();
+    if identifier.is_empty() {
+        s.status = "Enter a DOI before lookup".to_owned();
+        return;
+    }
+    s.status = format!("Looking up {identifier}…");
+    s.identifier_lookup_results
+        .request(identifier, |identifier| {
+            lookup_identifier_background(identifier)
+        });
+}
+
+fn lookup_identifier_background(identifier: String) -> Result<ExternalWork, String> {
+    let client = OpenAlexClient::default();
+    client
+        .work_by_doi(&identifier)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("no scholarly work matched '{identifier}'"))
+}
+
+fn apply_identifier_lookup(s: &mut State, result: Result<ExternalWork, String>) -> bool {
+    let work = match result {
+        Ok(work) => work,
+        Err(error) => {
+            s.status = format!("Identifier lookup failed: {error}");
+            return true;
+        }
+    };
+    if let Some(doi) = &work.doi {
+        if let Some(existing) = s.items.iter().find(|item| {
+            item.fields
+                .get("DOI")
+                .or_else(|| item.fields.get("doi"))
+                .map(|value| value.as_text().eq_ignore_ascii_case(doi))
+                .unwrap_or(false)
+        }) {
+            s.status = format!("'{}' is already in the library", existing.title());
+            return true;
+        }
+    }
+    let Some(library_id) = s
+        .items
+        .first()
+        .map(|item| item.library_id)
+        .or_else(|| {
+            s.collections
+                .first()
+                .map(|collection| collection.library_id)
+        })
+        .or_else(|| s.saved_searches.first().map(|search| search.library_id))
+    else {
+        s.status = "Could not determine library for identifier import".to_owned();
+        return true;
+    };
+    let item = match item_from_external_work(library_id, &work) {
+        Ok(item) => item,
+        Err(error) => {
+            s.status = format!("Identifier metadata was invalid: {error}");
+            return true;
+        }
+    };
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library".to_owned();
+        return true;
+    };
+    if store
+        .apply(studium_core::LibraryCommand::CreateItem { item: item.clone() })
+        .is_err()
+        || store.upsert_external_work(&work).is_err()
+        || store.link_external_work(item.id, &work.id).is_err()
+    {
+        s.status = "Could not save looked-up item".to_owned();
+        return true;
+    }
+    let title = item.title();
+    s.items.insert(0, item);
+    s.selected = 0;
+    s.selected_workspace = None;
+    s.selected_collection = None;
+    s.selected_saved_search = None;
+    s.show_trash = false;
+    s.identifier_input = TextEdit::default();
+    s.refresh_graph_context();
+    s.status = format!("Imported '{title}' from identifier");
+    true
+}
+
 fn request_item_enrichment(s: &mut State) {
     if s.enriching_item.is_some() {
         return;
@@ -2530,7 +2655,7 @@ fn request_item_enrichment(s: &mut State) {
     s.enriching_item = Some(item_id);
     s.status = "Discovering related research…".to_owned();
     s.enrichment_results
-        .request((default_db_path(), item_id), |(db, item_id)| {
+        .request((s.db_path.clone(), item_id), |(db, item_id)| {
             enrich_item_background(db, item_id)
         });
 }
@@ -4619,7 +4744,8 @@ fn setup(s: &mut State, waker: rune::Waker) {
     s.primary_pdf_results.set_waker(waker.clone());
     s.secondary_pdf_results.set_waker(waker.clone());
     s.pdf_search_results.set_waker(waker.clone());
-    s.enrichment_results.set_waker(waker);
+    s.enrichment_results.set_waker(waker.clone());
+    s.identifier_lookup_results.set_waker(waker);
 }
 
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
@@ -4627,6 +4753,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let secondary = s.secondary_pdf_results.take();
     let search = s.pdf_search_results.take();
     let enrichment = s.enrichment_results.take();
+    let identifier_lookup = s.identifier_lookup_results.take();
     let mut changed = false;
     if let Some(result) = primary {
         changed |= apply_pdf_result(s, result, ReaderPane::Primary);
@@ -4639,6 +4766,9 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     if let Some(result) = enrichment {
         changed |= apply_item_enrichment(s, result);
+    }
+    if let Some(result) = identifier_lookup {
+        changed |= apply_identifier_lookup(s, result);
     }
     if changed {
         tx.instant();
@@ -5708,5 +5838,54 @@ second"
         let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
         rt.frame(0.0);
         assert!(rt.find("collection-trash").is_some());
+    }
+
+    #[test]
+    fn identifier_lookup_result_imports_item_and_detects_duplicate() {
+        let (path, _) = isolated_test_state("identifier-import");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut seed = Item::new(library, ItemKind::JournalArticle);
+        seed.set_field("title", "Seed").unwrap();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&seed).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        let work = ExternalWork {
+            id: "https://openalex.org/W-test".into(),
+            title: "Looked up paper".into(),
+            doi: Some("10.9/lookup".into()),
+            work_type: Some("article".into()),
+            publication_year: Some(2024),
+            cited_by_count: 3,
+            authorships: vec!["Ada Lovelace".into()],
+            topics: vec![],
+            referenced_work_ids: vec![],
+        };
+        assert!(apply_identifier_lookup(&mut state, Ok(work.clone())));
+        assert!(
+            state
+                .items
+                .iter()
+                .any(|item| item.title() == "Looked up paper")
+        );
+        assert!(state.status.contains("Imported"));
+        let count = state.items.len();
+        assert!(apply_identifier_lookup(&mut state, Ok(work)));
+        assert_eq!(state.items.len(), count);
+        assert!(state.status.contains("already in the library"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn identifier_lookup_controls_are_structurally_present() {
+        let state = State::default();
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("identifier-input").is_some());
+        assert!(rt.find("identifier-lookup").is_some());
     }
 }

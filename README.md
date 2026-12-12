@@ -24,6 +24,7 @@ studium import ./papers
 studium search "memory safety"
 studium cite --style apa
 studium export --format bibtex
+studium item lookup 10.1038/nature12373
 studium enrich <item-id> --discover 5
 studium graph --collection rust
 studium serve --addr 127.0.0.1:8642
@@ -37,7 +38,7 @@ The CLI and UI are intentionally thin adapters over the same core commands and q
 | --- | --- |
 | `studium-core` | Typed domain model, commands, queries, events, graph and workspace vocabulary |
 | `studium-store` | SQLite persistence, migrations, invariants, normalized metadata and FTS5 indexing |
-| `studium-formats` | Import/export format parsing and serialization, starting with BibTeX |
+| `studium-formats` | Import/export format parsing and serialization, covering BibTeX, CSL JSON and RIS |
 | `studium-cite` | Citation and bibliography formatting through a dedicated citation seam |
 | `studium-pdf` | PDF engine seam, PDFium integration, extraction and asynchronous rendering policy |
 | `studium-graph` | Knowledge graph construction, neighborhood queries and discovery logic |

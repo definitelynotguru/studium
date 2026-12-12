@@ -85,3 +85,9 @@ A golden image is evidence, not the specification. The structural keys and behav
 - `collection-trash` — sidebar trash row with visible trashed-item count.
 - `restore-selected` — toolbar action shown only while the trash view is active.
 - Trashed rows use the same title/creator/date table geometry as normal library rows.
+
+## Identifier lookup
+
+- `identifier-input` — compact DOI entry in the library toolbar.
+- `identifier-lookup` — starts asynchronous metadata lookup without blocking library interaction.
+- Successful imports select the new collected item; repeated DOI imports report duplication instead of creating copies.

@@ -2,7 +2,9 @@
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use studium_core::{ExternalWork, GraphEdge, Item, ItemId};
+use studium_core::{
+    Creator, CreatorName, CreatorRole, ExternalWork, GraphEdge, Item, ItemId, ItemKind, LibraryId,
+};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct KnowledgeGraph {
@@ -39,6 +41,60 @@ impl KnowledgeGraph {
             frontier = next;
         }
         seen
+    }
+}
+
+/// Project an external scholarly work into a collected library item.
+///
+/// This conversion is explicit: discovery records remain external until the user
+/// chooses identifier import or collection, so discovery never pollutes the library.
+pub fn item_from_external_work(
+    library: LibraryId,
+    work: &ExternalWork,
+) -> studium_core::Result<Item> {
+    let kind = match work.work_type.as_deref().unwrap_or("article") {
+        "book" => ItemKind::Book,
+        "book-chapter" => ItemKind::BookSection,
+        "dataset" => ItemKind::Dataset,
+        "dissertation" => ItemKind::Thesis,
+        "preprint" => ItemKind::Preprint,
+        "report" => ItemKind::Report,
+        _ => ItemKind::JournalArticle,
+    };
+    let mut item = Item::new(library, kind);
+    item.set_field("title", work.title.as_str())?;
+    item.set_field("_openAlexId", work.id.as_str())?;
+    if let Some(doi) = &work.doi {
+        item.set_field("DOI", doi.as_str())?;
+    }
+    if let Some(year) = work.publication_year {
+        item.set_field("date", year.to_string())?;
+    }
+    for (order, author) in work.authorships.iter().enumerate() {
+        item.creators.push(Creator {
+            name: display_name_to_creator(author),
+            role: CreatorRole::Author,
+            order: order as u32,
+        });
+    }
+    if !work.topics.is_empty() {
+        for topic in &work.topics {
+            item.add_tag(topic.as_str())?;
+        }
+    }
+    Ok(item)
+}
+
+fn display_name_to_creator(value: &str) -> CreatorName {
+    let value = value.trim();
+    let Some((first, last)) = value.rsplit_once(' ') else {
+        return CreatorName::Organization {
+            name: value.to_owned(),
+        };
+    };
+    CreatorName::Person {
+        first: first.to_owned(),
+        last: last.to_owned(),
     }
 }
 
@@ -268,6 +324,8 @@ struct OpenAlexWork {
     title: Option<String>,
     #[serde(default)]
     doi: Option<String>,
+    #[serde(rename = "type", default)]
+    work_type: Option<String>,
     #[serde(default)]
     publication_year: Option<i32>,
     #[serde(default)]
@@ -288,6 +346,7 @@ impl OpenAlexWork {
                 .title
                 .unwrap_or_else(|| "Untitled external work".to_owned()),
             doi: self.doi.map(|doi| normalize_doi(&doi)),
+            work_type: self.work_type,
             publication_year: self.publication_year,
             cited_by_count: self.cited_by_count,
             authorships: self
@@ -376,6 +435,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn external_work_projects_into_collected_item() {
+        let work = ExternalWork {
+            id: "https://openalex.org/W1".into(),
+            title: "Memory safety".into(),
+            doi: Some("10.1/test".into()),
+            work_type: Some("preprint".into()),
+            publication_year: Some(2024),
+            cited_by_count: 1,
+            authorships: vec!["Ada Lovelace".into()],
+            topics: vec!["Memory safety".into()],
+            referenced_work_ids: vec![],
+        };
+        let item = item_from_external_work(studium_core::LibraryId::new(), &work).unwrap();
+        assert_eq!(item.kind, ItemKind::Preprint);
+        assert_eq!(item.fields["DOI"].as_text(), "10.1/test");
+        assert_eq!(item.creators[0].name.display(), "Lovelace, Ada");
+        assert!(item.tags.contains("Memory safety"));
+    }
+
     struct MockProvider;
 
     impl WorkEnrichmentProvider for MockProvider {
@@ -385,6 +464,7 @@ mod tests {
                 id: "work".into(),
                 title: "Matched".into(),
                 doi: Some(doi.into()),
+                work_type: Some("article".into()),
                 publication_year: Some(2024),
                 cited_by_count: 1,
                 authorships: vec![],
@@ -403,6 +483,7 @@ mod tests {
                 id: openalex_id.into(),
                 title: "Reference".into(),
                 doi: None,
+                work_type: None,
                 publication_year: None,
                 cited_by_count: 0,
                 authorships: vec![],
@@ -421,6 +502,7 @@ mod tests {
                 id: "citing".into(),
                 title: "Citing work".into(),
                 doi: None,
+                work_type: None,
                 publication_year: None,
                 cited_by_count: 0,
                 authorships: vec![],
