@@ -89,6 +89,16 @@ impl Store {
             "scroll_mode",
             "ALTER TABLE attachment_view_states ADD COLUMN scroll_mode TEXT NOT NULL DEFAULT 'continuous'",
         )?;
+        self.ensure_column(
+            "attachment_view_states",
+            "last_ink_annotation_id",
+            "ALTER TABLE attachment_view_states ADD COLUMN last_ink_annotation_id TEXT",
+        )?;
+        self.ensure_column(
+            "attachment_view_states",
+            "last_ink_epoch_ms",
+            "ALTER TABLE attachment_view_states ADD COLUMN last_ink_epoch_ms INTEGER",
+        )?;
         Ok(())
     }
 
@@ -1459,18 +1469,22 @@ impl Store {
 
     pub fn upsert_reader_view_state(&self, state: ReaderViewState) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO attachment_view_states (attachment_item_id, page, zoom, scroll_mode)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO attachment_view_states (attachment_item_id, page, zoom, scroll_mode, last_ink_annotation_id, last_ink_epoch_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(attachment_item_id) DO UPDATE SET
                page = excluded.page,
                zoom = excluded.zoom,
                scroll_mode = excluded.scroll_mode,
+               last_ink_annotation_id = excluded.last_ink_annotation_id,
+               last_ink_epoch_ms = excluded.last_ink_epoch_ms,
                updated_at = CURRENT_TIMESTAMP",
             params![
                 state.attachment_item_id.to_string(),
                 state.page,
                 state.zoom.clamp(0.25, 8.0),
                 state.scroll_mode.as_str(),
+                state.last_ink_annotation_id.map(|id| id.to_string()),
+                state.last_ink_epoch_ms,
             ],
         )?;
         Ok(())
@@ -1479,7 +1493,7 @@ impl Store {
     pub fn reader_view_state(&self, attachment_item_id: ItemId) -> Result<Option<ReaderViewState>> {
         self.conn
             .query_row(
-                "SELECT page, zoom, scroll_mode FROM attachment_view_states WHERE attachment_item_id = ?1",
+                "SELECT page, zoom, scroll_mode, last_ink_annotation_id, last_ink_epoch_ms FROM attachment_view_states WHERE attachment_item_id = ?1",
                 params![attachment_item_id.to_string()],
                 |row| {
                     Ok(ReaderViewState {
@@ -1491,6 +1505,10 @@ impl Store {
                             .ok()
                             .and_then(|mode| studium_core::ReaderScrollMode::parse(&mode))
                             .unwrap_or_default(),
+                        last_ink_annotation_id: row
+                            .get::<_, Option<String>>(3)?
+                            .and_then(|id| ItemId::parse(&id).ok()),
+                        last_ink_epoch_ms: row.get::<_, Option<i64>>(4)?,
                     })
                 },
             )
@@ -2538,6 +2556,8 @@ mod tests {
             page: 7,
             zoom: 1.5,
             scroll_mode: studium_core::ReaderScrollMode::Paginated,
+            last_ink_annotation_id: None,
+            last_ink_epoch_ms: None,
         };
         store.upsert_reader_view_state(state).unwrap();
         assert_eq!(store.reader_view_state(attachment.id).unwrap(), Some(state));
@@ -3146,6 +3166,8 @@ mod tests {
                 page: 7,
                 zoom: 1.5,
                 scroll_mode: studium_core::ReaderScrollMode::Paginated,
+                last_ink_annotation_id: None,
+                last_ink_epoch_ms: None,
             })
             .unwrap();
 

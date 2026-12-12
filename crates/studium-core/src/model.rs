@@ -519,6 +519,10 @@ pub struct ReaderViewState {
     pub zoom: f32,
     #[serde(default)]
     pub scroll_mode: ReaderScrollMode,
+    #[serde(default)]
+    pub last_ink_annotation_id: Option<ItemId>,
+    #[serde(default)]
+    pub last_ink_epoch_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

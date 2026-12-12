@@ -120,6 +120,7 @@ Behavioral fixtures extending this baseline:
 - `dragging_resize_handle_grows_and_persists_image_annotation` verifies corner-handle resizing persists with fixed origin; `resizing_image_annotations_never_shrinks_below_minimum` verifies the 10 pt clamp
 - `text_annotation_content_edits_persist_and_render_on_page` verifies freeform text renders on the page and sidebar edits persist
 - `dragging_on_ink_stroke_moves_annotation_but_missing_stroke_does_not` verifies stroke hit-tested ink moving; `ink_hit_testing_respects_distance_threshold` verifies segment-distance geometry
+- `ink_merge_window_survives_reader_reopen_within_ten_seconds` verifies merge recency persists across reader sessions
 - `png_encoding_round_trips_rgba_pixels` and `adding_crop_to_note_creates_and_appends_extracted_images_note` verify lossless crop encoding and note embedding
 - `annotation_color_change_persists_and_updates_visuals` verifies preset color persistence and overlay repainting
 - `reader-annotation-filter` / `annotation-open-N`: document-wide annotation filtering and cross-page navigation controls

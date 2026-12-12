@@ -367,7 +367,7 @@ struct ReaderState {
     placing_text_annotation: bool,
     ink_tool_active: bool,
     active_ink: Option<ActiveInkStroke>,
-    last_ink_annotation: Option<(ItemId, std::time::Instant)>,
+    last_ink_annotation: Option<(ItemId, std::time::Instant, i64)>,
     image_tool_active: bool,
     active_image: Option<ActiveImageRect>,
     thumbnail_visible: (usize, usize),
@@ -6000,15 +6000,30 @@ fn toggle_reader_scroll_mode(s: &mut State) {
     request_continuous_fill(s);
 }
 
+fn epoch_ms_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+const INK_MERGE_WINDOW_MS: i64 = 10_000;
+
 fn persist_reader_view_state(s: &State) {
     let Some(reader) = s.reader.as_ref() else {
         return;
     };
+    let (last_ink_annotation_id, last_ink_epoch_ms) = reader
+        .last_ink_annotation
+        .map(|(id, _, epoch)| (Some(id), Some(epoch)))
+        .unwrap_or((None, None));
     let state = ReaderViewState {
         attachment_item_id: reader.attachment_item_id,
         page: reader.primary.page,
         zoom: reader.primary.zoom.get(),
         scroll_mode: reader.scroll_mode,
+        last_ink_annotation_id,
+        last_ink_epoch_ms,
     };
     if let Ok(store) = Store::open(s.db_path.clone()) {
         let _ = store.upsert_reader_view_state(state);
@@ -9419,6 +9434,18 @@ fn open_pdf_attachment_reader(s: &mut State, attachment: &Attachment, fallback_p
             reader.primary.page = saved.page;
             reader.primary.zoom.set(saved.zoom.clamp(0.5, 4.0));
             reader.scroll_mode = saved.scroll_mode;
+            if let (Some(ink_id), Some(epoch)) =
+                (saved.last_ink_annotation_id, saved.last_ink_epoch_ms)
+            {
+                let elapsed = epoch_ms_now() - epoch;
+                if (0..INK_MERGE_WINDOW_MS).contains(&elapsed) {
+                    if let Some(instant) = std::time::Instant::now()
+                        .checked_sub(std::time::Duration::from_millis(elapsed as u64))
+                    {
+                        reader.last_ink_annotation = Some((ink_id, instant, epoch));
+                    }
+                }
+            }
         }
         reader.document_annotations = store
             .annotations_for_attachment(attachment_item_id)
@@ -10248,7 +10275,7 @@ fn finish_ink_annotation(s: &mut State, pane_kind: ReaderPane, page: u32, points
         return;
     };
     if let Some(mut merge_target) = s.reader.as_ref().and_then(|reader| {
-        let (annotation_id, drawn_at) = reader.last_ink_annotation?;
+        let (annotation_id, drawn_at, _) = reader.last_ink_annotation?;
         if drawn_at.elapsed() >= std::time::Duration::from_secs(10) {
             return None;
         }
@@ -10291,10 +10318,12 @@ fn finish_ink_annotation(s: &mut State, pane_kind: ReaderPane, page: u32, points
             {
                 if let Some(reader) = s.reader.as_mut() {
                     replace_reader_annotation(reader, &merge_target);
-                    reader.last_ink_annotation = Some((merge_target.id, std::time::Instant::now()));
+                    reader.last_ink_annotation =
+                        Some((merge_target.id, std::time::Instant::now(), epoch_ms_now()));
                 }
                 s.status = "Ink stroke merged into the nearby annotation".to_owned();
             }
+            persist_reader_view_state(s);
             return;
         }
     }
@@ -10333,7 +10362,8 @@ fn finish_ink_annotation(s: &mut State, pane_kind: ReaderPane, page: u32, points
             pane.annotations.push(annotation.clone());
         }
         upsert_document_annotation(reader, &annotation);
-        reader.last_ink_annotation = Some((annotation_id, std::time::Instant::now()));
+        reader.last_ink_annotation =
+            Some((annotation_id, std::time::Instant::now(), epoch_ms_now()));
     }
     s.items.push(backing_item);
     s.child_links.push(studium_core::ChildItemLink {
@@ -10345,6 +10375,7 @@ fn finish_ink_annotation(s: &mut State, pane_kind: ReaderPane, page: u32, points
         .entry(annotation_id)
         .or_insert_with(|| TextEdit::new(""));
     s.status = "Ink annotation saved; edit its comment in the sidebar".to_owned();
+    persist_reader_view_state(s);
 }
 
 fn translate_annotation_position(
@@ -14968,6 +14999,68 @@ second"
     }
 
     #[test]
+    fn ink_merge_window_survives_reader_reopen_within_ten_seconds() {
+        let (path, _) = isolated_test_state("ink-merge-recency");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut parent = Item::new(library, ItemKind::JournalArticle);
+        parent.set_field("title", "Paper").unwrap();
+        let mut attachment_item = Item::new(library, ItemKind::Attachment);
+        attachment_item.set_field("title", "PDF").unwrap();
+        let ink_id = ItemId::new();
+        let attachment = Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: attachment_item.id,
+            parent_item_id: Some(parent.id),
+            link_mode: studium_core::AttachmentLinkMode::ImportedFile,
+            content_type: "application/pdf".into(),
+            path: "paper.pdf".into(),
+            content_hash: None,
+            title: "PDF".into(),
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&parent).unwrap();
+            store.upsert_item(&attachment_item).unwrap();
+        }
+
+        let open_with_epoch = |path: &std::path::Path, epoch: i64| -> bool {
+            {
+                let store = Store::open(path).unwrap();
+                store
+                    .upsert_reader_view_state(ReaderViewState {
+                        attachment_item_id: attachment_item.id,
+                        page: 0,
+                        zoom: 1.0,
+                        scroll_mode: studium_core::ReaderScrollMode::Continuous,
+                        last_ink_annotation_id: Some(ink_id),
+                        last_ink_epoch_ms: Some(epoch),
+                    })
+                    .unwrap();
+            }
+            let mut state = State::with_db(&path.to_path_buf());
+            state.items = vec![parent.clone()];
+            open_pdf_attachment_reader(&mut state, &attachment, parent.id);
+            state
+                .reader
+                .as_ref()
+                .is_some_and(|reader| reader.last_ink_annotation.is_some())
+        };
+
+        assert!(
+            open_with_epoch(&path, epoch_ms_now() - 3_000),
+            "recent ink should restore inside the merge window"
+        );
+        assert!(
+            !open_with_epoch(&path, epoch_ms_now() - 30_000),
+            "stale ink must not restore outside the merge window"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn eraser_drag_splits_and_deletes_ink_annotations_atomically() {
         let (path, mut state) = isolated_test_state("ink-eraser");
         let library = {
@@ -16402,6 +16495,8 @@ second"
                     page: 3,
                     zoom: 2.0,
                     scroll_mode: studium_core::ReaderScrollMode::Paginated,
+                    last_ink_annotation_id: None,
+                    last_ink_epoch_ms: None,
                 })
                 .unwrap();
         }
