@@ -1,7 +1,7 @@
 use crate::{AttachmentId, CollectionId, Error, ItemId, LibraryId, NoteId, Result, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,7 +136,12 @@ impl ItemKind {
             "tvBroadcast" => Self::TvBroadcast,
             "videoRecording" => Self::VideoRecording,
             "webpage" => Self::Webpage,
-            _ => return Err(Error::invalid("item kind", format!("unknown item kind `{value}`"))),
+            _ => {
+                return Err(Error::invalid(
+                    "item kind",
+                    format!("unknown item kind `{value}`"),
+                ));
+            }
         })
     }
 }
@@ -228,20 +233,49 @@ impl CreatorRole {
 
     pub fn parse(value: &str) -> Result<Self> {
         let all = [
-            Self::Artist, Self::AttorneyAgent, Self::Author, Self::BookAuthor,
-            Self::Cartographer, Self::CastMember, Self::Chair, Self::Commenter,
-            Self::Composer, Self::Contributor, Self::Cosponsor, Self::Counsel,
-            Self::Creator, Self::Director, Self::Editor, Self::ExecutiveProducer,
-            Self::Guest, Self::Host, Self::Interviewee, Self::Interviewer,
-            Self::Inventor, Self::Narrator, Self::Organizer, Self::OriginalCreator,
-            Self::Performer, Self::Podcaster, Self::Presenter, Self::Producer,
-            Self::Programmer, Self::Recipient, Self::ReviewedAuthor, Self::Scriptwriter,
-            Self::SeriesCreator, Self::SeriesEditor, Self::Sponsor, Self::Translator,
+            Self::Artist,
+            Self::AttorneyAgent,
+            Self::Author,
+            Self::BookAuthor,
+            Self::Cartographer,
+            Self::CastMember,
+            Self::Chair,
+            Self::Commenter,
+            Self::Composer,
+            Self::Contributor,
+            Self::Cosponsor,
+            Self::Counsel,
+            Self::Creator,
+            Self::Director,
+            Self::Editor,
+            Self::ExecutiveProducer,
+            Self::Guest,
+            Self::Host,
+            Self::Interviewee,
+            Self::Interviewer,
+            Self::Inventor,
+            Self::Narrator,
+            Self::Organizer,
+            Self::OriginalCreator,
+            Self::Performer,
+            Self::Podcaster,
+            Self::Presenter,
+            Self::Producer,
+            Self::Programmer,
+            Self::Recipient,
+            Self::ReviewedAuthor,
+            Self::Scriptwriter,
+            Self::SeriesCreator,
+            Self::SeriesEditor,
+            Self::Sponsor,
+            Self::Translator,
             Self::WordsBy,
         ];
         all.into_iter()
             .find(|role| role.as_str() == value)
-            .ok_or_else(|| Error::invalid("creator role", format!("unknown creator role `{value}`")))
+            .ok_or_else(|| {
+                Error::invalid("creator role", format!("unknown creator role `{value}`"))
+            })
     }
 }
 
@@ -290,7 +324,10 @@ pub struct Creator {
 impl Creator {
     pub fn person(first: impl Into<String>, last: impl Into<String>, order: u32) -> Self {
         Self {
-            name: CreatorName::Person { first: first.into(), last: last.into() },
+            name: CreatorName::Person {
+                first: first.into(),
+                last: last.into(),
+            },
             role: CreatorRole::Author,
             order,
         }
@@ -338,7 +375,11 @@ impl From<String> for MetadataValue {
 }
 
 pub fn normalize_text(value: &str) -> String {
-    value.nfkd().flat_map(char::to_lowercase).filter(|c| !is_combining_mark(*c)).collect()
+    value
+        .nfkd()
+        .flat_map(char::to_lowercase)
+        .filter(|c| !is_combining_mark(*c))
+        .collect()
 }
 
 fn validate_key(kind: &'static str, key: &str) -> Result<()> {
@@ -388,7 +429,11 @@ impl Item {
             .unwrap_or_else(|| "Untitled".to_owned())
     }
 
-    pub fn set_field(&mut self, key: impl Into<String>, value: impl Into<MetadataValue>) -> Result<()> {
+    pub fn set_field(
+        &mut self,
+        key: impl Into<String>,
+        value: impl Into<MetadataValue>,
+    ) -> Result<()> {
         let key = key.into();
         validate_key("metadata field", &key)?;
         let value = value.into();
@@ -525,10 +570,16 @@ pub struct GraphEdge {
 impl GraphEdge {
     pub fn validate(&self) -> Result<()> {
         if self.source == self.target {
-            return Err(Error::invalid("graph edge", "self-edges are not valid research relationships"));
+            return Err(Error::invalid(
+                "graph edge",
+                "self-edges are not valid research relationships",
+            ));
         }
         if !(0.0..=1.0).contains(&self.confidence) {
-            return Err(Error::invalid("graph edge", "confidence must be between 0 and 1"));
+            return Err(Error::invalid(
+                "graph edge",
+                "confidence must be between 0 and 1",
+            ));
         }
         Ok(())
     }
@@ -609,7 +660,11 @@ mod tests {
 
     #[test]
     fn item_kind_round_trips_reference_names() {
-        for kind in [ItemKind::JournalArticle, ItemKind::ConferencePaper, ItemKind::TvBroadcast] {
+        for kind in [
+            ItemKind::JournalArticle,
+            ItemKind::ConferencePaper,
+            ItemKind::TvBroadcast,
+        ] {
             assert_eq!(ItemKind::parse(kind.as_str()).unwrap(), kind);
         }
     }

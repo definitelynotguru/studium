@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
-use studium_core::{GraphEdge, ItemId};
 use std::collections::{BTreeMap, BTreeSet};
+use studium_core::{GraphEdge, ItemId};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct KnowledgeGraph {

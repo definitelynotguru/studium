@@ -16,10 +16,16 @@ pub enum Error {
 
 impl Error {
     pub fn invalid(kind: &'static str, reason: impl Into<String>) -> Self {
-        Self::Invalid { kind, reason: reason.into() }
+        Self::Invalid {
+            kind,
+            reason: reason.into(),
+        }
     }
 
     pub fn missing(kind: &'static str, id: impl ToString) -> Self {
-        Self::Missing { kind, id: id.to_string() }
+        Self::Missing {
+            kind,
+            id: id.to_string(),
+        }
     }
 }

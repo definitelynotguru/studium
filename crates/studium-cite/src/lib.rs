@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
 
-use hayagriva::{
-    archive, citationberg, io, BibliographyDriver, BibliographyRequest, BufWriteFormat,
-    CitationItem, CitationRequest, CitePurpose,
-};
 use citationberg::LocaleCode;
+use hayagriva::{
+    BibliographyDriver, BibliographyRequest, BufWriteFormat, CitationItem, CitationRequest,
+    CitePurpose, archive, citationberg, io,
+};
 use studium_core::{CreatorName, Item, ItemKind};
 use thiserror::Error;
 
@@ -32,8 +32,8 @@ pub fn format_bibliography(items: &[&Item], style_name: &str) -> Result<Vec<Stri
     };
     let locales = archive::locales();
     let yaml = items_yaml(items);
-    let library = io::from_yaml_str(&yaml)
-        .map_err(|error| CitationError::Conversion(error.to_string()))?;
+    let library =
+        io::from_yaml_str(&yaml).map_err(|error| CitationError::Conversion(error.to_string()))?;
 
     let mut driver = BibliographyDriver::new();
     for entry in library.iter() {
@@ -78,7 +78,11 @@ pub fn fallback_reference(item: &Item) -> String {
         .map(|creator| creator.name.display())
         .collect::<Vec<_>>()
         .join(", ");
-    let year = item.fields.get("date").map(|value| value.as_text()).unwrap_or_else(|| "n.d.".to_owned());
+    let year = item
+        .fields
+        .get("date")
+        .map(|value| value.as_text())
+        .unwrap_or_else(|| "n.d.".to_owned());
     let title = item.title();
     let venue = item
         .fields
@@ -106,7 +110,9 @@ fn items_yaml(items: &[&Item]) -> String {
             yaml.push_str("    author:\n");
             for creator in &item.creators {
                 let name = match &creator.name {
-                    CreatorName::Person { first, last } if !first.is_empty() => format!("{last}, {first}"),
+                    CreatorName::Person { first, last } if !first.is_empty() => {
+                        format!("{last}, {first}")
+                    }
                     CreatorName::Person { last, .. } => last.clone(),
                     CreatorName::Organization { name } => name.clone(),
                 };
@@ -132,7 +138,9 @@ fn items_yaml(items: &[&Item]) -> String {
             yaml.push_str(&yaml_scalar(&doi));
             yaml.push('\n');
         }
-        if let Some(parent_title) = field(item, "publicationTitle").or_else(|| field(item, "bookTitle")) {
+        if let Some(parent_title) =
+            field(item, "publicationTitle").or_else(|| field(item, "bookTitle"))
+        {
             yaml.push_str("    parent:\n        type: Periodical\n        title: ");
             yaml.push_str(&yaml_scalar(&parent_title));
             yaml.push('\n');
@@ -142,7 +150,10 @@ fn items_yaml(items: &[&Item]) -> String {
 }
 
 fn field(item: &Item, key: &str) -> Option<String> {
-    item.fields.get(key).map(|value| value.as_text()).filter(|value| !value.trim().is_empty())
+    item.fields
+        .get(key)
+        .map(|value| value.as_text())
+        .filter(|value| !value.trim().is_empty())
 }
 
 fn push_field(yaml: &mut String, key: &str, value: &str) {
@@ -162,7 +173,10 @@ fn yaml_scalar(value: &str) -> String {
 
 fn hayagriva_type(kind: ItemKind) -> &'static str {
     match kind {
-        ItemKind::JournalArticle | ItemKind::MagazineArticle | ItemKind::NewspaperArticle | ItemKind::ConferencePaper => "Article",
+        ItemKind::JournalArticle
+        | ItemKind::MagazineArticle
+        | ItemKind::NewspaperArticle
+        | ItemKind::ConferencePaper => "Article",
         ItemKind::Book => "Book",
         ItemKind::BookSection => "Chapter",
         ItemKind::Thesis => "Thesis",
@@ -186,13 +200,19 @@ mod tests {
     #[test]
     fn apa_bibliography_contains_core_parts() {
         let mut item = Item::new(LibraryId::new(), ItemKind::JournalArticle);
-        item.set_field("title", "Memory safety in practice").unwrap();
+        item.set_field("title", "Memory safety in practice")
+            .unwrap();
         item.set_field("date", "2024").unwrap();
-        item.set_field("publicationTitle", "Systems Journal").unwrap();
+        item.set_field("publicationTitle", "Systems Journal")
+            .unwrap();
         item.creators.push(Creator::person("Ada", "Lovelace", 0));
         let output = format_bibliography(&[&item], "apa").unwrap();
         assert_eq!(output.len(), 1);
-        assert!(output[0].contains("Memory safety in practice"), "{}", output[0]);
+        assert!(
+            output[0].contains("Memory safety in practice"),
+            "{}",
+            output[0]
+        );
         assert!(output[0].contains("Lovelace"), "{}", output[0]);
         assert!(output[0].contains("2024"), "{}", output[0]);
     }
