@@ -356,11 +356,18 @@ if command -v python3 >/dev/null 2>&1; then
   out=$($BIN --db "$DB" sync --server http://127.0.0.1:18934 --user 1)
   need "$out" "pushed 0 items" "second sync pushes nothing"
   # a fresh database pulls what the first one pushed
-  DB2=$(mktemp /tmp/studium-parity-sync.XXXXXX.db)
+  SYNC_DIR=$(mktemp -d /tmp/studium-parity-sync.XXXXXX)
+  DB2="$SYNC_DIR/fresh.db"
   out=$($BIN --db "$DB2" sync --server http://127.0.0.1:18934 --user 1)
   if grep -qF "pulled 0 items" <<<"$out"; then echo "[parity] FAILED: fresh database pulled nothing" >&2; echo "$out" >&2; exit 1; fi
   need "$out" "Sync complete" "pull cycle runs"
-  rm -f "$DB2" "$DB2-shm" "$DB2-wal"
+  # attachment file payloads upload from the first client and download to the fresh one
+  if [ -d "$SYNC_DIR/synced-files" ] && [ -n "$(ls -A "$SYNC_DIR/synced-files" 2>/dev/null)" ]; then
+    echo "[parity] ok: attachment file payload round-tripped through sync"
+  else
+    echo "[parity] FAILED: no synced attachment files downloaded" >&2; exit 1
+  fi
+  rm -rf "$SYNC_DIR"
   kill "$SYNC_SERVER_PID" 2>/dev/null || true
 fi
 

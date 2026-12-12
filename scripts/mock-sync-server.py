@@ -6,7 +6,7 @@ import json
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-STATE = {"version": 0, "items": {}, "collections": {}, "deletions": []}
+STATE = {"version": 0, "items": {}, "collections": {}, "deletions": [], "files": {}}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -36,7 +36,27 @@ class Handler(BaseHTTPRequestHandler):
             return "collections"
         return None
 
+    def _file_key(self):
+        if "/items/" not in self.path or not self.path.rstrip("/").endswith("/file"):
+            return None
+        middle = self.path.split("/items/", 1)[1]
+        return middle.split("/file", 1)[0]
+
     def do_GET(self):
+        file_key = self._file_key()
+        if file_key is not None:
+            blob = STATE["files"].get(file_key)
+            if blob is None:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(blob)))
+            self.end_headers()
+            self.wfile.write(blob)
+            return
         if "/deleted" in self.path:
             since = self._since()
             out = {"items": [], "collections": [], "searches": [], "tags": []}
@@ -49,6 +69,18 @@ class Handler(BaseHTTPRequestHandler):
         since = self._since()
         objects = [obj for ver, obj in STATE[kind].values() if ver > since]
         self._send(200, objects, STATE["version"])
+
+    def do_PUT(self):
+        file_key = self._file_key()
+        if file_key is None:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        length = int(self.headers.get("Content-Length", 0))
+        STATE["files"][file_key] = self.rfile.read(length)
+        STATE["version"] += 1
+        self._send(200, {}, STATE["version"])
 
     def do_POST(self):
         kind = self._kind()

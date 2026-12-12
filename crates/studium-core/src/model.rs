@@ -474,6 +474,27 @@ pub enum AttachmentLinkMode {
     UrlSnapshot,
 }
 
+impl AttachmentLinkMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ImportedFile => "importedFile",
+            Self::LinkedFile => "linkedFile",
+            Self::EmbeddedImage => "embeddedImage",
+            Self::UrlSnapshot => "urlSnapshot",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "importedFile" => Self::ImportedFile,
+            "linkedFile" => Self::LinkedFile,
+            "embeddedImage" => Self::EmbeddedImage,
+            "urlSnapshot" => Self::UrlSnapshot,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
     pub id: AttachmentId,

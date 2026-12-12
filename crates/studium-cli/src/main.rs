@@ -669,13 +669,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let outcome = studium_sync::sync_cycle(&mut store, &mut transport, library)
                 .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;
             println!(
-                "Sync complete: pushed {} items + {} collections, pulled {} items + {} collections, {} deletions, {} conflicts (server version {})",
+                "Sync complete: pushed {} items + {} collections, pulled {} items + {} collections, {} deletions, {} conflicts, {} files up/{} down (server version {})",
                 outcome.pushed_items,
                 outcome.pushed_collections,
                 outcome.pulled_items,
                 outcome.pulled_collections,
                 outcome.deletions_applied,
                 outcome.conflicts,
+                outcome.files_uploaded,
+                outcome.files_downloaded,
                 outcome.last_version
             );
         }

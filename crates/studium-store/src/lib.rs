@@ -32,6 +32,7 @@ pub enum StoreError {
 
 pub struct Store {
     conn: Connection,
+    db_path: Option<std::path::PathBuf>,
 }
 
 fn attachments_merge_compatible(primary: &Attachment, duplicate: &Attachment) -> bool {
@@ -56,17 +57,35 @@ fn attachments_merge_compatible(primary: &Attachment, duplicate: &Attachment) ->
 
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let conn = Connection::open(path)?;
-        let store = Self { conn };
+        let db_path = path.as_ref().to_path_buf();
+        let conn = Connection::open(&db_path)?;
+        let store = Self {
+            conn,
+            db_path: Some(db_path),
+        };
         store.migrate()?;
         Ok(store)
     }
 
     pub fn in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
-        let store = Self { conn };
+        let store = Self {
+            conn,
+            db_path: None,
+        };
         store.migrate()?;
         Ok(store)
+    }
+
+    /// Directory where attachment payloads downloaded through sync are stored.
+    pub fn files_dir(&self) -> std::path::PathBuf {
+        match &self.db_path {
+            Some(path) => path
+                .parent()
+                .map(|parent| parent.join("synced-files"))
+                .unwrap_or_else(|| std::path::PathBuf::from("synced-files")),
+            None => std::env::temp_dir().join("studium-synced-files"),
+        }
     }
 
     fn migrate(&self) -> Result<()> {
@@ -1566,6 +1585,24 @@ impl Store {
             attachments.push(row?);
         }
         Ok(attachments)
+    }
+
+    /// Insert or replace the attachment row keyed by backing item; sync pulls
+    /// reconstruct rows whose original ids never traveled with the object.
+    pub fn upsert_attachment_from_sync(&self, attachment: &Attachment) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM attachments WHERE item_id = ?1",
+            params![attachment.item_id.to_string()],
+        )?;
+        Self::upsert_attachment_tx(&self.conn, attachment)
+    }
+
+    pub fn update_attachment_path(&self, item_id: ItemId, path: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE attachments SET path = ?1 WHERE item_id = ?2",
+            params![path, item_id.to_string()],
+        )?;
+        Ok(())
     }
 
     pub fn attachment_by_item_id(&self, item_id: ItemId) -> Result<Option<Attachment>> {

@@ -52,6 +52,14 @@ pub trait SyncTransport {
         keys: Vec<String>,
         if_unmodified_since: u64,
     ) -> Result<Vec<String>, SyncError>;
+    /// Upload an attachment file payload keyed by its backing item key.
+    fn upload_file(&mut self, _key: &str, _data: &[u8]) -> Result<(), SyncError> {
+        Ok(())
+    }
+    /// Download an attachment file payload; None when the server has no copy.
+    fn download_file(&mut self, _key: &str) -> Result<Option<Vec<u8>>, SyncError> {
+        Ok(None)
+    }
 }
 
 fn kind_to_api(kind: ItemKind) -> &'static str {
@@ -65,7 +73,7 @@ fn kind_from_api(value: &str) -> ItemKind {
 /// Serialize an item into the protocol's `{key, version, data}` envelope,
 /// carrying parent linkage and note content when the item is a child object.
 pub fn item_to_json(item: &Item, version: u64) -> Value {
-    item_to_json_with_context(item, version, None, None)
+    item_to_json_with_context(item, version, None, None, None)
 }
 
 pub fn item_to_json_with_context(
@@ -73,6 +81,7 @@ pub fn item_to_json_with_context(
     version: u64,
     parent_item: Option<String>,
     note_html: Option<String>,
+    attachment: Option<&studium_core::Attachment>,
 ) -> Value {
     let mut data = Map::new();
     data.insert("key".into(), json!(item.id.to_string()));
@@ -83,6 +92,21 @@ pub fn item_to_json_with_context(
     }
     if let Some(html) = note_html {
         data.insert("note".into(), json!(html));
+    }
+    if let Some(attachment) = attachment {
+        // machine-independent attachment metadata; the absolute path never syncs
+        data.insert("contentType".into(), json!(attachment.content_type));
+        data.insert("linkMode".into(), json!(attachment.link_mode.as_str()));
+        if let Some(hash) = &attachment.content_hash {
+            data.insert("md5".into(), json!(hash));
+        }
+        let file_name = std::path::Path::new(&attachment.path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if !file_name.is_empty() {
+            data.insert("filename".into(), json!(file_name));
+        }
     }
     for (key, value) in &item.fields {
         data.insert(key.clone(), json!(value.as_text()));
@@ -301,6 +325,8 @@ pub struct SyncOutcome {
     /// Keys of objects whose dirty local state was overwritten by the remote copy.
     pub conflict_keys: Vec<String>,
     pub deletions_applied: usize,
+    pub files_uploaded: usize,
+    pub files_downloaded: usize,
     pub last_version: u64,
 }
 
@@ -355,6 +381,47 @@ pub fn sync_cycle(
             .ok()
             .flatten();
         store.upsert_item_from_sync(&item, version)?;
+        if item.kind == ItemKind::Attachment {
+            let data = object.get("data");
+            let text = |field: &str| {
+                data.and_then(|data| data.get(field))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            };
+            let file_name = text("filename").unwrap_or_else(|| "file".to_owned());
+            let key = item.id.to_string();
+            let existing = store.attachment_by_item_id(item.id).ok().flatten();
+            let healthy_path = existing
+                .as_ref()
+                .map(|row| row.path.clone())
+                .filter(|path| std::path::Path::new(path).is_file());
+            let path = healthy_path.unwrap_or_else(|| {
+                store
+                    .files_dir()
+                    .join(format!("{key}-{file_name}"))
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            let attachment = studium_core::Attachment {
+                id: existing
+                    .as_ref()
+                    .map(|row| row.id)
+                    .unwrap_or_else(studium_core::AttachmentId::new),
+                item_id: item.id,
+                parent_item_id: parent_id,
+                link_mode: text("linkMode")
+                    .and_then(|value| studium_core::AttachmentLinkMode::parse(&value))
+                    .unwrap_or(studium_core::AttachmentLinkMode::ImportedFile),
+                content_type: text("contentType")
+                    .unwrap_or_else(|| "application/octet-stream".to_owned()),
+                path,
+                content_hash: text("md5"),
+                title: text("filename")
+                    .or_else(|| item.fields.get("title").map(|value| value.as_text()))
+                    .unwrap_or_else(|| "Attachment".to_owned()),
+            };
+            store.upsert_attachment_from_sync(&attachment)?;
+        }
         if item.kind == ItemKind::Note {
             if let Some(html) = note_html {
                 let plain = strip_html(&html);
@@ -378,6 +445,32 @@ pub fn sync_cycle(
         newest = newest.max(version);
     }
     newest = newest.max(pulled.last_version);
+
+    // download attachment payloads whose local files are absent
+    for object in &pulled.objects {
+        let item = item_from_json(library, object)?;
+        if item.kind != ItemKind::Attachment {
+            continue;
+        }
+        let key = item.id.to_string();
+        let Ok(Some(attachment)) = store.attachment_by_item_id(item.id) else {
+            continue;
+        };
+        let path = std::path::Path::new(&attachment.path);
+        if path.is_file() {
+            continue;
+        }
+        if let Some(bytes) = transport.download_file(&key)? {
+            let target = path.to_path_buf();
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| SyncError::Transport(error.to_string()))?;
+            }
+            std::fs::write(&target, bytes)
+                .map_err(|error| SyncError::Transport(error.to_string()))?;
+            outcome.files_downloaded += 1;
+        }
+    }
 
     // pull collections
     let pulled = transport.get_objects("collection", since)?;
@@ -439,6 +532,18 @@ pub fn sync_cycle(
             .into_iter()
             .map(|note| (note.item_id.to_string(), note.html))
             .collect();
+        let attachment_rows: std::collections::HashMap<String, studium_core::Attachment> =
+            dirty_items
+                .iter()
+                .filter(|item| item.kind == ItemKind::Attachment)
+                .filter_map(|item| {
+                    store
+                        .attachment_by_item_id(item.id)
+                        .ok()
+                        .flatten()
+                        .map(|attachment| (item.id.to_string(), attachment))
+                })
+                .collect();
         let payload: Vec<Value> = dirty_items
             .iter()
             .map(|item| {
@@ -448,6 +553,7 @@ pub fn sync_cycle(
                     0,
                     child_parents.get(&key).cloned(),
                     note_htmls.get(&key).cloned(),
+                    attachment_rows.get(&key).map(|a| a),
                 )
             })
             .collect();
@@ -460,6 +566,25 @@ pub fn sync_cycle(
         outcome.pushed_items = versions.len();
         store.mark_objects_synced("item", &versions)?;
         newest = newest.max(posted.last_version);
+
+        // upload file payloads for pushed attachment items
+        for item in &dirty_items {
+            if item.kind != ItemKind::Attachment {
+                continue;
+            }
+            let key = item.id.to_string();
+            let Ok(Some(attachment)) = store.attachment_by_item_id(item.id) else {
+                continue;
+            };
+            let path = std::path::Path::new(&attachment.path);
+            if !path.is_file() {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(path) {
+                transport.upload_file(&key, &bytes)?;
+                outcome.files_uploaded += 1;
+            }
+        }
     }
 
     // push dirty collections
@@ -677,6 +802,39 @@ impl SyncTransport for HttpTransport {
         }
         Ok(deletions)
     }
+
+    fn upload_file(&mut self, key: &str, data: &[u8]) -> Result<(), SyncError> {
+        let url = format!("{}/users/{}/items/{key}/file", self.base_url, self.user_id);
+        let mut request = ureq::put(&url)
+            .header("Authorization", &format!("Bearer {}", self.api_key))
+            .header("Content-Type", "application/octet-stream");
+        for (name, value) in &self.extra_headers {
+            request = request.header(name, value);
+        }
+        request
+            .send(data)
+            .map_err(|error| SyncError::Transport(error.to_string()))?;
+        Ok(())
+    }
+
+    fn download_file(&mut self, key: &str) -> Result<Option<Vec<u8>>, SyncError> {
+        let url = format!("{}/users/{}/items/{key}/file", self.base_url, self.user_id);
+        let mut request =
+            ureq::get(&url).header("Authorization", &format!("Bearer {}", self.api_key));
+        for (name, value) in &self.extra_headers {
+            request = request.header(name, value);
+        }
+        match request.call() {
+            Ok(mut response) => {
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut response.body_mut().as_reader(), &mut bytes)
+                    .map_err(|error| SyncError::Transport(error.to_string()))?;
+                Ok(Some(bytes))
+            }
+            Err(ureq::Error::StatusCode(404)) => Ok(None),
+            Err(error) => Err(SyncError::Transport(error.to_string())),
+        }
+    }
 }
 
 /// An in-memory server implementing the protocol's semantics: version-numbered
@@ -687,6 +845,7 @@ pub struct MockServer {
     pub items: BTreeMap<String, (u64, Value)>,
     pub collections: BTreeMap<String, (u64, Value)>,
     pub deletions: Vec<(String, String, u64)>,
+    pub files: BTreeMap<String, Vec<u8>>,
     pub version: u64,
 }
 
@@ -785,6 +944,15 @@ impl SyncTransport for std::cell::RefCell<MockServer> {
                 .push((object_type.to_string(), key.clone(), version));
         }
         Ok(keys)
+    }
+
+    fn upload_file(&mut self, key: &str, data: &[u8]) -> Result<(), SyncError> {
+        self.get_mut().files.insert(key.to_string(), data.to_vec());
+        Ok(())
+    }
+
+    fn download_file(&mut self, key: &str) -> Result<Option<Vec<u8>>, SyncError> {
+        Ok(self.get_mut().files.get(key).cloned())
     }
 }
 
@@ -912,6 +1080,70 @@ mod tests {
             Some("A version"),
             "clients converge without data loss"
         );
+    }
+
+    #[test]
+    fn attachment_files_upload_and_download() {
+        let library_a = LibraryId::new();
+        let library_b = LibraryId::new();
+        let mut transport = std::cell::RefCell::new(MockServer::default());
+
+        // client A: paper with a real attachment file on disk
+        let mut store_a = Store::in_memory().unwrap();
+        let parent = paper(library_a, "Attachment carrier");
+        let parent_id = parent.id;
+        store_a.upsert_item(&parent).unwrap();
+        let dir = std::env::temp_dir().join(format!("studium-filesync-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("payload.bin");
+        std::fs::write(&source, b"file-payload-bytes").unwrap();
+        let mut attachment_item = Item::new(library_a, ItemKind::Attachment);
+        attachment_item
+            .set_field("title", "payload.bin".to_string())
+            .unwrap();
+        let attachment_key = attachment_item.id.to_string();
+        let attachment = studium_core::Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: attachment_item.id,
+            parent_item_id: Some(parent_id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "application/octet-stream".to_owned(),
+            path: source.to_string_lossy().into_owned(),
+            content_hash: None,
+            title: "payload.bin".to_owned(),
+        };
+        store_a
+            .apply(studium_core::LibraryCommand::CreateAttachment {
+                parent_item: parent.clone(),
+                attachment_item: attachment_item.clone(),
+                attachment: attachment.clone(),
+            })
+            .unwrap();
+        let pushed = sync_cycle(&mut store_a, &mut transport, library_a).unwrap();
+        assert_eq!(pushed.files_uploaded, 1, "attachment bytes upload");
+        assert_eq!(
+            transport.get_mut().files.get(&attachment_key).map(Vec::len),
+            Some(18),
+            "server holds the payload"
+        );
+
+        // client B: pull delivers the item and downloads the missing file
+        let mut store_b = Store::in_memory().unwrap();
+        let pulled = sync_cycle(&mut store_b, &mut transport, library_b).unwrap();
+        assert_eq!(pulled.files_downloaded, 1, "missing file downloads");
+        let stored = store_b
+            .attachment_by_item_id(attachment_item.id)
+            .unwrap()
+            .expect("attachment row pulled");
+        assert_ne!(
+            stored.path,
+            source.to_string_lossy(),
+            "path rewritten to the local synced copy"
+        );
+        let content = std::fs::read(&stored.path).expect("downloaded file exists");
+        assert_eq!(content, b"file-payload-bytes", "payload round-trips");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
