@@ -79,3 +79,9 @@ A golden image is evidence, not the specification. The structural keys and behav
 - `saved-search-save` — creates or replaces a persisted search.
 - `saved-search-N` — selectable saved-search row; selection applies the stored advanced query.
 - `saved-search-delete` — deletes the selected saved search without touching library items.
+
+## Library trash
+
+- `collection-trash` — sidebar trash row with visible trashed-item count.
+- `restore-selected` — toolbar action shown only while the trash view is active.
+- Trashed rows use the same title/creator/date table geometry as normal library rows.

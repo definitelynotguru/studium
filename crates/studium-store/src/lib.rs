@@ -543,6 +543,21 @@ impl Store {
         Ok(searches)
     }
 
+    pub fn list_trash_items(&self, limit: u32) -> Result<Vec<Item>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM items WHERE deleted = 1 ORDER BY modified_at DESC LIMIT ?1")?;
+        let ids = stmt.query_map(params![limit], |row| row.get::<_, String>(0))?;
+        let mut items = Vec::new();
+        for id in ids {
+            let id = id?;
+            if let Some(item) = self.item(ItemId::parse(&id)?)? {
+                items.push(item);
+            }
+        }
+        Ok(items)
+    }
+
     pub fn list_items(&self, limit: u32) -> Result<Vec<Item>> {
         let mut stmt = self
             .conn

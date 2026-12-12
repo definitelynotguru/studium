@@ -93,6 +93,7 @@ struct State {
     selected_workspace: Option<usize>,
     selected_collection: Option<usize>,
     selected_saved_search: Option<usize>,
+    show_trash: bool,
     filter: TextEdit,
     selected: usize,
     status: String,
@@ -319,6 +320,7 @@ impl State {
             selected_workspace: None,
             selected_collection: None,
             selected_saved_search: None,
+            show_trash: false,
             filter: TextEdit::default(),
             selected: 0,
             status,
@@ -600,6 +602,21 @@ fn library_rows(
         }
     }
     rows
+}
+
+fn trash_rows(items: &[Item], query: &str) -> Vec<LibraryRow> {
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.deleted)
+        .filter(|(_, item)| !matches!(item.kind, ItemKind::Attachment | ItemKind::Annotation))
+        .filter(|(_, item)| item_matches_query(item, query))
+        .map(|(item_index, _)| LibraryRow {
+            item_index,
+            depth: 0,
+            has_children: false,
+        })
+        .collect()
 }
 
 fn append_child_rows(
@@ -1040,6 +1057,7 @@ fn create_library_item(s: &mut State) {
     s.selected = 0;
     s.selected_workspace = None;
     s.selected_saved_search = None;
+    s.show_trash = false;
     s.refresh_graph_context();
     s.status = format!("Created item {item_id}");
 }
@@ -1092,6 +1110,7 @@ fn create_child_note_for_selected(s: &mut State) {
     s.selected_workspace = None;
     s.selected_collection = None;
     s.selected_saved_search = None;
+    s.show_trash = false;
     s.refresh_graph_context();
     s.status = "Created child note".to_owned();
 }
@@ -1120,6 +1139,34 @@ fn trash_selected_item(s: &mut State) {
     }
 }
 
+fn restore_selected_item(s: &mut State) {
+    let Some(item_index) = s
+        .items
+        .get(s.selected)
+        .map(|item| item.id)
+        .and_then(|item_id| s.items.iter().position(|item| item.id == item_id))
+    else {
+        return;
+    };
+    let item_id = s.items[item_index].id;
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library".to_owned();
+        return;
+    };
+    if store
+        .apply(studium_core::LibraryCommand::RestoreItem { item_id })
+        .is_err()
+    {
+        s.status = "Could not restore item".to_owned();
+        return;
+    }
+    s.items[item_index].deleted = false;
+    s.items[item_index].modified_at = studium_core::time::now_iso8601();
+    s.selected = s.selected.saturating_sub(1);
+    s.refresh_graph_context();
+    s.status = "Restored item from trash".to_owned();
+}
+
 fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
@@ -1133,14 +1180,18 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .selected_saved_search
         .and_then(|index| s.saved_searches.get(index))
         .map(|search| &search.query);
-    let visible_rows = library_rows(
-        &s.items,
-        &s.child_links,
-        collection_items,
-        &query,
-        &s.expanded_items,
-        advanced_query,
-    );
+    let visible_rows = if s.show_trash {
+        trash_rows(&s.items, &query)
+    } else {
+        library_rows(
+            &s.items,
+            &s.child_links,
+            collection_items,
+            &query,
+            &s.expanded_items,
+            advanced_query,
+        )
+    };
 
     let search = text_input(&s.filter, type_::BODY)
         .key("search")
@@ -1184,17 +1235,31 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(text("New note").font(type_::LABEL).color(t.text))
         .on_press(|s: &mut State| create_child_note_for_selected(s));
 
-    let trash_button = row()
-        .key("trash-selected")
-        .role("button")
-        .label("Move selected item to trash")
-        .h(32.0)
-        .px(10.0)
-        .center()
-        .radius(radius::SM)
-        .fill(t.control_off)
-        .child(text("Trash").font(type_::LABEL).color(t.text))
-        .on_press(|s: &mut State| trash_selected_item(s));
+    let trash_button = if s.show_trash {
+        row()
+            .key("restore-selected")
+            .role("button")
+            .label("Restore selected item from trash")
+            .h(32.0)
+            .px(10.0)
+            .center()
+            .radius(radius::SM)
+            .fill(t.control_off)
+            .child(text("Restore").font(type_::LABEL).color(t.text))
+            .on_press(|s: &mut State| restore_selected_item(s))
+    } else {
+        row()
+            .key("trash-selected")
+            .role("button")
+            .label("Move selected item to trash")
+            .h(32.0)
+            .px(10.0)
+            .center()
+            .radius(radius::SM)
+            .fill(t.control_off)
+            .child(text("Trash").font(type_::LABEL).color(t.text))
+            .on_press(|s: &mut State| trash_selected_item(s))
+    };
 
     let read_button = row()
         .key("read-selected")
@@ -1267,12 +1332,48 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     s.selected_workspace = None;
                     s.selected_collection = None;
                     s.selected_saved_search = None;
+                    s.show_trash = false;
                 })
                 .child(text("My Library").font(type_::BODY).color(t.text).grow(1.0))
                 .child(
                     text(visible_rows.len().to_string())
                         .font(type_::LABEL)
                         .color(t.text_secondary),
+                ),
+        )
+        .child(
+            row()
+                .key("collection-trash")
+                .role("button")
+                .label("Trash")
+                .w_full()
+                .h(30.0)
+                .px(8.0)
+                .radius(radius::SM)
+                .center_y()
+                .fill(if s.show_trash {
+                    accent.alpha(0.18)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(|s: &mut State| {
+                    s.show_trash = true;
+                    s.selected_workspace = None;
+                    s.selected_collection = None;
+                    s.selected_saved_search = None;
+                    s.selected = 0;
+                })
+                .child(text("Trash").font(type_::BODY).color(t.text).grow(1.0))
+                .child(
+                    text(
+                        s.items
+                            .iter()
+                            .filter(|item| item.deleted)
+                            .count()
+                            .to_string(),
+                    )
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
                 ),
         )
         .child(
@@ -1389,6 +1490,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     s.selected_collection = Some(collection_index);
                     s.selected_saved_search = None;
                     s.selected_workspace = None;
+                    s.show_trash = false;
                     s.selected = 0;
                 })
                 .child(
@@ -1472,6 +1574,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     s.selected_saved_search = Some(search_index);
                     s.selected_collection = None;
                     s.selected_workspace = None;
+                    s.show_trash = false;
                     s.selected = 0;
                 })
                 .child(
@@ -1579,6 +1682,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     }
                     s.selected_workspace = Some(workspace_index);
                     s.selected_collection = None;
+                    s.show_trash = false;
                 })
                 .child(
                     text(workspace.name.clone())
@@ -5555,5 +5659,54 @@ second"
         rt.frame(0.0);
         assert!(rt.find("saved-search-save").is_some());
         assert!(rt.find("saved-search-delete").is_some());
+    }
+
+    #[test]
+    fn trash_view_restores_persisted_item() {
+        let (path, _) = isolated_test_state("trash-restore");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Trash candidate").unwrap();
+        let item_id = item.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.selected = state
+            .items
+            .iter()
+            .position(|item| item.id == item_id)
+            .unwrap();
+        trash_selected_item(&mut state);
+        assert!(state.items[state.selected].deleted);
+        assert_eq!(trash_rows(&state.items, "").len(), 1);
+        state.show_trash = true;
+        state.selected = state
+            .items
+            .iter()
+            .position(|item| item.id == item_id)
+            .unwrap();
+        restore_selected_item(&mut state);
+        let restored_index = state
+            .items
+            .iter()
+            .position(|item| item.id == item_id)
+            .unwrap();
+        assert!(!state.items[restored_index].deleted);
+        let store = Store::open(&path).unwrap();
+        assert!(!store.item(item_id).unwrap().unwrap().deleted);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn trash_row_is_structurally_present() {
+        let state = State::default();
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("collection-trash").is_some());
     }
 }
