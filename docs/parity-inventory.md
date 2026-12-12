@@ -100,11 +100,11 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 
 | Outline | Hierarchical document outlines load asynchronously, render with depth, navigate destinations and reflect the current page | scenario |
 | Thumbnails | Page thumbnails render asynchronously around the active page, cache through the byte-budgeted page cache and navigate on click; complete-document strip virtualization remains inventory | scenario |
-| Annotations | Highlight, underline, ink, text, image and note annotations render and edit at content coordinates | inventory |
-| Annotation inspection | Text-note, highlight and underline annotations list page excerpts or positions, autosave comments, appear as attachment children and delete cleanly | scenario |
+| Annotations | Highlight and underline render at content coordinates, ink strokes draw interactively and persist as PDF-coordinate paths that scale, rotate, repaint and list across the document, and click-placed text notes persist atomically; image and freeform note annotations plus eraser/multi-select editing remain inventory | scenario |
+| Annotation inspection | Text-note, highlight, underline and ink annotations list page excerpts or positions, autosave comments, appear as attachment children and delete cleanly | scenario |
 
 | Annotation sidebar | Document-wide annotations list with text/kind/comment filtering, page-order sorting, current-page visual synchronization and click navigation; alternative sort orders, multi-select and context actions remain inventory | scenario |
-| Colors | Preset annotation colors persist and repaint text-note, highlight and underline visuals; full custom picker/export representation remains inventory | inventory |
+| Colors | Preset annotation colors persist and repaint text-note, highlight, underline and ink visuals; full custom picker/export representation remains inventory | scenario |
 | Split view | Two panes can show different locations or documents with independent zoom/scroll | inventory |
 | State restore | Sidebar state and complete tab/window reader restoration match reference behavior | inventory |
 | Reading position | Last read page, zoom and continuous/single-page mode restore per attachment and persist across navigation | scenario |

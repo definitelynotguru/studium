@@ -2,8 +2,9 @@
 
 use rune::tok::{self, radius, type_};
 use rune::{
-    AppSpec, Color, Cx, El, Key, KeyEvent, Latest, Live, Pixels, PositionedText, ScrollSpec,
-    TextEdit, TextHighlight, Tx, col, el, positioned_text, row, text, text_input,
+    AppSpec, Color, Cx, Drag, El, Key, KeyEvent, Latest, LineCap, Live, Phase, Pixels,
+    PositionedText, ScrollSpec, Shape, TextEdit, TextHighlight, Tx, canvas, col, el,
+    positioned_text, row, text, text_input,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -303,6 +304,13 @@ impl Default for PdfPaneState {
     }
 }
 
+#[derive(Debug, Clone)]
+struct ActiveInkStroke {
+    pane: ReaderPane,
+    page: u32,
+    points: Vec<[f32; 2]>,
+}
+
 struct ReaderState {
     item_id: ItemId,
     attachment_item_id: ItemId,
@@ -324,6 +332,8 @@ struct ReaderState {
     document_matches: BTreeMap<u32, Vec<Range<usize>>>,
     search_error: Option<String>,
     placing_text_annotation: bool,
+    ink_tool_active: bool,
+    active_ink: Option<ActiveInkStroke>,
 }
 
 impl ReaderState {
@@ -349,6 +359,8 @@ impl ReaderState {
             document_matches: BTreeMap::new(),
             search_error: None,
             placing_text_annotation: false,
+            ink_tool_active: false,
+            active_ink: None,
         }
     }
 
@@ -3493,9 +3505,41 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         |s: &mut State| {
             if let Some(reader) = s.reader.as_mut() {
                 reader.placing_text_annotation = !reader.placing_text_annotation;
+                if reader.placing_text_annotation {
+                    reader.ink_tool_active = false;
+                    reader.active_ink = None;
+                }
             }
         },
     );
+    let ink = reader_button(
+        "reader-ink",
+        if reader.ink_tool_active {
+            "Ink on"
+        } else {
+            "Ink"
+        },
+        if reader.ink_tool_active {
+            accent
+        } else {
+            t.control_off
+        },
+        if reader.ink_tool_active {
+            Color::WHITE
+        } else {
+            t.text
+        },
+    )
+    .on_press(|s: &mut State| {
+        if let Some(reader) = s.reader.as_mut() {
+            reader.ink_tool_active = !reader.ink_tool_active;
+            if reader.ink_tool_active {
+                reader.placing_text_annotation = false;
+            } else {
+                reader.active_ink = None;
+            }
+        }
+    });
     let zoom_out = reader_button("reader-zoom-out", "−", t.control_off, t.text).on_press(
         |s: &mut State, tx: &mut Tx| {
             if let Some(reader) = s.reader.as_mut() {
@@ -3634,6 +3678,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(highlight)
         .child(underline)
         .child(text_note)
+        .child(ink)
         .child(zoom_out)
         .child(
             text(format!("{:.0}%", active.zoom.get() * 100.0))
@@ -3663,6 +3708,8 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         format!("{search_match_count} visible matches; press Return for document search")
     } else if reader.placing_text_annotation {
         "Click the PDF page to place a text annotation".to_owned()
+    } else if reader.ink_tool_active {
+        "Drag on the PDF page to draw an ink annotation".to_owned()
     } else if active.loading {
         "Rendering page…".to_owned()
     } else if active.selected_text.is_empty() {
@@ -3863,7 +3910,32 @@ fn continuous_pdf_pane_view(
                             .text_highlight(TextHighlight::new(range, search_highlight_color()));
                     }
                 }
-                layer
+                if reader.ink_tool_active {
+                    let target_key = if is_current {
+                        format!("ink-target-{suffix}")
+                    } else {
+                        format!("ink-target-{suffix}-{page_number}")
+                    };
+                    el().key(target_key)
+                        .w_full()
+                        .h_full()
+                        .selection_enabled(false)
+                        .on_drag(move |s: &mut State, drag, _| {
+                            handle_ink_drag(
+                                s,
+                                pane_kind,
+                                page_number,
+                                page_width,
+                                page_height,
+                                width,
+                                height,
+                                drag,
+                            );
+                        })
+                        .child(layer)
+                } else {
+                    layer
+                }
             });
         if let Some(bitmap) = bitmap {
             page = page.pixels(bitmap);
@@ -3872,6 +3944,28 @@ fn continuous_pdf_pane_view(
                 text(format!("Rendering page {}…", page_number + 1))
                     .font(type_::LABEL)
                     .color(secondary),
+            );
+        }
+        if let Some(shape) = ink_overlay_shape(
+            reader,
+            pane_kind,
+            page_number,
+            &page_annotations,
+            page_width,
+            page_height,
+            width,
+            height,
+        ) {
+            let overlay_key = if is_current {
+                format!("ink-overlay-{suffix}")
+            } else {
+                format!("ink-overlay-{suffix}-{page_number}")
+            };
+            page = page.child(
+                canvas(shape)
+                    .key(overlay_key)
+                    .absolute(0.0, 0.0)
+                    .size(width, height),
             );
         }
         if reader.placing_text_annotation {
@@ -4018,6 +4112,9 @@ fn pdf_pane_view(
     };
     let height = width / ratio.max(0.1);
     let active = reader.active_pane == pane_kind;
+    let current_page_number = pane.page;
+    let current_page_width = pane.page_width;
+    let current_page_height = pane.page_height;
 
     let mut page = el()
         .key(format!("pdf-page-{suffix}"))
@@ -4038,9 +4135,45 @@ fn pdf_pane_view(
             for range in pdf_search_ranges(&pane.page_text, &reader.search.text) {
                 layer = layer.text_highlight(TextHighlight::new(range, search_highlight_color()));
             }
-            layer
+            if reader.ink_tool_active {
+                el().key(format!("ink-target-{suffix}"))
+                    .w_full()
+                    .h_full()
+                    .selection_enabled(false)
+                    .on_drag(move |s: &mut State, drag, _| {
+                        handle_ink_drag(
+                            s,
+                            pane_kind,
+                            current_page_number,
+                            current_page_width,
+                            current_page_height,
+                            width,
+                            height,
+                            drag,
+                        );
+                    })
+                    .child(layer)
+            } else {
+                layer
+            }
         });
-    let current_page_number = pane.page;
+    if let Some(shape) = ink_overlay_shape(
+        reader,
+        pane_kind,
+        pane.page,
+        &pane.annotations,
+        pane.page_width,
+        pane.page_height,
+        width,
+        height,
+    ) {
+        page = page.child(
+            canvas(shape)
+                .key(format!("ink-overlay-{suffix}"))
+                .absolute(0.0, 0.0)
+                .size(width, height),
+        );
+    }
     if reader.placing_text_annotation {
         page = page.child(
             el().key(format!("text-annotation-target-{suffix}"))
@@ -9071,6 +9204,260 @@ fn range_from_position(position: &serde_json::Value) -> Option<Range<usize>> {
     Some(range.first()?.as_u64()? as usize..range.get(1)?.as_u64()? as usize)
 }
 
+fn pdf_point_from_display(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    page_width: f32,
+    page_height: f32,
+) -> [f32; 2] {
+    [
+        (x / width.max(1.0) * page_width).clamp(0.0, page_width),
+        (y / height.max(1.0) * page_height).clamp(0.0, page_height),
+    ]
+}
+
+fn append_ink_point(points: &mut Vec<[f32; 2]>, point: [f32; 2]) {
+    let duplicate = points
+        .last()
+        .is_some_and(|last| (last[0] - point[0]).abs() < 0.1 && (last[1] - point[1]).abs() < 0.1);
+    if !duplicate {
+        points.push(point);
+    }
+}
+
+fn finish_ink_annotation(s: &mut State, pane_kind: ReaderPane, page: u32, points: Vec<[f32; 2]>) {
+    if points.is_empty() {
+        return;
+    }
+    let Some((library_id, attachment_item_id)) = s.reader.as_ref().and_then(|reader| {
+        s.items
+            .iter()
+            .find(|item| item.id == reader.item_id)
+            .map(|item| (item.library_id, reader.attachment_item_id))
+    }) else {
+        return;
+    };
+    let flat_path = points
+        .iter()
+        .flat_map(|point| [point[0], point[1]])
+        .collect::<Vec<_>>();
+    let first = points[0];
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        return;
+    };
+    let mut annotation_item = Item::new(library_id, ItemKind::Annotation);
+    if annotation_item
+        .set_field("title", "Ink annotation")
+        .is_err()
+    {
+        return;
+    }
+    let annotation = Annotation {
+        id: annotation_item.id,
+        attachment_item_id,
+        kind: AnnotationKind::Ink,
+        page_label: (page + 1).to_string(),
+        sort_index: format!("{:05}|{:08.2}|{:08.2}", page + 1, first[1], first[0]),
+        position: serde_json::json!({
+            "page": page,
+            "width": 2.0,
+            "paths": [flat_path],
+        }),
+        text: None,
+        comment: None,
+        color: "#2ea8e5".to_owned(),
+    };
+    let annotation_id = annotation.id;
+    let backing_item = annotation_item.clone();
+    if store
+        .apply(studium_core::LibraryCommand::CreateAnnotation {
+            item: annotation_item,
+            annotation: annotation.clone(),
+        })
+        .is_err()
+    {
+        return;
+    }
+    if let Some(reader) = s.reader.as_mut() {
+        let pane = reader.pane_mut(pane_kind);
+        if pane.page == page {
+            pane.annotations.push(annotation.clone());
+        }
+        upsert_document_annotation(reader, &annotation);
+    }
+    s.items.push(backing_item);
+    s.child_links.push(studium_core::ChildItemLink {
+        child_item_id: annotation_id,
+        parent_item_id: attachment_item_id,
+        kind: studium_core::ChildItemKind::Annotation,
+    });
+    s.annotation_comments
+        .entry(annotation_id)
+        .or_insert_with(|| TextEdit::new(""));
+    s.status = "Ink annotation saved; edit its comment in the sidebar".to_owned();
+}
+
+fn handle_ink_drag(
+    s: &mut State,
+    pane_kind: ReaderPane,
+    page: u32,
+    page_width: f32,
+    page_height: f32,
+    width: f32,
+    height: f32,
+    drag: &mut Drag,
+) {
+    let point = pdf_point_from_display(drag.x, drag.y, width, height, page_width, page_height);
+    let mut finished = None;
+    if let Some(reader) = s.reader.as_mut() {
+        match drag.phase {
+            Phase::Down => {
+                activate_reader_pane(reader, pane_kind);
+                reader.active_ink = Some(ActiveInkStroke {
+                    pane: pane_kind,
+                    page,
+                    points: vec![point],
+                });
+            }
+            Phase::Move => {
+                if let Some(stroke) = reader
+                    .active_ink
+                    .as_mut()
+                    .filter(|stroke| stroke.pane == pane_kind && stroke.page == page)
+                {
+                    append_ink_point(&mut stroke.points, point);
+                }
+            }
+            Phase::Up => {
+                let active_matches = reader
+                    .active_ink
+                    .as_ref()
+                    .is_some_and(|stroke| stroke.pane == pane_kind && stroke.page == page);
+                if drag.cancelled() {
+                    reader.active_ink = None;
+                } else if active_matches {
+                    if let Some(stroke) = reader.active_ink.as_mut() {
+                        append_ink_point(&mut stroke.points, point);
+                    }
+                    finished = reader.active_ink.take().map(|stroke| stroke.points);
+                }
+            }
+        }
+    }
+    if let Some(points) = finished {
+        finish_ink_annotation(s, pane_kind, page, points);
+    }
+}
+
+fn ink_annotation_paths(annotation: &Annotation) -> (f32, Vec<Vec<[f32; 2]>>) {
+    let stroke_width = annotation
+        .position
+        .get("width")
+        .and_then(|value| value.as_f64())
+        .unwrap_or(2.0) as f32;
+    let paths = annotation
+        .position
+        .get("paths")
+        .and_then(|value| value.as_array())
+        .map(|paths| {
+            paths
+                .iter()
+                .filter_map(|path| {
+                    let path = path.as_array()?;
+                    let points = path
+                        .chunks_exact(2)
+                        .filter_map(|point| {
+                            Some([
+                                point.first()?.as_f64()? as f32,
+                                point.get(1)?.as_f64()? as f32,
+                            ])
+                        })
+                        .collect::<Vec<_>>();
+                    (!points.is_empty()).then_some(points)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    (stroke_width, paths)
+}
+
+fn push_ink_path(
+    shape: Shape,
+    points: &[[f32; 2]],
+    stroke_width_pdf: f32,
+    color: Color,
+    page_width: f32,
+    page_height: f32,
+    width: f32,
+    height: f32,
+) -> Shape {
+    let scale_x = width / page_width.max(1.0);
+    let scale_y = height / page_height.max(1.0);
+    let points = points
+        .iter()
+        .map(|point| [point[0] * scale_x, point[1] * scale_y])
+        .collect::<Vec<_>>();
+    let stroke_width = (stroke_width_pdf * scale_x).max(0.5);
+    match points.as_slice() {
+        [] => shape,
+        [point] => shape.line(*point, *point, stroke_width, LineCap::Round, color),
+        _ => shape.stroke(points, stroke_width, color),
+    }
+}
+
+fn ink_overlay_shape(
+    reader: &ReaderState,
+    pane_kind: ReaderPane,
+    page: u32,
+    annotations: &[Annotation],
+    page_width: f32,
+    page_height: f32,
+    width: f32,
+    height: f32,
+) -> Option<Shape> {
+    let mut shape = Shape::new();
+    let mut has_ink = false;
+    for annotation in annotations
+        .iter()
+        .filter(|annotation| annotation.kind == AnnotationKind::Ink)
+    {
+        let (stroke_width, paths) = ink_annotation_paths(annotation);
+        for path in &paths {
+            shape = push_ink_path(
+                shape,
+                path,
+                stroke_width,
+                annotation_color(annotation, 0xff),
+                page_width,
+                page_height,
+                width,
+                height,
+            );
+            has_ink = true;
+        }
+    }
+    if let Some(stroke) = reader
+        .active_ink
+        .as_ref()
+        .filter(|stroke| stroke.pane == pane_kind && stroke.page == page)
+    {
+        shape = push_ink_path(
+            shape,
+            &stroke.points,
+            2.0,
+            Color::srgba(0x2ea8e5ff),
+            page_width,
+            page_height,
+            width,
+            height,
+        );
+        has_ink = true;
+    }
+    has_ink.then_some(shape)
+}
+
 fn create_text_annotation_at(
     s: &mut State,
     pane_kind: ReaderPane,
@@ -9477,6 +9864,32 @@ fn rotate_annotation_position(
             object.insert("x".to_owned(), serde_json::json!(x));
             object.insert("y".to_owned(), serde_json::json!(y));
         }
+        if let Some(paths) = object
+            .get("paths")
+            .and_then(|value| value.as_array())
+            .cloned()
+        {
+            let rotated_paths = paths
+                .iter()
+                .filter_map(|path| {
+                    let path = path.as_array()?;
+                    let mut rotated_path = Vec::with_capacity(path.len());
+                    for point in path.chunks_exact(2) {
+                        let (x, y) = rotate_display_point_clockwise(
+                            point[0].as_f64()? as f32,
+                            point[1].as_f64()? as f32,
+                            page_width,
+                            page_height,
+                            degrees,
+                        );
+                        rotated_path.push(serde_json::json!(x));
+                        rotated_path.push(serde_json::json!(y));
+                    }
+                    Some(serde_json::Value::Array(rotated_path))
+                })
+                .collect::<Vec<_>>();
+            object.insert("paths".to_owned(), serde_json::json!(rotated_paths));
+        }
         if let Some(rects) = object
             .get("rects")
             .and_then(|value| value.as_array())
@@ -9824,6 +10237,10 @@ fn handle_reader_key(s: &mut State, key: &Key) -> bool {
             if let Some(reader) = s.reader.as_mut() {
                 if reader.placing_text_annotation {
                     reader.placing_text_annotation = false;
+                } else if reader.active_ink.is_some() {
+                    reader.active_ink = None;
+                } else if reader.ink_tool_active {
+                    reader.ink_tool_active = false;
                 } else {
                     return false;
                 }
@@ -11439,6 +11856,121 @@ second"
         assert_eq!(rect[1].as_f64().unwrap(), 10.0);
         assert_eq!(rect[2].as_f64().unwrap(), 10.0);
         assert_eq!(rect[3].as_f64().unwrap(), 30.0);
+    }
+
+    #[test]
+    fn text_annotation_click_persists_pdf_coordinate_annotation() {
+        let (path, mut state) = isolated_test_state("text-note-click");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let item_id = item.id;
+        let attachment_item_id = ItemId::new();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+            let mut attachment = Item::new(library, ItemKind::Attachment);
+            attachment.id = attachment_item_id;
+            store.upsert_item(&attachment).unwrap();
+        }
+        state.items = vec![item];
+        let mut reader = ReaderState::new(item_id, attachment_item_id, PathBuf::from("paper.pdf"));
+        reader.scroll_mode = ReaderScrollMode::Paginated;
+        reader.primary.page_count = 1;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        reader.primary.loading = false;
+        reader.placing_text_annotation = true;
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let target = rt
+            .find("text-annotation-target-primary")
+            .expect("text annotation target");
+        rt.pointer_down(target.0, target.1);
+        rt.pointer_up(target.0, target.1);
+        rt.frame(1.0 / 60.0);
+
+        let store = Store::open(&path).unwrap();
+        let annotations = store
+            .annotations_for_attachment(attachment_item_id)
+            .unwrap();
+        assert_eq!(annotations.len(), 1);
+        assert_eq!(annotations[0].kind, AnnotationKind::Text);
+        assert!(annotations[0].position["x"].as_f64().unwrap() > 0.0);
+        assert!(annotations[0].position["y"].as_f64().unwrap() > 0.0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ink_tool_drag_persists_pdf_coordinate_annotation() {
+        let (path, mut state) = isolated_test_state("ink-drag");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let item_id = item.id;
+        let attachment_item_id = ItemId::new();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+            let mut attachment = Item::new(library, ItemKind::Attachment);
+            attachment.id = attachment_item_id;
+            store.upsert_item(&attachment).unwrap();
+        }
+        state.items = vec![item];
+        let mut reader = ReaderState::new(item_id, attachment_item_id, PathBuf::from("paper.pdf"));
+        reader.primary.page_count = 1;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        reader.primary.loading = false;
+        reader.ink_tool_active = true;
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("reader-ink").is_some());
+        let target = rt.find("ink-target-primary").expect("ink target");
+        rt.pointer_down(target.0, target.1);
+        rt.pointer_move(target.0 + 36.0, target.1 + 18.0);
+        rt.pointer_up(target.0 + 36.0, target.1 + 18.0);
+        rt.frame(1.0 / 60.0);
+
+        assert!(rt.find("ink-overlay-primary").is_some());
+
+        let store = Store::open(&path).unwrap();
+        let annotations = store
+            .annotations_for_attachment(attachment_item_id)
+            .unwrap();
+        assert_eq!(annotations.len(), 1);
+        assert_eq!(annotations[0].kind, AnnotationKind::Ink);
+        let paths = annotations[0].position["paths"].as_array().unwrap();
+        let stroke_path = paths[0].as_array().unwrap();
+        assert_eq!(stroke_path.len(), 4);
+        assert!(stroke_path[0].as_f64().unwrap() < stroke_path[2].as_f64().unwrap());
+        assert!(stroke_path[1].as_f64().unwrap() < stroke_path[3].as_f64().unwrap());
+        assert_eq!(annotations[0].position["width"].as_f64().unwrap(), 2.0);
+        assert!(rt.state.status.contains("Ink"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn clockwise_rotation_transforms_ink_paths() {
+        let position = serde_json::json!({
+            "page": 0,
+            "width": 2.0,
+            "paths": [[10.0, 20.0, 40.0, 30.0]]
+        });
+        let rotated = rotate_annotation_position(&position, 90, 100.0, 200.0);
+        let stroke_path = rotated["paths"][0].as_array().unwrap();
+        assert_eq!(stroke_path[0].as_f64().unwrap(), 180.0);
+        assert_eq!(stroke_path[1].as_f64().unwrap(), 10.0);
+        assert_eq!(stroke_path[2].as_f64().unwrap(), 170.0);
+        assert_eq!(stroke_path[3].as_f64().unwrap(), 40.0);
     }
 
     #[test]
