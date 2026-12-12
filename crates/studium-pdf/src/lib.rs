@@ -76,6 +76,7 @@ pub trait PdfEngine {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct RenderKey {
     path: String,
+    modified_epoch: u64,
     page: u32,
     target_width: u32,
 }
@@ -160,8 +161,15 @@ impl PageImageCache {
 }
 
 fn render_key(path: &Path, page: u32, target_width: u32) -> RenderKey {
+    let modified_epoch = std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
     RenderKey {
         path: path.to_string_lossy().into_owned(),
+        modified_epoch,
         page,
         target_width,
     }
@@ -191,11 +199,19 @@ impl Default for PdfRenderService {
 }
 
 impl PdfRenderService {
+    pub const DEFAULT_CACHE_BYTES: usize = 128 * 1024 * 1024;
+
     pub fn new(worker_count: usize) -> Self {
+        Self::with_cache(worker_count, Self::DEFAULT_CACHE_BYTES)
+    }
+
+    pub fn with_cache(worker_count: usize, cache_bytes: usize) -> Self {
         let (sender, receiver) = mpsc::channel::<RenderJob>();
         let receiver = Arc::new(std::sync::Mutex::new(receiver));
+        let cache = Arc::new(std::sync::Mutex::new(PageImageCache::new(cache_bytes)));
         for worker in 0..worker_count.max(1) {
             let receiver = Arc::clone(&receiver);
+            let cache = Arc::clone(&cache);
             thread::Builder::new()
                 .name(format!("studium-pdf-render-{worker}"))
                 .spawn(move || {
@@ -209,7 +225,28 @@ impl PdfRenderService {
                         if job.cancelled.load(Ordering::Relaxed) {
                             continue;
                         }
-                        let result = engine.render_page(&job.path, job.page, job.target_width);
+                        let cached = cache
+                            .lock()
+                            .ok()
+                            .and_then(|mut cache| cache.get(&job.path, job.page, job.target_width));
+                        let result = match cached {
+                            Some(image) => Ok(image),
+                            None => {
+                                let result =
+                                    engine.render_page(&job.path, job.page, job.target_width);
+                                if let Ok(image) = &result {
+                                    if let Ok(mut cache) = cache.lock() {
+                                        cache.insert(
+                                            &job.path,
+                                            job.page,
+                                            job.target_width,
+                                            image.clone(),
+                                        );
+                                    }
+                                }
+                                result
+                            }
+                        };
                         if !job.cancelled.load(Ordering::Relaxed) {
                             let _ = job.reply.send(result);
                         }

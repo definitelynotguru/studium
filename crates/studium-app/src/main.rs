@@ -7,8 +7,9 @@ use rune::{
 };
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 use studium_core::{Annotation, AnnotationKind, Item, ItemId, ItemKind};
-use studium_pdf::{PdfEngine, PdfPageImage, PdfTextGlyph, PdfiumEngine};
+use studium_pdf::{PageImageCache, PdfEngine, PdfPageImage, PdfTextGlyph, PdfiumEngine};
 use studium_store::Store;
 
 const PDF_RENDER_WIDTH: u32 = 1400;
@@ -705,6 +706,31 @@ fn request_pdf_page(s: &mut State) {
     });
 }
 
+static PDF_PAGE_CACHE: OnceLock<Mutex<PageImageCache>> = OnceLock::new();
+const PDF_PAGE_CACHE_BYTES: usize = 128 * 1024 * 1024;
+
+fn render_page_cached(
+    engine: &mut impl PdfEngine,
+    path: &PathBuf,
+    page: u32,
+    target_width: u32,
+) -> studium_pdf::Result<PdfPageImage> {
+    let cache =
+        PDF_PAGE_CACHE.get_or_init(|| Mutex::new(PageImageCache::new(PDF_PAGE_CACHE_BYTES)));
+    if let Some(image) = cache
+        .lock()
+        .ok()
+        .and_then(|mut cache| cache.get(path, page, target_width))
+    {
+        return Ok(image);
+    }
+    let image = engine.render_page(path, page, target_width)?;
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(path, page, target_width, image.clone());
+    }
+    Ok(image)
+}
+
 fn load_pdf_page(path: PathBuf, page: u32, item_id: ItemId) -> Result<LoadedPdfPage, String> {
     let mut engine = PdfiumEngine;
     let page_count = engine
@@ -714,8 +740,7 @@ fn load_pdf_page(path: PathBuf, page: u32, item_id: ItemId) -> Result<LoadedPdfP
     let size = engine
         .page_size(&path, page)
         .map_err(|error| error.to_string())?;
-    let image = engine
-        .render_page(&path, page, PDF_RENDER_WIDTH)
+    let image = render_page_cached(&mut engine, &path, page, PDF_RENDER_WIDTH)
         .map_err(|error| error.to_string())?;
     let glyphs = engine
         .extract_text_positions(&path, page)
