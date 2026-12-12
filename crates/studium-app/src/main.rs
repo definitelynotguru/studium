@@ -2,8 +2,8 @@
 
 use rune::tok::{self, radius, type_};
 use rune::{
-    AppSpec, Color, Cx, El, Latest, Live, Pixels, PositionedText, ScrollSpec, TextEdit,
-    TextHighlight, Tx, col, el, positioned_text, row, text, text_input,
+    AppSpec, Color, Cx, El, Key, KeyEvent, Latest, Live, Pixels, PositionedText, ScrollSpec,
+    TextEdit, TextHighlight, Tx, col, el, positioned_text, row, text, text_input,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -6975,11 +6975,67 @@ fn apply_pdf_result(
     true
 }
 
+fn handle_reader_key(s: &mut State, key: &Key) -> bool {
+    if s.reader.is_none() {
+        return false;
+    }
+    match key {
+        Key::Left | Key::PageUp => change_reader_page(s, -1),
+        Key::Right | Key::PageDown => change_reader_page(s, 1),
+        Key::Home => go_to_reader_page(s, 0),
+        Key::End => {
+            let last = s
+                .reader
+                .as_ref()
+                .and_then(|reader| reader.active().page_count.checked_sub(1));
+            if let Some(last) = last {
+                go_to_reader_page(s, last);
+            }
+        }
+        Key::Command('=') | Key::Command('+') => {
+            if let Some(reader) = s.reader.as_mut() {
+                let pane = reader.active_mut();
+                pane.zoom.set((pane.zoom.get() + 0.25).min(4.0));
+            }
+            persist_reader_view_state(s);
+        }
+        Key::Command('-') => {
+            if let Some(reader) = s.reader.as_mut() {
+                let pane = reader.active_mut();
+                pane.zoom.set((pane.zoom.get() - 0.25).max(0.5));
+            }
+            persist_reader_view_state(s);
+        }
+        Key::Command('0') => {
+            if let Some(reader) = s.reader.as_mut() {
+                reader.active_mut().zoom.set(1.0);
+            }
+            persist_reader_view_state(s);
+        }
+        Key::Escape => {
+            if let Some(reader) = s.reader.as_mut() {
+                if reader.placing_text_annotation {
+                    reader.placing_text_annotation = false;
+                } else {
+                    return false;
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn on_key(s: &mut State, event: &KeyEvent, _: &mut Tx) -> bool {
+    handle_reader_key(s, &event.key)
+}
+
 fn main() {
     rune::run(AppSpec::<State> {
         scenes: &[("default", |_| {})],
         setup: Some(setup),
         poll: Some(poll),
+        on_key: Some(on_key),
         ..AppSpec::new("Studium", (1180.0, 760.0), State::default, view)
     });
 }
@@ -7917,6 +7973,29 @@ second"
         let reader = state.reader.as_ref().unwrap();
         assert_eq!(reader.primary.page, 1);
         assert!(reader.primary.loading);
+    }
+
+    #[test]
+    fn reader_keyboard_navigation_and_zoom_shortcuts_update_active_pane() {
+        let mut state = State::default();
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.primary.page_count = 4;
+        state.reader = Some(reader);
+        assert!(handle_reader_key(&mut state, &Key::Right));
+        assert_eq!(state.reader.as_ref().unwrap().primary.page, 1);
+        assert!(handle_reader_key(&mut state, &Key::End));
+        assert_eq!(state.reader.as_ref().unwrap().primary.page, 3);
+        assert!(handle_reader_key(&mut state, &Key::Home));
+        assert_eq!(state.reader.as_ref().unwrap().primary.page, 0);
+        assert!(handle_reader_key(&mut state, &Key::Command('+')));
+        assert_eq!(state.reader.as_ref().unwrap().primary.zoom.get(), 1.25);
+        assert!(handle_reader_key(&mut state, &Key::Command('0')));
+        assert_eq!(state.reader.as_ref().unwrap().primary.zoom.get(), 1.0);
+        state.reader.as_mut().unwrap().placing_text_annotation = true;
+        assert!(handle_reader_key(&mut state, &Key::Escape));
+        assert!(!state.reader.as_ref().unwrap().placing_text_annotation);
+        state.reader = None;
+        assert!(!handle_reader_key(&mut state, &Key::Right));
     }
 
     #[test]

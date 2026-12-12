@@ -85,6 +85,7 @@ Behavioral fixtures extending this baseline:
 - `pdfium_extracts_hierarchical_outline_destinations` verifies real outline titles, nesting and page destinations
 - `pdf_outline_results_populate_sidebar_model_and_navigate_active_pane` verifies outline application and destination navigation
 - the same reader model test verifies asynchronous thumbnail bitmaps enter state and navigate pages
+- `reader_keyboard_navigation_and_zoom_shortcuts_update_active_pane` verifies keyboard page navigation, zoom shortcuts, actual-size reset and annotation-placement cancellation
 
 ## Golden-image policy
 
