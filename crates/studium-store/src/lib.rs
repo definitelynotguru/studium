@@ -6,8 +6,8 @@ use std::path::Path;
 use studium_core::{
     Annotation, AnnotationKind, Attachment, AttachmentId, AttachmentLinkMode, Collection,
     CollectionId, CreatorName, CreatorRole, ExternalWork, GraphEdge, Item, ItemId, ItemKind,
-    LibraryEvent, LibraryId, MetadataValue, Note, Provenance, RelationshipKind, Workspace,
-    normalize_text,
+    LibraryCommand, LibraryEvent, LibraryId, MetadataValue, Note, Provenance, RelationshipKind,
+    Workspace, normalize_text,
 };
 use thiserror::Error;
 
@@ -21,6 +21,8 @@ pub enum StoreError {
     Domain(#[from] studium_core::Error),
     #[error("invalid persisted enum value `{0}`")]
     InvalidEnum(String),
+    #[error("item `{0}` does not exist")]
+    MissingItem(String),
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -70,6 +72,89 @@ impl Store {
             params![id.to_string(), name],
         )?;
         Ok(id)
+    }
+
+    /// Apply the shared typed command surface used by the CLI, native UI, tests,
+    /// local API, and future sync engine.
+    pub fn apply(&mut self, command: LibraryCommand) -> Result<LibraryEvent> {
+        match command {
+            LibraryCommand::CreateItem { item } => self.upsert_item(&item),
+            LibraryCommand::UpdateItemFields { item_id, fields } => {
+                let Some(mut item) = self.item(item_id)? else {
+                    return Err(StoreError::MissingItem(item_id.to_string()));
+                };
+                for (key, value) in fields {
+                    item.set_field(key, value.as_text())?;
+                }
+                item.modified_at = studium_core::time::now_iso8601();
+                self.upsert_item(&item)?;
+                Ok(LibraryEvent::ItemUpdated { item_id })
+            }
+            LibraryCommand::AddTag { item_id, tag } => {
+                let Some(mut item) = self.item(item_id)? else {
+                    return Err(StoreError::MissingItem(item_id.to_string()));
+                };
+                item.add_tag(tag)?;
+                item.modified_at = studium_core::time::now_iso8601();
+                self.upsert_item(&item)?;
+                Ok(LibraryEvent::ItemUpdated { item_id })
+            }
+            LibraryCommand::RemoveTag { item_id, tag } => {
+                let Some(mut item) = self.item(item_id)? else {
+                    return Err(StoreError::MissingItem(item_id.to_string()));
+                };
+                item.tags.remove(&tag);
+                item.modified_at = studium_core::time::now_iso8601();
+                self.upsert_item(&item)?;
+                Ok(LibraryEvent::ItemUpdated { item_id })
+            }
+            LibraryCommand::MoveItemToCollection {
+                item_id,
+                collection_id,
+            } => {
+                self.add_item_to_collection(collection_id, item_id)?;
+                Ok(LibraryEvent::CollectionMembershipChanged {
+                    collection_id,
+                    item_id,
+                })
+            }
+            LibraryCommand::RemoveItemFromCollection {
+                item_id,
+                collection_id,
+            } => {
+                self.remove_item_from_collection(collection_id, item_id)?;
+                Ok(LibraryEvent::CollectionMembershipChanged {
+                    collection_id,
+                    item_id,
+                })
+            }
+            LibraryCommand::AddGraphEdge { edge } => {
+                let event = LibraryEvent::GraphEdgeAdded {
+                    source: edge.source,
+                    target: edge.target,
+                };
+                self.add_graph_edge(&edge)?;
+                Ok(event)
+            }
+            LibraryCommand::TrashItem { item_id } => {
+                let Some(mut item) = self.item(item_id)? else {
+                    return Err(StoreError::MissingItem(item_id.to_string()));
+                };
+                item.deleted = true;
+                item.modified_at = studium_core::time::now_iso8601();
+                self.upsert_item(&item)?;
+                Ok(LibraryEvent::ItemTrashed { item_id })
+            }
+            LibraryCommand::RestoreItem { item_id } => {
+                let Some(mut item) = self.item(item_id)? else {
+                    return Err(StoreError::MissingItem(item_id.to_string()));
+                };
+                item.deleted = false;
+                item.modified_at = studium_core::time::now_iso8601();
+                self.upsert_item(&item)?;
+                Ok(LibraryEvent::ItemRestored { item_id })
+            }
+        }
     }
 
     pub fn upsert_item(&mut self, item: &Item) -> Result<LibraryEvent> {
@@ -1227,5 +1312,39 @@ mod tests {
             store.item(item.id).unwrap().unwrap().kind,
             ItemKind::JournalArticle
         );
+    }
+
+    #[test]
+    fn shared_command_surface_mutates_items_and_trash_state() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("test").unwrap();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Command surface").unwrap();
+        store
+            .apply(LibraryCommand::CreateItem { item: item.clone() })
+            .unwrap();
+        store
+            .apply(LibraryCommand::UpdateItemFields {
+                item_id: item.id,
+                fields: [("date".to_owned(), MetadataValue::Text("2024".into()))]
+                    .into_iter()
+                    .collect(),
+            })
+            .unwrap();
+        store
+            .apply(LibraryCommand::AddTag {
+                item_id: item.id,
+                tag: "rust".into(),
+            })
+            .unwrap();
+        assert!(store.item(item.id).unwrap().unwrap().tags.contains("rust"));
+        store
+            .apply(LibraryCommand::TrashItem { item_id: item.id })
+            .unwrap();
+        assert!(store.search("Command", 10).unwrap().is_empty());
+        store
+            .apply(LibraryCommand::RestoreItem { item_id: item.id })
+            .unwrap();
+        assert_eq!(store.search("Command", 10).unwrap().len(), 1);
     }
 }

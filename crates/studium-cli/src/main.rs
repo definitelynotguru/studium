@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use studium_cite::format_bibliography;
 use studium_core::{
     Attachment, AttachmentId, AttachmentLinkMode, Creator, CreatorName, CreatorRole, Hypothesis,
-    Item, ItemId, ItemKind, LibraryId, Note, NoteId, ReadingQueueEntry, ReadingStatus,
-    ResearchQuestion, Workspace, WorkspaceId,
+    Item, ItemId, ItemKind, LibraryCommand, LibraryId, MetadataValue, Note, NoteId,
+    ReadingQueueEntry, ReadingStatus, ResearchQuestion, Workspace, WorkspaceId,
 };
 use studium_graph::{KnowledgeGraph, OpenAlexClient, WorkEnrichmentProvider};
 use studium_pdf::{PdfEngine, PdfiumEngine};
@@ -379,7 +379,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ItemCommands::Create { kind, title } => {
                 let mut item = Item::new(library, ItemKind::parse(&kind)?);
                 item.set_field("title", title)?;
-                store.upsert_item(&item)?;
+                store.apply(LibraryCommand::CreateItem { item: item.clone() })?;
                 println!("{}\t{}", item.id, item.title());
             }
             ItemCommands::Show { item_id, json } => {
@@ -395,11 +395,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 key,
                 value,
             } => {
-                let mut item = load_item(&store, &item_id)?;
-                item.set_field(key, value)?;
-                touch(&mut item);
-                store.upsert_item(&item)?;
-                println!("updated\t{}", item.id);
+                let item_id = ItemId::parse(&item_id)?;
+                store.apply(LibraryCommand::UpdateItemFields {
+                    item_id,
+                    fields: [(key, MetadataValue::Text(value))].into_iter().collect(),
+                })?;
+                println!("updated\t{}", item_id);
             }
             ItemCommands::CreatorAdd {
                 item_id,
@@ -434,32 +435,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("updated\t{}", item.id);
             }
             ItemCommands::TagAdd { item_id, tag } => {
-                let mut item = load_item(&store, &item_id)?;
-                item.add_tag(tag)?;
-                touch(&mut item);
-                store.upsert_item(&item)?;
-                println!("updated\t{}", item.id);
+                let item_id = ItemId::parse(&item_id)?;
+                store.apply(LibraryCommand::AddTag { item_id, tag })?;
+                println!("updated\t{}", item_id);
             }
             ItemCommands::TagRemove { item_id, tag } => {
-                let mut item = load_item(&store, &item_id)?;
-                item.tags.remove(&tag);
-                touch(&mut item);
-                store.upsert_item(&item)?;
-                println!("updated\t{}", item.id);
+                let item_id = ItemId::parse(&item_id)?;
+                store.apply(LibraryCommand::RemoveTag { item_id, tag })?;
+                println!("updated\t{}", item_id);
             }
             ItemCommands::Trash { item_id } => {
-                let mut item = load_item(&store, &item_id)?;
-                item.deleted = true;
-                touch(&mut item);
-                store.upsert_item(&item)?;
-                println!("trashed\t{}", item.id);
+                let item_id = ItemId::parse(&item_id)?;
+                store.apply(LibraryCommand::TrashItem { item_id })?;
+                println!("trashed\t{}", item_id);
             }
             ItemCommands::Restore { item_id } => {
-                let mut item = load_item(&store, &item_id)?;
-                item.deleted = false;
-                touch(&mut item);
-                store.upsert_item(&item)?;
-                println!("restored\t{}", item.id);
+                let item_id = ItemId::parse(&item_id)?;
+                store.apply(LibraryCommand::RestoreItem { item_id })?;
+                println!("restored\t{}", item_id);
             }
             ItemCommands::Attachments { item_id } => {
                 for attachment in store.attachments_for_item(ItemId::parse(&item_id)?)? {
@@ -644,20 +637,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 collection_id,
                 item_id,
             } => {
-                store.add_item_to_collection(
-                    studium_core::CollectionId::parse(&collection_id)?,
-                    ItemId::parse(&item_id)?,
-                )?;
+                store.apply(LibraryCommand::MoveItemToCollection {
+                    collection_id: studium_core::CollectionId::parse(&collection_id)?,
+                    item_id: ItemId::parse(&item_id)?,
+                })?;
                 println!("added");
             }
             CollectionCommands::Remove {
                 collection_id,
                 item_id,
             } => {
-                store.remove_item_from_collection(
-                    studium_core::CollectionId::parse(&collection_id)?,
-                    ItemId::parse(&item_id)?,
-                )?;
+                store.apply(LibraryCommand::RemoveItemFromCollection {
+                    collection_id: studium_core::CollectionId::parse(&collection_id)?,
+                    item_id: ItemId::parse(&item_id)?,
+                })?;
                 println!("removed");
             }
             CollectionCommands::Items { collection_id } => {
