@@ -27,9 +27,10 @@ Implemented by `reader_shell_has_navigation_and_positioned_text_layer` in `crate
 
 Required surfaces:
 
-- `reader-toolbar`: navigation and annotation toolbar
+- `reader-toolbar`: navigation, split-screen, and annotation toolbar
 - `pdf-page`: bitmap page surface
-- `pdf-text-layer`: selectable positioned-text layer aligned with the bitmap
+- `pdf-text-layer-primary` / `pdf-text-layer-secondary`: selectable positioned-text layers aligned with each bitmap pane
+- `pdf-pane-primary` / `pdf-pane-secondary`: independently focused split-screen page panes
 - `reader-status`: loading/selection/status feedback
 
 Behavioral fixtures extending this baseline:

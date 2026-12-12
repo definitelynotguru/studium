@@ -27,7 +27,8 @@ struct State {
     selected: usize,
     status: String,
     reader: Option<ReaderState>,
-    pdf_results: Latest<Result<LoadedPdfPage, String>>,
+    primary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
+    secondary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
     graph_nodes: Vec<GraphNodeView>,
     selected_attachments: Vec<Attachment>,
     selected_notes: Vec<Note>,
@@ -40,10 +41,22 @@ struct GraphNodeView {
     external: bool,
 }
 
-struct ReaderState {
-    item_id: ItemId,
-    attachment_item_id: ItemId,
-    path: PathBuf,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReaderPane {
+    Primary,
+    Secondary,
+}
+
+impl ReaderPane {
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::Secondary => "secondary",
+        }
+    }
+}
+
+struct PdfPaneState {
     page: u32,
     page_count: u32,
     page_width: f32,
@@ -61,12 +74,9 @@ struct ReaderState {
     error: Option<String>,
 }
 
-impl ReaderState {
-    fn new(item_id: ItemId, attachment_item_id: ItemId, path: PathBuf) -> Self {
+impl Default for PdfPaneState {
+    fn default() -> Self {
         Self {
-            item_id,
-            attachment_item_id,
-            path,
             page: 0,
             page_count: 0,
             page_width: 612.0,
@@ -86,8 +96,53 @@ impl ReaderState {
     }
 }
 
+struct ReaderState {
+    item_id: ItemId,
+    attachment_item_id: ItemId,
+    path: PathBuf,
+    primary: PdfPaneState,
+    secondary: Option<Box<PdfPaneState>>,
+    active_pane: ReaderPane,
+}
+
+impl ReaderState {
+    fn new(item_id: ItemId, attachment_item_id: ItemId, path: PathBuf) -> Self {
+        Self {
+            item_id,
+            attachment_item_id,
+            path,
+            primary: PdfPaneState::default(),
+            secondary: None,
+            active_pane: ReaderPane::Primary,
+        }
+    }
+
+    fn pane(&self, pane: ReaderPane) -> &PdfPaneState {
+        match pane {
+            ReaderPane::Primary => &self.primary,
+            ReaderPane::Secondary => self.secondary.as_deref().unwrap_or(&self.primary),
+        }
+    }
+
+    fn pane_mut(&mut self, pane: ReaderPane) -> &mut PdfPaneState {
+        match pane {
+            ReaderPane::Primary => &mut self.primary,
+            ReaderPane::Secondary => self.secondary.as_deref_mut().unwrap_or(&mut self.primary),
+        }
+    }
+
+    fn active(&self) -> &PdfPaneState {
+        self.pane(self.active_pane)
+    }
+
+    fn active_mut(&mut self) -> &mut PdfPaneState {
+        self.pane_mut(self.active_pane)
+    }
+}
+
 struct LoadedPdfPage {
     item_id: ItemId,
+    pane: ReaderPane,
     page: u32,
     page_count: u32,
     page_width: f32,
@@ -144,7 +199,8 @@ impl State {
             selected: 0,
             status,
             reader: None,
-            pdf_results: Latest::default(),
+            primary_pdf_results: Latest::default(),
+            secondary_pdf_results: Latest::default(),
             graph_nodes: Vec::new(),
             selected_attachments: Vec::new(),
             selected_notes: Vec::new(),
@@ -601,39 +657,49 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
     let Some(reader) = s.reader.as_ref() else {
         return el().w_full().h_full();
     };
+    let active = reader.active();
+    let split = reader.secondary.is_some();
 
     let back =
         reader_button("reader-back", "Library", accent, Color::WHITE).on_press(|s: &mut State| {
-            s.pdf_results.cancel();
+            s.primary_pdf_results.cancel();
+            s.secondary_pdf_results.cancel();
             s.reader = None;
         });
-    let previous = reader_button("reader-previous", "Previous", t.control_off, t.text).on_press(
-        |s: &mut State| {
-            if let Some(reader) = s.reader.as_mut() {
-                if reader.page > 0 {
-                    reader.page -= 1;
-                    reader.loading = true;
-                    reader.error = None;
-                    reader.selection_range = None;
-                    reader.selected_text.clear();
-                    request_pdf_page(s);
-                }
+    let previous = reader_button("reader-previous", "Previous", t.control_off, t.text)
+        .on_press(|s: &mut State| change_reader_page(s, -1));
+    let next = reader_button("reader-next", "Next", t.control_off, t.text)
+        .on_press(|s: &mut State| change_reader_page(s, 1));
+    let split_button = reader_button(
+        "reader-split",
+        if split { "Join" } else { "Split" },
+        t.control_off,
+        t.text,
+    )
+    .on_press(|s: &mut State| {
+        let mut request_secondary = false;
+        if let Some(reader) = s.reader.as_mut() {
+            if reader.secondary.is_some() {
+                reader.secondary = None;
+                reader.active_pane = ReaderPane::Primary;
+                s.secondary_pdf_results.cancel();
+            } else {
+                let mut secondary = PdfPaneState::default();
+                secondary.page = if reader.primary.page_count > 1 {
+                    (reader.primary.page + 1).min(reader.primary.page_count - 1)
+                } else {
+                    reader.primary.page
+                };
+                secondary.page_count = reader.primary.page_count;
+                reader.secondary = Some(Box::new(secondary));
+                reader.active_pane = ReaderPane::Secondary;
+                request_secondary = true;
             }
-        },
-    );
-    let next =
-        reader_button("reader-next", "Next", t.control_off, t.text).on_press(|s: &mut State| {
-            if let Some(reader) = s.reader.as_mut() {
-                if reader.page_count == 0 || reader.page + 1 < reader.page_count {
-                    reader.page += 1;
-                    reader.loading = true;
-                    reader.error = None;
-                    reader.selection_range = None;
-                    reader.selected_text.clear();
-                    request_pdf_page(s);
-                }
-            }
-        });
+        }
+        if request_secondary {
+            request_pdf_page(s, ReaderPane::Secondary);
+        }
+    });
     let highlight = reader_button("reader-highlight", "Highlight", t.control_off, t.text).on_press(
         |s: &mut State, tx: &mut Tx| {
             create_annotation(s, AnnotationKind::Highlight);
@@ -649,7 +715,8 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
     let zoom_out = reader_button("reader-zoom-out", "−", t.control_off, t.text).on_press(
         |s: &mut State, tx: &mut Tx| {
             if let Some(reader) = s.reader.as_mut() {
-                reader.zoom.set((reader.zoom.get() - 0.25).max(0.5));
+                let pane = reader.active_mut();
+                pane.zoom.set((pane.zoom.get() - 0.25).max(0.5));
                 tx.live_only();
             }
         },
@@ -657,7 +724,8 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
     let zoom_in = reader_button("reader-zoom-in", "+", t.control_off, t.text).on_press(
         |s: &mut State, tx: &mut Tx| {
             if let Some(reader) = s.reader.as_mut() {
-                reader.zoom.set((reader.zoom.get() + 0.25).min(4.0));
+                let pane = reader.active_mut();
+                pane.zoom.set((pane.zoom.get() + 0.25).min(4.0));
                 tx.live_only();
             }
         },
@@ -668,13 +736,13 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .find(|item| item.id == reader.item_id)
         .map(Item::title)
         .unwrap_or_else(|| "PDF reader".to_owned());
-    let page_label = if reader.page_count == 0 {
+    let page_label = if active.page_count == 0 {
         "Page …".to_owned()
     } else {
-        format!("Page {} of {}", reader.page + 1, reader.page_count)
+        format!("Page {} of {}", active.page + 1, active.page_count)
     };
 
-    let toolbar = row()
+    let mut toolbar = row()
         .key("reader-toolbar")
         .w_full()
         .h(52.0)
@@ -690,6 +758,29 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                 .grow(1.0)
                 .truncate(),
         )
+        .child(split_button);
+    if split {
+        toolbar = toolbar
+            .child(
+                reader_button("reader-focus-primary", "Left", t.control_off, t.text).on_press(
+                    |s: &mut State| {
+                        if let Some(reader) = s.reader.as_mut() {
+                            reader.active_pane = ReaderPane::Primary;
+                        }
+                    },
+                ),
+            )
+            .child(
+                reader_button("reader-focus-secondary", "Right", t.control_off, t.text).on_press(
+                    |s: &mut State| {
+                        if let Some(reader) = s.reader.as_mut() {
+                            reader.active_pane = ReaderPane::Secondary;
+                        }
+                    },
+                ),
+            );
+    }
+    toolbar = toolbar
         .child(previous)
         .child(text(page_label).font(type_::LABEL).color(t.text_secondary))
         .child(next)
@@ -697,62 +788,46 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(underline)
         .child(zoom_out)
         .child(
-            text(format!("{:.0}%", reader.zoom.get() * 100.0))
+            text(format!("{:.0}%", active.zoom.get() * 100.0))
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         )
         .child(zoom_in);
 
-    let ratio = if reader.page_height > 0.0 {
-        reader.page_width / reader.page_height
-    } else {
-        612.0 / 792.0
-    };
-    let width = PDF_DISPLAY_WIDTH;
-    let height = width / ratio.max(0.1);
-    let status = if let Some(error) = &reader.error {
+    let status = if let Some(error) = &active.error {
         error.clone()
-    } else if reader.loading {
+    } else if active.loading {
         "Rendering page…".to_owned()
-    } else if reader.selected_text.is_empty() {
-        "Drag to select text. Zoom uses the live positioned-text layer.".to_owned()
+    } else if active.selected_text.is_empty() {
+        "Drag to select text. Split mode keeps independent page state per pane.".to_owned()
     } else {
         format!(
             "Selected: {}",
-            reader.selected_text.chars().take(80).collect::<String>()
+            active.selected_text.chars().take(80).collect::<String>()
         )
     };
 
-    let mut page = el()
-        .key("pdf-page")
-        .size(width, height)
-        .origin(0.0, 0.0)
-        .live_scale(&reader.zoom)
-        .fill(Color::WHITE)
-        .pixels(&reader.bitmap)
-        .child({
-            let mut layer = positioned_text(&reader.positioned)
-                .key("pdf-text-layer")
-                .w_full()
-                .h_full()
-                .selection_color(accent.alpha(0.3));
-            for highlight in &reader.highlights {
-                layer = layer.text_highlight(highlight.clone());
-            }
-            layer
-        });
-    for (annotation_index, rects) in reader.underline_rects.iter().enumerate() {
-        for (rect_index, rect) in rects.iter().enumerate() {
-            let x = rect[0] / reader.page_width.max(1.0) * width;
-            let y = (rect[1] + rect[3]) / reader.page_height.max(1.0) * height - 2.0;
-            let w = (rect[2] / reader.page_width.max(1.0) * width).max(1.0);
-            page = page.child(
-                el().key(format!("underline-{annotation_index}-{rect_index}"))
-                    .absolute(x, y.max(0.0))
-                    .size(w, 2.0)
-                    .fill(underline_color()),
-            );
-        }
+    let width = if split { 510.0 } else { PDF_DISPLAY_WIDTH };
+    let mut pages = row().key("reader-pages").w_full().gap(16.0).center();
+    pages = pages.child(pdf_pane_view(
+        reader,
+        ReaderPane::Primary,
+        width,
+        accent,
+        t.text,
+        t.text_secondary,
+        t.card_border,
+    ));
+    if reader.secondary.is_some() {
+        pages = pages.child(pdf_pane_view(
+            reader,
+            ReaderPane::Secondary,
+            width,
+            accent,
+            t.text,
+            t.text_secondary,
+            t.card_border,
+        ));
     }
 
     let viewport = col()
@@ -764,14 +839,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(
-            el().key("pdf-page-frame")
-                .size(width, height)
-                .clip_soft(0.0)
-                .radius(radius::SM)
-                .border(1.0, t.card_border)
-                .child(page),
-        );
+        .child(pages);
 
     col()
         .w_full()
@@ -780,19 +848,20 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .selection_group(true)
         .caret_browsing(true)
         .on_selection_change(|s: &mut State, change, _| {
+            let selected_pdf = change.selection().and_then(|selection| {
+                [ReaderPane::Primary, ReaderPane::Secondary]
+                    .into_iter()
+                    .find_map(|pane| {
+                        let key = format!("pdf-text-layer-{}", pane.suffix());
+                        selection
+                            .texts()
+                            .iter()
+                            .find(|text| text.key() == Some(key.as_str()))
+                            .map(|text| (pane, text.range(), text.text().to_owned()))
+                    })
+            });
             if let Some(reader) = s.reader.as_mut() {
-                if let Some(selection) = change.selection() {
-                    let selected = selection
-                        .texts()
-                        .iter()
-                        .find(|text| text.key() == Some("pdf-text-layer"));
-                    reader.selected_text =
-                        selected.map_or_else(String::new, |text| text.text().to_owned());
-                    reader.selection_range = selected.map(|text| text.range());
-                } else {
-                    reader.selected_text.clear();
-                    reader.selection_range = None;
-                }
+                apply_pdf_selection(reader, selected_pdf);
             }
         })
         .child(toolbar)
@@ -807,6 +876,154 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                 .fill(t.card)
                 .child(text(status).font(type_::LABEL).color(t.text_secondary)),
         )
+}
+
+fn pdf_pane_view(
+    reader: &ReaderState,
+    pane_kind: ReaderPane,
+    width: f32,
+    accent: Color,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+) -> El {
+    let pane = reader.pane(pane_kind);
+    let suffix = pane_kind.suffix();
+    let ratio = if pane.page_height > 0.0 {
+        pane.page_width / pane.page_height
+    } else {
+        612.0 / 792.0
+    };
+    let height = width / ratio.max(0.1);
+    let active = reader.active_pane == pane_kind;
+
+    let mut page = el()
+        .key(format!("pdf-page-{suffix}"))
+        .size(width, height)
+        .origin(0.0, 0.0)
+        .live_scale(&pane.zoom)
+        .fill(Color::WHITE)
+        .pixels(&pane.bitmap)
+        .child({
+            let mut layer = positioned_text(&pane.positioned)
+                .key(format!("pdf-text-layer-{suffix}"))
+                .w_full()
+                .h_full()
+                .selection_color(accent.alpha(0.3));
+            for highlight in &pane.highlights {
+                layer = layer.text_highlight(highlight.clone());
+            }
+            layer
+        });
+    for (annotation_index, rects) in pane.underline_rects.iter().enumerate() {
+        for (rect_index, rect) in rects.iter().enumerate() {
+            let x = rect[0] / pane.page_width.max(1.0) * width;
+            let y = (rect[1] + rect[3]) / pane.page_height.max(1.0) * height - 2.0;
+            let w = (rect[2] / pane.page_width.max(1.0) * width).max(1.0);
+            page = page.child(
+                el().key(format!(
+                    "underline-{suffix}-{annotation_index}-{rect_index}"
+                ))
+                .absolute(x, y.max(0.0))
+                .size(w, 2.0)
+                .fill(underline_color()),
+            );
+        }
+    }
+
+    col()
+        .key(format!("pdf-pane-{suffix}"))
+        .w(width)
+        .gap(6.0)
+        .child(
+            row()
+                .key(format!("pdf-pane-activate-{suffix}"))
+                .role("button")
+                .label(format!("Focus {} PDF pane", suffix))
+                .h(24.0)
+                .px(8.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(if active {
+                    accent.alpha(0.18)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |s: &mut State| {
+                    if let Some(reader) = s.reader.as_mut() {
+                        reader.active_pane = pane_kind;
+                    }
+                })
+                .child(
+                    text(if pane.page_count == 0 {
+                        format!("{} · page …", suffix)
+                    } else {
+                        format!("{} · page {} of {}", suffix, pane.page + 1, pane.page_count)
+                    })
+                    .font(type_::LABEL)
+                    .color(if active { text_color } else { secondary }),
+                ),
+        )
+        .child(
+            el().key(format!("pdf-page-frame-{suffix}"))
+                .size(width, height)
+                .clip_soft(0.0)
+                .radius(radius::SM)
+                .border(
+                    if active { 2.0 } else { 1.0 },
+                    if active { accent } else { border },
+                )
+                .child(page),
+        )
+}
+
+fn apply_pdf_selection(
+    reader: &mut ReaderState,
+    selected_pdf: Option<(ReaderPane, Range<usize>, String)>,
+) {
+    for pane in [ReaderPane::Primary, ReaderPane::Secondary] {
+        if pane == ReaderPane::Secondary && reader.secondary.is_none() {
+            continue;
+        }
+        let state = reader.pane_mut(pane);
+        if selected_pdf
+            .as_ref()
+            .is_some_and(|(selected, _, _)| *selected == pane)
+        {
+            let (_, range, text) = selected_pdf.clone().unwrap();
+            state.selection_range = Some(range);
+            state.selected_text = text;
+            reader.active_pane = pane;
+        } else {
+            state.selection_range = None;
+            state.selected_text.clear();
+        }
+    }
+}
+
+fn change_reader_page(s: &mut State, delta: i32) {
+    let Some((pane_kind, page)) = s.reader.as_ref().map(|reader| {
+        let active = reader.active();
+        (reader.active_pane, active.page as i32)
+    }) else {
+        return;
+    };
+    let next_page = (page + delta).max(0) as u32;
+    let mut should_request = false;
+    if let Some(reader) = s.reader.as_mut() {
+        let pane = reader.pane_mut(pane_kind);
+        if pane.page != next_page && pane.page_count > 0 && next_page < pane.page_count {
+            pane.page = next_page;
+            pane.loading = true;
+            pane.error = None;
+            pane.selection_range = None;
+            pane.selected_text.clear();
+            should_request = true;
+        }
+    }
+    if should_request {
+        request_pdf_page(s, pane_kind);
+    }
 }
 
 fn reader_button(key: &'static str, label: &'static str, fill: Color, color: Color) -> El {
@@ -1216,17 +1433,23 @@ fn open_selected_reader(s: &mut State) {
         PathBuf::from(attachment.path),
     ));
     s.status = "Opening PDF".to_owned();
-    request_pdf_page(s);
+    request_pdf_page(s, ReaderPane::Primary);
 }
 
-fn request_pdf_page(s: &mut State) {
+fn request_pdf_page(s: &mut State, pane: ReaderPane) {
     let Some(reader) = s.reader.as_ref() else {
         return;
     };
-    let request = (reader.path.clone(), reader.page, reader.item_id);
-    s.pdf_results.request(request, |(path, page, item_id)| {
-        load_pdf_page(path, page, item_id)
-    });
+    if pane == ReaderPane::Secondary && reader.secondary.is_none() {
+        return;
+    }
+    let page = reader.pane(pane).page;
+    let request = (reader.path.clone(), page, reader.item_id, pane);
+    let requester = |(path, page, item_id, pane)| load_pdf_page(path, page, item_id, pane);
+    match pane {
+        ReaderPane::Primary => s.primary_pdf_results.request(request, requester),
+        ReaderPane::Secondary => s.secondary_pdf_results.request(request, requester),
+    }
 }
 
 static PDF_PAGE_CACHE: OnceLock<Mutex<PageImageCache>> = OnceLock::new();
@@ -1254,7 +1477,12 @@ fn render_page_cached(
     Ok(image)
 }
 
-fn load_pdf_page(path: PathBuf, page: u32, item_id: ItemId) -> Result<LoadedPdfPage, String> {
+fn load_pdf_page(
+    path: PathBuf,
+    page: u32,
+    item_id: ItemId,
+    pane: ReaderPane,
+) -> Result<LoadedPdfPage, String> {
     let mut engine = PdfiumEngine;
     let page_count = engine
         .page_count(&path)
@@ -1270,6 +1498,7 @@ fn load_pdf_page(path: PathBuf, page: u32, item_id: ItemId) -> Result<LoadedPdfP
         .map_err(|error| error.to_string())?;
     Ok(LoadedPdfPage {
         item_id,
+        pane,
         page,
         page_count,
         page_width: size.width,
@@ -1347,7 +1576,8 @@ fn create_annotation(s: &mut State, kind: AnnotationKind) {
         let Some(reader) = s.reader.as_ref() else {
             return;
         };
-        let Some(range) = reader
+        let pane = reader.active();
+        let Some(range) = pane
             .selection_range
             .clone()
             .filter(|range| !range.is_empty())
@@ -1357,13 +1587,13 @@ fn create_annotation(s: &mut State, kind: AnnotationKind) {
         let Some(item) = s.items.iter().find(|item| item.id == reader.item_id) else {
             return;
         };
-        let rects = glyph_rects_for_range(&reader.glyphs, &range);
+        let rects = glyph_rects_for_range(&pane.glyphs, &range);
         Some((
             item.library_id,
             reader.attachment_item_id,
-            reader.page,
+            pane.page,
             range,
-            reader.selected_text.clone(),
+            pane.selected_text.clone(),
             rects,
         ))
     }) else {
@@ -1402,15 +1632,16 @@ fn create_annotation(s: &mut State, kind: AnnotationKind) {
     };
     if store.upsert_annotation(&annotation).is_ok() {
         if let Some(reader) = s.reader.as_mut() {
+            let pane = reader.active_mut();
             match kind {
-                AnnotationKind::Highlight => reader
+                AnnotationKind::Highlight => pane
                     .highlights
                     .push(TextHighlight::new(range, highlight_color())),
-                AnnotationKind::Underline => reader.underline_rects.push(rects),
+                AnnotationKind::Underline => pane.underline_rects.push(rects),
                 _ => {}
             }
-            reader.selection_range = None;
-            reader.selected_text.clear();
+            pane.selection_range = None;
+            pane.selected_text.clear();
         }
         s.status = match kind {
             AnnotationKind::Highlight => "Highlight saved".to_owned(),
@@ -1474,42 +1705,64 @@ fn positioned_from_glyphs(
 }
 
 fn setup(s: &mut State, waker: rune::Waker) {
-    s.pdf_results.set_waker(waker);
+    s.primary_pdf_results.set_waker(waker.clone());
+    s.secondary_pdf_results.set_waker(waker);
 }
 
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
-    let Some(result) = s.pdf_results.take() else {
-        return false;
-    };
+    let primary = s.primary_pdf_results.take();
+    let secondary = s.secondary_pdf_results.take();
+    let mut changed = false;
+    if let Some(result) = primary {
+        changed |= apply_pdf_result(s, result, ReaderPane::Primary);
+    }
+    if let Some(result) = secondary {
+        changed |= apply_pdf_result(s, result, ReaderPane::Secondary);
+    }
+    if changed {
+        tx.instant();
+    }
+    changed
+}
+
+fn apply_pdf_result(
+    s: &mut State,
+    result: Result<LoadedPdfPage, String>,
+    result_pane: ReaderPane,
+) -> bool {
     let Some(reader) = s.reader.as_mut() else {
         return true;
     };
     match result {
-        Ok(loaded) if loaded.item_id == reader.item_id && loaded.page == reader.page => {
-            reader
-                .bitmap
+        Ok(loaded)
+            if loaded.item_id == reader.item_id
+                && loaded.page == reader.pane(loaded.pane).page
+                && (loaded.pane != ReaderPane::Secondary || reader.secondary.is_some()) =>
+        {
+            let attachment_item_id = reader.attachment_item_id;
+            let pane = reader.pane_mut(loaded.pane);
+            pane.bitmap
                 .set(loaded.image.width, loaded.image.height, loaded.image.rgba);
-            reader.glyphs = loaded.glyphs.clone();
-            reader.positioned =
+            pane.glyphs = loaded.glyphs.clone();
+            pane.positioned =
                 positioned_from_glyphs(loaded.glyphs, loaded.page_width, loaded.page_height);
-            reader.page_text = reader.positioned.text().to_owned();
-            let (highlights, underlines) =
-                load_page_annotations(reader.attachment_item_id, loaded.page);
-            reader.highlights = highlights;
-            reader.underline_rects = underlines;
-            reader.page_count = loaded.page_count;
-            reader.page_width = loaded.page_width;
-            reader.page_height = loaded.page_height;
-            reader.loading = false;
-            reader.error = None;
+            pane.page_text = pane.positioned.text().to_owned();
+            let (highlights, underlines) = load_page_annotations(attachment_item_id, loaded.page);
+            pane.highlights = highlights;
+            pane.underline_rects = underlines;
+            pane.page_count = loaded.page_count;
+            pane.page_width = loaded.page_width;
+            pane.page_height = loaded.page_height;
+            pane.loading = false;
+            pane.error = None;
         }
         Ok(_) => return false,
         Err(error) => {
-            reader.loading = false;
-            reader.error = Some(error);
+            let pane = reader.pane_mut(result_pane);
+            pane.loading = false;
+            pane.error = Some(error);
         }
     }
-    tx.instant();
     true
 }
 
@@ -1728,14 +1981,51 @@ mod tests {
     }
 
     #[test]
+    fn real_pdf_page_result_populates_reader_pane() {
+        if PdfiumEngine::availability().is_err() {
+            return;
+        }
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-pdf/tests/fixtures/text.pdf")
+            .canonicalize()
+            .unwrap();
+        let item_id = ItemId::new();
+        let loaded = load_pdf_page(path.clone(), 0, item_id, ReaderPane::Primary).unwrap();
+        let mut state = State::default();
+        state.reader = Some(ReaderState::new(item_id, ItemId::new(), path));
+        assert!(apply_pdf_result(
+            &mut state,
+            Ok(loaded),
+            ReaderPane::Primary
+        ));
+        let pane = &state.reader.as_ref().unwrap().primary;
+        assert!(!pane.loading);
+        assert_eq!(pane.page_count, 1);
+        assert!(pane.positioned.text().contains("Memory safety"));
+        assert!(!pane.glyphs.is_empty());
+    }
+
+    #[test]
+    fn primary_pdf_selection_survives_when_split_pane_is_absent() {
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+        apply_pdf_selection(
+            &mut reader,
+            Some((ReaderPane::Primary, 2..5, "abc".to_owned())),
+        );
+        assert_eq!(reader.primary.selection_range, Some(2..5));
+        assert_eq!(reader.primary.selected_text, "abc");
+        assert_eq!(reader.active_pane, ReaderPane::Primary);
+    }
+
+    #[test]
     fn reader_shell_has_navigation_and_positioned_text_layer() {
         let mut rt = Runtime::new(State::default(), view, (1180.0, 760.0), Env::new(true, 1.0));
         rt.update(|s, _| {
             let mut reader =
                 ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
-            reader.loading = false;
-            reader.page_count = 3;
-            reader.positioned = PositionedText::new(
+            reader.primary.loading = false;
+            reader.primary.page_count = 3;
+            reader.primary.positioned = PositionedText::new(
                 "Hello PDF\n",
                 vec![
                     [0.0, 0.0, 8.0, 10.0],
@@ -1751,11 +2041,21 @@ mod tests {
                 ],
             )
             .view_box(612.0, 792.0);
+            let mut secondary = PdfPaneState::default();
+            secondary.loading = false;
+            secondary.page_count = 3;
+            secondary.page = 1;
+            reader.secondary = Some(Box::new(secondary));
             s.reader = Some(reader);
         });
         rt.frame(0.0);
         assert!(rt.find("reader-toolbar").is_some());
-        assert!(rt.find("pdf-page").is_some());
-        assert!(rt.find("pdf-text-layer").is_some());
+        assert!(rt.find("pdf-page-primary").is_some());
+        assert!(rt.find("pdf-text-layer-primary").is_some());
+        assert!(rt.find("pdf-pane-primary").is_some());
+        assert!(rt.find("pdf-pane-secondary").is_some());
+        assert!(rt.find("pdf-text-layer-secondary").is_some());
+        assert!(rt.find("reader-focus-primary").is_some());
+        assert!(rt.find("reader-focus-secondary").is_some());
     }
 }
