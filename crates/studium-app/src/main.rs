@@ -5768,16 +5768,52 @@ fn detail_pane(
     }
     pane = pane.child(related);
     if !attachments.is_empty() {
-        pane = pane.child(detail_section(
-            "Attachments",
-            attachments
-                .iter()
-                .map(|attachment| format!("• {} ({})", attachment.title, attachment.content_type))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            text_color,
-            secondary,
-        ));
+        let mut section = col()
+            .key("detail-attachments")
+            .w_full()
+            .gap(4.0)
+            .child(text("Attachments").font(type_::LABEL).color(secondary));
+        for (index, attachment) in attachments.iter().enumerate() {
+            let attachment_value = attachment.clone();
+            section = section.child(
+                row()
+                    .key(format!("detail-attachment-{index}"))
+                    .role("button")
+                    .label(format!("Open attachment {}", attachment.title))
+                    .w_full()
+                    .h(28.0)
+                    .px(6.0)
+                    .center_y()
+                    .gap(6.0)
+                    .radius(radius::SM)
+                    .fill(Color::TRANSPARENT)
+                    .border(1.0, border)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        open_attachment_row(s, tx, attachment_value.clone())
+                    })
+                    .child(
+                        text(attachment.title.clone())
+                            .font(type_::LABEL)
+                            .color(text_color)
+                            .grow(1.0)
+                            .truncate(),
+                    )
+                    .child(
+                        text(if attachment.content_type == "application/pdf" {
+                            "Open"
+                        } else if attachment.path.starts_with("http://")
+                            || attachment.path.starts_with("https://")
+                        {
+                            "Link"
+                        } else {
+                            "File"
+                        })
+                        .font(type_::LABEL)
+                        .color(secondary),
+                    ),
+            );
+        }
+        pane = pane.child(section);
     }
     if !notes.is_empty() {
         pane = pane.child(detail_section(
@@ -5980,13 +6016,31 @@ fn detail_section(label: &str, value: String, text_color: Color, secondary: Colo
         .child(text(value).font(type_::BODY).color(text_color))
 }
 
+fn open_pdf_attachment_reader(s: &mut State, attachment: &Attachment, fallback_parent: ItemId) {
+    let item_id = attachment.parent_item_id.unwrap_or(fallback_parent);
+    let attachment_item_id = attachment.item_id;
+    let mut reader = ReaderState::new(
+        item_id,
+        attachment_item_id,
+        PathBuf::from(attachment.path.clone()),
+    );
+    if let Ok(store) = Store::open(s.db_path.clone()) {
+        if let Ok(Some(saved)) = store.reader_view_state(attachment_item_id) {
+            reader.primary.page = saved.page;
+            reader.primary.zoom.set(saved.zoom.clamp(0.5, 4.0));
+        }
+    }
+    s.reader = Some(reader);
+    s.status = "Opening PDF".to_owned();
+    request_pdf_page(s, ReaderPane::Primary);
+}
+
 fn open_selected_reader(s: &mut State) {
     let Some(item) = s.items.get(s.selected) else {
         s.status = "Select an item before opening the reader".to_owned();
         return;
     };
-    let db = default_db_path();
-    let attachments = Store::open(&db)
+    let attachments = Store::open(s.db_path.clone())
         .and_then(|store| store.attachments_for_item(item.id))
         .unwrap_or_default();
     let Some(attachment) = attachments
@@ -5996,18 +6050,33 @@ fn open_selected_reader(s: &mut State) {
         s.status = "The selected item has no PDF attachment".to_owned();
         return;
     };
-    let item_id = attachment.parent_item_id.unwrap_or(item.id);
-    let attachment_item_id = attachment.item_id;
-    let mut reader = ReaderState::new(item_id, attachment_item_id, PathBuf::from(attachment.path));
-    if let Ok(store) = Store::open(&db) {
-        if let Ok(Some(saved)) = store.reader_view_state(attachment_item_id) {
-            reader.primary.page = saved.page;
-            reader.primary.zoom.set(saved.zoom.clamp(0.5, 4.0));
-        }
+    open_pdf_attachment_reader(s, &attachment, item.id);
+}
+
+fn open_attachment_row(s: &mut State, tx: &mut Tx, attachment: Attachment) {
+    if attachment.content_type == "application/pdf" {
+        open_pdf_attachment_reader(
+            s,
+            &attachment,
+            attachment.parent_item_id.unwrap_or(attachment.item_id),
+        );
+        return;
     }
-    s.reader = Some(reader);
-    s.status = "Opening PDF".to_owned();
-    request_pdf_page(s, ReaderPane::Primary);
+    if attachment.path.starts_with("http://") || attachment.path.starts_with("https://") {
+        let label = attachment.title.clone();
+        match tx.open_url_then(&attachment.path, move |s: &mut State, result, _| {
+            s.status = if result.is_ok() {
+                format!("Opened {label}")
+            } else {
+                format!("Could not open {label}")
+            };
+        }) {
+            Ok(()) => s.status = format!("Opening {}", attachment.title),
+            Err(_) => s.status = "Could not open attachment link".to_owned(),
+        }
+    } else {
+        s.status = "Only PDF and web-link attachments open natively for now".to_owned();
+    }
 }
 
 fn request_pdf_page(s: &mut State, pane: ReaderPane) {
@@ -6694,7 +6763,8 @@ mod tests {
         }];
         let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        assert!(rt.find("detail-Attachments").is_some());
+        assert!(rt.find("detail-attachments").is_some());
+        assert!(rt.find("detail-attachment-0").is_some());
         assert!(rt.find("detail-Notes").is_some());
         assert!(rt.find("metadata-title").is_some());
         assert!(rt.find("metadata-date").is_some());
@@ -8197,5 +8267,55 @@ second"
         assert!(rt.find("sort-title").is_some());
         assert!(rt.find("sort-creator").is_some());
         assert!(rt.find("sort-date").is_some());
+    }
+    #[test]
+    fn attachment_rows_open_pdf_with_saved_position_from_active_database() {
+        let (path, _) = isolated_test_state("attachment-open");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let parent = Item::new(library, ItemKind::JournalArticle);
+        let attachment_item = Item::new(library, ItemKind::Attachment);
+        let attachment = Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: attachment_item.id,
+            parent_item_id: Some(parent.id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "application/pdf".into(),
+            path: "/tmp/interactive.pdf".into(),
+            content_hash: None,
+            title: "interactive.pdf".into(),
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store
+                .apply(studium_core::LibraryCommand::CreateAttachment {
+                    parent_item: parent.clone(),
+                    attachment_item: attachment_item.clone(),
+                    attachment: attachment.clone(),
+                })
+                .unwrap();
+            store
+                .upsert_reader_view_state(ReaderViewState {
+                    attachment_item_id: attachment_item.id,
+                    page: 3,
+                    zoom: 2.0,
+                })
+                .unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.selected = state
+            .items
+            .iter()
+            .position(|item| item.id == parent.id)
+            .unwrap();
+        open_selected_reader(&mut state);
+        let reader = state.reader.as_ref().unwrap();
+        assert_eq!(reader.item_id, parent.id);
+        assert_eq!(reader.attachment_item_id, attachment_item.id);
+        assert_eq!(reader.primary.page, 3);
+        assert_eq!(reader.primary.zoom.get(), 2.0);
+        let _ = std::fs::remove_file(&path);
     }
 }
