@@ -12834,8 +12834,103 @@ fn handle_reader_key(s: &mut State, key: &Key) -> bool {
     true
 }
 
+fn library_visible_rows(s: &State) -> Vec<LibraryRow> {
+    let query = s.filter.text.trim().to_lowercase();
+    let collection_items = s
+        .selected_collection
+        .and_then(|index| s.collections.get(index))
+        .map(|collection| &collection.item_ids);
+    let builder_query = advanced_builder_query(s);
+    let advanced_query = builder_query.as_ref().or(s
+        .selected_saved_search
+        .and_then(|index| s.saved_searches.get(index))
+        .map(|search| &search.query));
+    let special_items = match s.special_view {
+        Some(LibrarySpecialView::Unfiled) => Some(unfiled_item_ids(&s.items, &s.collections)),
+        Some(LibrarySpecialView::Duplicates) => Some(duplicate_item_ids(&s.items)),
+        _ => None,
+    };
+    if s.special_view == Some(LibrarySpecialView::Trash) {
+        trash_rows(&s.items, &query, &s.note_texts)
+    } else {
+        let empty_tags = BTreeSet::new();
+        let required_tags = if s.selected_tags.is_empty() {
+            &empty_tags
+        } else {
+            &s.selected_tags
+        };
+        library_rows_ordered(
+            &s.items,
+            &s.child_links,
+            special_items.as_ref().or(collection_items),
+            &query,
+            &s.expanded_items,
+            advanced_query,
+            required_tags,
+            &s.note_texts,
+            Some((s.sort_column, s.sort_ascending)),
+        )
+    }
+}
+
+fn move_library_selection(s: &mut State, delta: i32) {
+    let rows = library_visible_rows(s);
+    if rows.is_empty() {
+        return;
+    }
+    let current = rows
+        .iter()
+        .position(|row| row.item_index == s.selected)
+        .unwrap_or(0);
+    let next = (current as i32 + delta).clamp(0, rows.len() as i32 - 1) as usize;
+    if rows[next].item_index != s.selected {
+        s.selected = rows[next].item_index;
+        s.selected_workspace = None;
+        s.refresh_graph_context();
+    }
+}
+
+fn set_selected_row_expansion(s: &mut State, expand: bool) {
+    let Some(item) = s.items.get(s.selected) else {
+        return;
+    };
+    let id = item.id;
+    let has_children = s.child_links.iter().any(|link| link.parent_item_id == id);
+    if !has_children {
+        return;
+    }
+    let changed = if expand {
+        s.expanded_items.insert(id)
+    } else {
+        s.expanded_items.remove(&id)
+    };
+    if changed {
+        persist_expanded_items(s);
+    }
+}
+
+fn handle_library_key(s: &mut State, key: &Key) -> bool {
+    if s.reader.is_some() {
+        return false;
+    }
+    match key {
+        Key::Up => move_library_selection(s, -1),
+        Key::Down => move_library_selection(s, 1),
+        Key::Right => set_selected_row_expansion(s, true),
+        Key::Left => set_selected_row_expansion(s, false),
+        Key::Enter => open_selected_reader(s),
+        Key::Delete | Key::Backspace => {
+            if s.special_view != Some(LibrarySpecialView::Trash) {
+                trash_selected_item(s);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
 fn on_key(s: &mut State, event: &KeyEvent, _: &mut Tx) -> bool {
-    handle_reader_key(s, &event.key)
+    handle_reader_key(s, &event.key) || handle_library_key(s, &event.key)
 }
 
 fn main() {
@@ -17200,6 +17295,86 @@ second"
             "closing the active tab returns to the library"
         );
         assert!(!state.parked_readers.contains_key(&attachments[1].1));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn library_keyboard_navigation_moves_selection_and_expands_rows() {
+        let (path, mut state) = isolated_test_state("library-keys");
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::JournalArticle);
+        parent.set_field("title", "A parent paper").unwrap();
+        let mut child = Item::new(library, ItemKind::Note);
+        child.set_field("title", "Child note").unwrap();
+        let mut other = Item::new(library, ItemKind::JournalArticle);
+        other.set_field("title", "Z other paper").unwrap();
+        state.child_links = vec![studium_core::ChildItemLink {
+            child_item_id: child.id,
+            parent_item_id: parent.id,
+            kind: studium_core::ChildItemKind::Note,
+        }];
+        state.expanded_items = [parent.id].into_iter().collect();
+        state.items = vec![parent.clone(), child, other];
+
+        state.selected = 0;
+        move_library_selection(&mut state, 1);
+        assert_eq!(state.selected, 1, "down moves into the expanded child");
+        move_library_selection(&mut state, 1);
+        assert_eq!(state.selected, 2);
+        move_library_selection(&mut state, 1);
+        assert_eq!(state.selected, 2, "selection clamps at the last row");
+        move_library_selection(&mut state, -1);
+        assert_eq!(state.selected, 1);
+
+        state.selected = 0;
+        set_selected_row_expansion(&mut state, false);
+        assert!(!state.expanded_items.contains(&parent.id));
+        move_library_selection(&mut state, 1);
+        assert_eq!(
+            state.selected, 2,
+            "collapsed children are skipped when moving"
+        );
+        state.selected = 0;
+        set_selected_row_expansion(&mut state, true);
+        assert!(state.expanded_items.contains(&parent.id));
+        move_library_selection(&mut state, 1);
+        assert_eq!(state.selected, 1, "re-expanded child is reachable again");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn library_key_fallbacks_open_and_trash_only_without_reader() {
+        let (path, mut state) = isolated_test_state("library-key-actions");
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+        }
+        state.items = vec![item];
+        state.selected = 0;
+
+        assert!(handle_library_key(&mut state, &Key::Down));
+        assert!(!handle_library_key(&mut state, &Key::PageDown));
+
+        handle_library_key(&mut state, &Key::Delete);
+        assert!(
+            state.status.contains("Trash") || state.status.contains("trash"),
+            "delete trashes the selection: {}",
+            state.status
+        );
+
+        let mut state = State::with_db(&path);
+        state.reader = Some(ReaderState::new(
+            ItemId::new(),
+            ItemId::new(),
+            PathBuf::from("paper.pdf"),
+        ));
+        assert!(
+            !handle_library_key(&mut state, &Key::Down),
+            "library keys stay inactive while the reader is open"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
