@@ -411,6 +411,7 @@ struct ActiveInkStroke {
     pane: ReaderPane,
     page: u32,
     points: Vec<[f32; 2]>,
+    pressures: Vec<f32>,
 }
 
 #[derive(Debug, Clone)]
@@ -13592,14 +13593,20 @@ fn erase_ink_position(
 ) -> Option<serde_json::Value> {
     let radius = diameter / 2.0;
     let paths = position.get("paths")?.as_array()?;
+    let widths = position.get("widths").and_then(|value| value.as_array());
     let mut erased_paths = Vec::new();
+    let mut erased_widths = Vec::new();
     let mut changed = false;
-    for path in paths {
+    for (path_index, path) in paths.iter().enumerate() {
         let Some(path) = path.as_array() else {
             continue;
         };
+        let path_widths = widths
+            .and_then(|widths| widths.get(path_index))
+            .and_then(|widths| widths.as_array());
         let mut current = Vec::new();
-        for point in path.chunks_exact(2) {
+        let mut current_widths = Vec::new();
+        for (point_index, point) in path.chunks_exact(2).enumerate() {
             let (Some(x), Some(y)) = (point[0].as_f64(), point[1].as_f64()) else {
                 continue;
             };
@@ -13608,14 +13615,29 @@ fn erase_ink_position(
                 changed = true;
                 if !current.is_empty() {
                     erased_paths.push(serde_json::Value::Array(std::mem::take(&mut current)));
+                    if path_widths.is_some() {
+                        erased_widths.push(serde_json::Value::Array(std::mem::take(
+                            &mut current_widths,
+                        )));
+                    }
                 }
             } else {
                 current.push(point[0].clone());
                 current.push(point[1].clone());
+                if let Some(path_widths) = path_widths {
+                    if let Some(width) = path_widths.get(point_index) {
+                        current_widths.push(width.clone());
+                    } else {
+                        current_widths.push(serde_json::json!(2.0));
+                    }
+                }
             }
         }
         if !current.is_empty() {
             erased_paths.push(serde_json::Value::Array(current));
+            if path_widths.is_some() {
+                erased_widths.push(serde_json::Value::Array(current_widths));
+            }
         }
     }
     if !changed {
@@ -13623,6 +13645,9 @@ fn erase_ink_position(
     }
     let mut erased = position.clone();
     erased["paths"] = serde_json::Value::Array(erased_paths);
+    if widths.is_some() {
+        erased["widths"] = serde_json::Value::Array(erased_widths);
+    }
     Some(erased)
 }
 
@@ -13661,6 +13686,59 @@ fn smooth_ink_points(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
         .collect()
 }
 
+/// Chaikin-style smoothing applied to points and their parallel pressure widths.
+fn smooth_ink_stroke(points: &[[f32; 2]], pressures: &[f32]) -> (Vec<[f32; 2]>, Vec<f32>) {
+    if points.len() < 2 || pressures.len() != points.len() {
+        return (points.to_vec(), pressures.to_vec());
+    }
+    let mut pts: Vec<[f32; 3]> = points
+        .iter()
+        .zip(pressures.iter())
+        .map(|(point, pressure)| [point[0], point[1], *pressure])
+        .collect();
+    for _ in 0..2 {
+        let mut next = vec![pts[0]];
+        for pair in pts.windows(2) {
+            let [x1, y1, p1] = pair[0];
+            let [x2, y2, p2] = pair[1];
+            next.push([
+                0.75 * x1 + 0.25 * x2,
+                0.75 * y1 + 0.25 * y2,
+                0.75 * p1 + 0.25 * p2,
+            ]);
+            next.push([
+                0.25 * x1 + 0.75 * x2,
+                0.25 * y1 + 0.75 * y2,
+                0.25 * p1 + 0.75 * p2,
+            ]);
+        }
+        next.push(*pts.last().expect("smoothed stroke is nonempty"));
+        pts = next;
+    }
+    let mut filtered: Vec<[f32; 3]> = vec![pts[0]];
+    for point in pts.iter().skip(1) {
+        let last = *filtered.last().expect("filtered stroke is nonempty");
+        let distance = ((last[0] - point[0]).powi(2) + (last[1] - point[1]).powi(2)).sqrt();
+        if distance >= 1.0 {
+            filtered.push(*point);
+        }
+    }
+    let points = filtered
+        .iter()
+        .map(|point| {
+            [
+                (point[0] * 1000.0).round() / 1000.0,
+                (point[1] * 1000.0).round() / 1000.0,
+            ]
+        })
+        .collect::<Vec<_>>();
+    let widths = filtered
+        .iter()
+        .map(|point| ((point[2] * 1000.0).round() / 1000.0).clamp(0.05, 1.0))
+        .collect::<Vec<_>>();
+    (points, widths)
+}
+
 fn ink_position_bounds(position: &serde_json::Value) -> Option<[f32; 4]> {
     let paths = position.get("paths")?.as_array()?;
     let mut bounds: Option<[f32; 4]> = None;
@@ -13690,7 +13768,13 @@ fn ink_rect_distance(left: [f32; 4], right: [f32; 4]) -> f32 {
     (dx.powi(2) + dy.powi(2)).sqrt()
 }
 
-fn finish_ink_annotation(s: &mut State, pane_kind: ReaderPane, page: u32, points: Vec<[f32; 2]>) {
+fn finish_ink_annotation(
+    s: &mut State,
+    pane_kind: ReaderPane,
+    page: u32,
+    points: Vec<[f32; 2]>,
+    pressures: Vec<f32>,
+) {
     if points.is_empty() {
         return;
     }
@@ -13702,10 +13786,14 @@ fn finish_ink_annotation(s: &mut State, pane_kind: ReaderPane, page: u32, points
     }) else {
         return;
     };
-    let points = smooth_ink_points(&points);
+    let (points, pressure_widths) = smooth_ink_stroke(&points, &pressures);
     let flat_path = points
         .iter()
         .flat_map(|point| [point[0], point[1]])
+        .collect::<Vec<_>>();
+    let widths = pressure_widths
+        .iter()
+        .map(|fraction| 2.0 * (0.5 + fraction))
         .collect::<Vec<_>>();
     let first = points[0];
     let page_label = (page + 1).to_string();
@@ -13714,6 +13802,7 @@ fn finish_ink_annotation(s: &mut State, pane_kind: ReaderPane, page: u32, points
         "page": page,
         "width": 2.0,
         "paths": [flat_path],
+        "widths": [widths],
     });
     let Ok(mut store) = Store::open(s.db_path.clone()) else {
         return;
@@ -13752,6 +13841,13 @@ fn finish_ink_annotation(s: &mut State, pane_kind: ReaderPane, page: u32, points
                 .and_then(|paths| paths.as_array_mut())
             {
                 paths.push(position["paths"][0].clone());
+            }
+            if let Some(widths) = merge_target
+                .position
+                .get_mut("widths")
+                .and_then(|widths| widths.as_array_mut())
+            {
+                widths.push(position["widths"][0].clone());
             }
             merge_target.sort_index = merge_target.sort_index.min(sort_index.clone());
             if store
@@ -14750,6 +14846,11 @@ fn handle_ink_drag(
     drag: &mut Drag,
 ) {
     let point = pdf_point_from_display(drag.x, drag.y, width, height, page_width, page_height);
+    let pressure = drag
+        .metrics()
+        .and_then(|metrics| metrics.pressure)
+        .unwrap_or(0.5)
+        .clamp(0.0, 1.0);
     let mut finished = None;
     if let Some(reader) = s.reader.as_mut() {
         match drag.phase {
@@ -14759,6 +14860,7 @@ fn handle_ink_drag(
                     pane: pane_kind,
                     page,
                     points: vec![point],
+                    pressures: vec![pressure],
                 });
             }
             Phase::Move => {
@@ -14767,7 +14869,12 @@ fn handle_ink_drag(
                     .as_mut()
                     .filter(|stroke| stroke.pane == pane_kind && stroke.page == page)
                 {
-                    append_ink_point(&mut stroke.points, point);
+                    append_ink_point_with_pressure(
+                        &mut stroke.points,
+                        &mut stroke.pressures,
+                        point,
+                        pressure,
+                    );
                 }
             }
             Phase::Up => {
@@ -14779,19 +14886,42 @@ fn handle_ink_drag(
                     reader.active_ink = None;
                 } else if active_matches {
                     if let Some(stroke) = reader.active_ink.as_mut() {
-                        append_ink_point(&mut stroke.points, point);
+                        append_ink_point_with_pressure(
+                            &mut stroke.points,
+                            &mut stroke.pressures,
+                            point,
+                            pressure,
+                        );
                     }
-                    finished = reader.active_ink.take().map(|stroke| stroke.points);
+                    finished = reader
+                        .active_ink
+                        .take()
+                        .map(|stroke| (stroke.points, stroke.pressures));
                 }
             }
         }
     }
-    if let Some(points) = finished {
-        finish_ink_annotation(s, pane_kind, page, points);
+    if let Some((points, pressures)) = finished {
+        finish_ink_annotation(s, pane_kind, page, points, pressures);
     }
 }
 
-fn ink_annotation_paths(annotation: &Annotation) -> (f32, Vec<Vec<[f32; 2]>>) {
+fn append_ink_point_with_pressure(
+    points: &mut Vec<[f32; 2]>,
+    pressures: &mut Vec<f32>,
+    point: [f32; 2],
+    pressure: f32,
+) {
+    let before = points.len();
+    append_ink_point(points, point);
+    if points.len() > before {
+        pressures.push(pressure);
+    } else if let Some(last) = pressures.last_mut() {
+        *last = pressure;
+    }
+}
+
+fn ink_annotation_paths(annotation: &Annotation) -> (f32, Vec<Vec<[f32; 2]>>, Vec<Vec<f32>>) {
     let stroke_width = annotation
         .position
         .get("width")
@@ -14820,13 +14950,32 @@ fn ink_annotation_paths(annotation: &Annotation) -> (f32, Vec<Vec<[f32; 2]>>) {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    (stroke_width, paths)
+    let widths = annotation
+        .position
+        .get("widths")
+        .and_then(|value| value.as_array())
+        .map(|widths| {
+            widths
+                .iter()
+                .filter_map(|path| {
+                    let path = path.as_array()?;
+                    Some(
+                        path.iter()
+                            .filter_map(|width| width.as_f64().map(|width| width as f32))
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    (stroke_width, paths, widths)
 }
 
 fn push_ink_path(
     shape: Shape,
     points: &[[f32; 2]],
     stroke_width_pdf: f32,
+    widths_pdf: &[f32],
     color: Color,
     page_width: f32,
     page_height: f32,
@@ -14840,6 +14989,17 @@ fn push_ink_path(
         .map(|point| [point[0] * scale_x, point[1] * scale_y])
         .collect::<Vec<_>>();
     let stroke_width = (stroke_width_pdf * scale_x).max(0.5);
+    let variable = widths_pdf.len() == points.len() && widths_pdf.len() > 1;
+    if variable {
+        let mut shape = shape;
+        for index in 0..points.len() {
+            let segment_width = (widths_pdf[index] * scale_x).max(0.5);
+            let from = points[index];
+            let to = points[(index + 1).min(points.len() - 1)];
+            shape = shape.line(from, to, segment_width, LineCap::Round, color);
+        }
+        return shape;
+    }
     match points.as_slice() {
         [] => shape,
         [point] => shape.line(*point, *point, stroke_width, LineCap::Round, color),
@@ -14863,12 +15023,15 @@ fn ink_overlay_shape(
         .iter()
         .filter(|annotation| annotation.kind == AnnotationKind::Ink)
     {
-        let (stroke_width, paths) = ink_annotation_paths(annotation);
-        for path in &paths {
+        let (stroke_width, paths, widths) = ink_annotation_paths(annotation);
+        for (path_index, path) in paths.iter().enumerate() {
+            let empty = Vec::new();
+            let path_widths = widths.get(path_index).unwrap_or(&empty);
             shape = push_ink_path(
                 shape,
                 path,
                 stroke_width,
+                path_widths,
                 annotation_color(annotation, 0xff),
                 page_width,
                 page_height,
@@ -14883,10 +15046,16 @@ fn ink_overlay_shape(
         .as_ref()
         .filter(|stroke| stroke.pane == pane_kind && stroke.page == page)
     {
+        let live_widths = stroke
+            .pressures
+            .iter()
+            .map(|fraction| 2.0 * (0.5 + fraction))
+            .collect::<Vec<_>>();
         shape = push_ink_path(
             shape,
             &stroke.points,
             2.0,
+            &live_widths,
             Color::srgba(0x2ea8e5ff),
             page_width,
             page_height,
@@ -21823,6 +21992,66 @@ second"
         });
         rt.frame(0.1);
         assert!(rt.find_by_role("button", "Move 2 items to trash").is_ok());
+    }
+
+    #[test]
+    fn pressure_widths_smooth_store_and_erase_in_parallel() {
+        // smoothing interpolates pressure alongside coordinates
+        let points = vec![[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]];
+        let pressures = vec![0.0, 1.0, 0.0];
+        let (smoothed, widths) = smooth_ink_stroke(&points, &pressures);
+        assert!(smoothed.len() >= points.len(), "smoothing densifies");
+        assert_eq!(
+            smoothed.len(),
+            widths.len(),
+            "widths stay parallel to points"
+        );
+        assert!(
+            widths.iter().all(|width| *width >= 0.05 && *width <= 1.0),
+            "widths clamp into range: {widths:?}"
+        );
+        let peak = widths.iter().copied().fold(0.0f32, f32::max);
+        let edge = widths[0];
+        assert!(
+            peak > edge + 0.4,
+            "pressure variation survives smoothing: {widths:?}"
+        );
+        // erasing splits widths in parallel with paths
+        let position = serde_json::json!({
+            "width": 2.0,
+            "paths": [[0.0, 0.0, 10.0, 0.0, 20.0, 0.0]],
+            "widths": [[1.0, 2.0, 3.0]],
+        });
+        let erased = erase_ink_position(&position, 10.0, 0.0, 16.0).unwrap();
+        let paths = erased["paths"].as_array().unwrap();
+        let widths_json = erased["widths"].as_array().unwrap();
+        assert_eq!(
+            paths.len(),
+            widths_json.len(),
+            "widths split in parallel with paths"
+        );
+        let total_widths: usize = widths_json
+            .iter()
+            .map(|path| path.as_array().unwrap().len())
+            .sum();
+        let total_points: usize = paths
+            .iter()
+            .map(|path| path.as_array().unwrap().len() / 2)
+            .sum();
+        assert_eq!(
+            total_widths, total_points,
+            "every surviving point keeps its width"
+        );
+        // legacy positions without widths erase without inventing them
+        let legacy = serde_json::json!({
+            "width": 2.0,
+            "paths": [[0.0, 0.0, 10.0, 0.0, 20.0, 0.0]],
+        });
+        let erased_legacy = erase_ink_position(&legacy, 10.0, 0.0, 16.0).unwrap();
+        assert!(
+            erased_legacy.get("widths").is_none(),
+            "legacy strokes stay widthless"
+        );
     }
 
     #[test]
