@@ -117,6 +117,7 @@ Behavioral fixtures extending this baseline:
 - `image_crop_results_populate_reader_previews` verifies asynchronous crop results enter reader state only for the open document
 - `moving_annotations_translates_positions_by_kind` verifies PDF-coordinate translation for marker, rectangle and ink geometry
 - `dragging_image_annotation_moves_and_persists_position` verifies overlay drags move annotations visually and persist through typed commands
+- `dragging_resize_handle_grows_and_persists_image_annotation` verifies corner-handle resizing persists with fixed origin; `resizing_image_annotations_never_shrinks_below_minimum` verifies the 10 pt clamp
 - `png_encoding_round_trips_rgba_pixels` and `adding_crop_to_note_creates_and_appends_extracted_images_note` verify lossless crop encoding and note embedding
 - `annotation_color_change_persists_and_updates_visuals` verifies preset color persistence and overlay repainting
 - `reader-annotation-filter` / `annotation-open-N`: document-wide annotation filtering and cross-page navigation controls

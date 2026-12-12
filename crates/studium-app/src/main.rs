@@ -328,6 +328,14 @@ struct ActiveAnnotationMove {
 }
 
 #[derive(Debug, Clone)]
+struct ActiveAnnotationResize {
+    annotation_id: ItemId,
+    pane: ReaderPane,
+    page: u32,
+    last: [f32; 2],
+}
+
+#[derive(Debug, Clone)]
 struct ActiveImageRect {
     pane: ReaderPane,
     page: u32,
@@ -366,6 +374,7 @@ struct ReaderState {
     image_previews: BTreeMap<ItemId, (u32, u32, Pixels)>,
     image_preview_failures: BTreeSet<ItemId>,
     moving_annotation: Option<ActiveAnnotationMove>,
+    resizing_annotation: Option<ActiveAnnotationResize>,
     eraser_tool_active: bool,
     eraser_drag_active: bool,
     eraser_originals: BTreeMap<ItemId, Annotation>,
@@ -405,6 +414,7 @@ impl ReaderState {
             image_previews: BTreeMap::new(),
             image_preview_failures: BTreeSet::new(),
             moving_annotation: None,
+            resizing_annotation: None,
             eraser_tool_active: false,
             eraser_drag_active: false,
             eraser_originals: BTreeMap::new(),
@@ -4282,6 +4292,24 @@ fn continuous_pdf_page_view(
             width,
             height,
         ));
+        let resize_movable = !movable_annotation_tool_active(reader);
+        if resize_movable {
+            page = page.child(annotation_resize_handle(
+                resize_movable,
+                annotation.id,
+                pane_kind,
+                page_number,
+                page_width,
+                page_height,
+                width,
+                height,
+                x,
+                y,
+                rect_width,
+                rect_height,
+                format!("image-resize-{suffix}-{page_number}-{annotation_index}"),
+            ));
+        }
     }
     if let Some(active_image) = reader
         .active_image
@@ -4624,6 +4652,24 @@ fn pdf_pane_view(
             width,
             height,
         ));
+        let resize_movable = !movable_annotation_tool_active(reader);
+        if resize_movable {
+            page = page.child(annotation_resize_handle(
+                resize_movable,
+                annotation.id,
+                pane_kind,
+                pane.page,
+                pane.page_width,
+                pane.page_height,
+                width,
+                height,
+                x,
+                y,
+                rect_width,
+                rect_height,
+                format!("image-resize-{suffix}-{annotation_index}"),
+            ));
+        }
     }
     if let Some(active_image) = reader
         .active_image
@@ -10416,6 +10462,144 @@ fn add_image_annotation_to_note(s: &mut State, annotation_id: ItemId) {
     };
 }
 
+fn resize_annotation_in_reader(reader: &mut ReaderState, annotation_id: ItemId, dw: f32, dh: f32) {
+    let resize_position = |position: &serde_json::Value| -> serde_json::Value {
+        let mut position = position.clone();
+        if let Some(rects) = position
+            .get_mut("rects")
+            .and_then(|value| value.as_array_mut())
+        {
+            for rect in rects.iter_mut() {
+                if let Some(rect) = rect.as_array_mut() {
+                    if rect.len() >= 4 {
+                        if let Some(width) = rect[2].as_f64() {
+                            rect[2] = serde_json::json!(
+                                (width + dw as f64).max(MIN_IMAGE_ANNOTATION_SIZE as f64)
+                            );
+                        }
+                        if let Some(height) = rect[3].as_f64() {
+                            rect[3] = serde_json::json!(
+                                (height + dh as f64).max(MIN_IMAGE_ANNOTATION_SIZE as f64)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        position
+    };
+    for annotation in reader.document_annotations.iter_mut() {
+        if annotation.id == annotation_id {
+            annotation.position = resize_position(&annotation.position);
+        }
+    }
+    for pane_kind in [ReaderPane::Primary, ReaderPane::Secondary] {
+        if pane_kind == ReaderPane::Secondary && reader.secondary.is_none() {
+            continue;
+        }
+        let pane = reader.pane_mut(pane_kind);
+        for annotation in pane.annotations.iter_mut() {
+            if annotation.id == annotation_id {
+                annotation.position = resize_position(&annotation.position);
+            }
+        }
+    }
+}
+
+fn handle_annotation_resize_drag(
+    s: &mut State,
+    annotation_id: ItemId,
+    pane_kind: ReaderPane,
+    page: u32,
+    page_width: f32,
+    page_height: f32,
+    width: f32,
+    height: f32,
+    drag: &mut Drag,
+) {
+    let scale_x = page_width / width.max(1.0);
+    let scale_y = page_height / height.max(1.0);
+    match drag.phase {
+        Phase::Down => {
+            if let Some(reader) = s.reader.as_mut() {
+                activate_reader_pane(reader, pane_kind);
+                reader.resizing_annotation = Some(ActiveAnnotationResize {
+                    annotation_id,
+                    pane: pane_kind,
+                    page,
+                    last: [drag.dx * scale_x, drag.dy * scale_y],
+                });
+            }
+        }
+        Phase::Move => {
+            if let Some(reader) = s.reader.as_mut() {
+                let matches = reader
+                    .resizing_annotation
+                    .as_ref()
+                    .is_some_and(|active| active.annotation_id == annotation_id);
+                if matches {
+                    let total = [drag.dx * scale_x, drag.dy * scale_y];
+                    let last = reader.resizing_annotation.as_ref().unwrap().last;
+                    let dw = total[0] - last[0];
+                    let dh = total[1] - last[1];
+                    if let Some(active) = reader.resizing_annotation.as_mut() {
+                        active.last = total;
+                    }
+                    resize_annotation_in_reader(reader, annotation_id, dw, dh);
+                }
+            }
+        }
+        Phase::Up => {
+            if let Some(reader) = s.reader.as_mut() {
+                reader.resizing_annotation = None;
+            }
+            persist_repositioned_annotation(s, annotation_id, "Annotation resized");
+        }
+    }
+}
+
+fn annotation_resize_handle(
+    movable: bool,
+    annotation_id: ItemId,
+    pane_kind: ReaderPane,
+    page_number: u32,
+    page_width: f32,
+    page_height: f32,
+    width: f32,
+    height: f32,
+    x: f32,
+    y: f32,
+    rect_width: f32,
+    rect_height: f32,
+    key: String,
+) -> El {
+    let handle = el()
+        .key(key)
+        .absolute(x + rect_width - 5.0, y + rect_height - 5.0)
+        .size(10.0, 10.0)
+        .fill(Color::WHITE)
+        .border(1.5, Color::BLACK.alpha(0.6));
+    if movable {
+        handle
+            .cursor(Cursor::ResizeNwse)
+            .on_drag(move |s: &mut State, drag, _| {
+                handle_annotation_resize_drag(
+                    s,
+                    annotation_id,
+                    pane_kind,
+                    page_number,
+                    page_width,
+                    page_height,
+                    width,
+                    height,
+                    drag,
+                )
+            })
+    } else {
+        handle
+    }
+}
+
 fn movable_overlay(
     element: El,
     movable: bool,
@@ -10510,6 +10694,13 @@ fn finish_annotation_move(s: &mut State, annotation_id: ItemId) {
         return;
     }
     reader.moving_annotation = None;
+    persist_repositioned_annotation(s, annotation_id, "Annotation moved");
+}
+
+fn persist_repositioned_annotation(s: &mut State, annotation_id: ItemId, label: &str) {
+    let Some(reader) = s.reader.as_ref() else {
+        return;
+    };
     let Some(annotation) = reader
         .document_annotations
         .iter()
@@ -10523,7 +10714,7 @@ fn finish_annotation_move(s: &mut State, annotation_id: ItemId) {
             .apply(studium_core::LibraryCommand::UpsertAnnotation { annotation })
             .is_ok()
         {
-            s.status = "Annotation moved".to_owned();
+            s.status = label.to_owned();
         }
     }
 }
@@ -14140,6 +14331,115 @@ second"
                 .is_none()
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn dragging_resize_handle_grows_and_persists_image_annotation() {
+        let (path, mut state) = isolated_test_state("image-resize");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let item_id = item.id;
+        let attachment_item_id = ItemId::new();
+        let annotation_id = ItemId::new();
+        let annotation = studium_core::Annotation {
+            id: annotation_id,
+            attachment_item_id,
+            kind: AnnotationKind::Image,
+            page_label: "1".to_owned(),
+            position: serde_json::json!({ "page": 0, "rects": [[100.0, 100.0, 100.0, 80.0]] }),
+            color: "#ffd400".to_owned(),
+            text: None,
+            comment: None,
+            sort_index: "00000".to_owned(),
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+            let mut attachment = Item::new(library, ItemKind::Attachment);
+            attachment.id = attachment_item_id;
+            store.upsert_item(&attachment).unwrap();
+            let mut annotation_item = Item::new(library, ItemKind::Annotation);
+            annotation_item.id = annotation_id;
+            annotation_item
+                .set_field("title", "Image annotation")
+                .unwrap();
+            store
+                .apply(studium_core::LibraryCommand::CreateAnnotation {
+                    item: annotation_item,
+                    annotation: annotation.clone(),
+                })
+                .unwrap();
+        }
+        state.items = vec![item];
+        let mut reader = ReaderState::new(item_id, attachment_item_id, PathBuf::from("paper.pdf"));
+        reader.primary.page_count = 1;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        reader.primary.loading = false;
+        reader.primary.annotations = vec![annotation.clone()];
+        reader.document_annotations = vec![annotation];
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let handle = rt
+            .find("image-resize-primary-0-0")
+            .or_else(|| rt.find("image-resize-primary-0"))
+            .expect("image resize handle");
+        rt.pointer_down(handle.0, handle.1);
+        rt.pointer_move(handle.0 + 20.0, handle.1 + 10.0);
+        rt.pointer_up(handle.0 + 20.0, handle.1 + 10.0);
+        rt.frame(1.0 / 60.0);
+
+        let store = Store::open(&path).unwrap();
+        let annotations = store
+            .annotations_for_attachment(attachment_item_id)
+            .unwrap();
+        assert_eq!(annotations.len(), 1);
+        let rect = annotations[0].position["rects"][0].as_array().unwrap();
+        assert_eq!(rect[0].as_f64().unwrap(), 100.0, "origin stays fixed");
+        assert_eq!(rect[1].as_f64().unwrap(), 100.0, "origin stays fixed");
+        let new_width = rect[2].as_f64().unwrap();
+        let new_height = rect[3].as_f64().unwrap();
+        assert!(new_width > 100.0, "width should grow, got {new_width}");
+        assert!(new_height > 80.0, "height should grow, got {new_height}");
+        assert!(
+            rt.state
+                .reader
+                .as_ref()
+                .unwrap()
+                .resizing_annotation
+                .is_none()
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn resizing_image_annotations_never_shrinks_below_minimum() {
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+        let annotation_id = ItemId::new();
+        let annotation = studium_core::Annotation {
+            id: annotation_id,
+            attachment_item_id: ItemId::new(),
+            kind: AnnotationKind::Image,
+            page_label: "1".to_owned(),
+            position: serde_json::json!({ "page": 0, "rects": [[10.0, 10.0, 20.0, 15.0]] }),
+            color: "#ffd400".to_owned(),
+            text: None,
+            comment: None,
+            sort_index: "00000".to_owned(),
+        };
+        reader.document_annotations = vec![annotation.clone()];
+        reader.primary.annotations = vec![annotation];
+        resize_annotation_in_reader(&mut reader, annotation_id, -100.0, -100.0);
+        let rect = reader.document_annotations[0].position["rects"][0]
+            .as_array()
+            .unwrap();
+        assert_eq!(rect[2].as_f64().unwrap(), 10.0);
+        assert_eq!(rect[3].as_f64().unwrap(), 10.0);
     }
 
     #[test]
