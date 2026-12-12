@@ -174,6 +174,7 @@ These are native improvements beyond strict parity. They still require the same 
 | --- | --- | --- |
 | Local citation graph | Shows every known outgoing reference and incoming citation among local items | inventory |
 | External works | Explicitly discovered referenced and citing works appear as distinct external nodes rather than fake local items | scenario |
+| Discovery collection | Clicking an external graph node collects it as a real deduplicated library item with metadata, creators, topics and cached-work provenance | scenario |
 | Authors | Shared-author expansion distinguishes exact identifiers from name inference | inventory |
 | Topics | Topic relationships expose source and confidence | inventory |
 | Notes | Personal notes and annotations appear as connected research evidence | inventory |

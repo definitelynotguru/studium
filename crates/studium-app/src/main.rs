@@ -174,6 +174,7 @@ struct State {
 #[derive(Debug, Clone)]
 struct GraphNodeView {
     item_id: Option<ItemId>,
+    external_work_id: Option<String>,
     title: String,
     kind: GraphNodeKind,
 }
@@ -480,6 +481,7 @@ impl State {
             if let Some(other_item) = self.items.iter().find(|candidate| candidate.id == other) {
                 self.graph_nodes.push(GraphNodeView {
                     item_id: Some(other),
+                    external_work_id: None,
                     title: other_item.title(),
                     kind: GraphNodeKind::LocalItem,
                 });
@@ -503,6 +505,7 @@ impl State {
         for work in external_works.iter().take(3) {
             self.graph_nodes.push(GraphNodeView {
                 item_id: None,
+                external_work_id: Some(work.id.clone()),
                 title: work.title.clone(),
                 kind: GraphNodeKind::ExternalWork,
             });
@@ -511,6 +514,7 @@ impl State {
             for author in work.authorships.iter().take(2) {
                 self.graph_nodes.push(GraphNodeView {
                     item_id: None,
+                    external_work_id: None,
                     title: author.clone(),
                     kind: GraphNodeKind::Author,
                 });
@@ -518,6 +522,7 @@ impl State {
             for topic in work.topics.iter().take(2) {
                 self.graph_nodes.push(GraphNodeView {
                     item_id: None,
+                    external_work_id: None,
                     title: topic.clone(),
                     kind: GraphNodeKind::Topic,
                 });
@@ -4771,6 +4776,60 @@ fn workspace_pane(
     pane
 }
 
+fn collect_external_work(s: &mut State, external_work_id: String) {
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library".to_owned();
+        return;
+    };
+    let Ok(Some(work)) = store.external_work(&external_work_id) else {
+        s.status = "External work is no longer cached".to_owned();
+        return;
+    };
+    if let Some(index) = s.items.iter().position(|item| {
+        item.fields
+            .get("_openAlexId")
+            .is_some_and(|value| value.as_text() == work.id)
+            || work.doi.as_ref().is_some_and(|doi| {
+                item.fields
+                    .get("DOI")
+                    .or_else(|| item.fields.get("doi"))
+                    .is_some_and(|value| value.as_text().eq_ignore_ascii_case(doi))
+            })
+    }) {
+        s.selected = index;
+        s.selected_workspace = None;
+        s.refresh_graph_context();
+        s.status = "Discovered work is already in the library".to_owned();
+        return;
+    }
+    let Some(library_id) = s
+        .items
+        .get(s.selected)
+        .map(|item| item.library_id)
+        .or_else(|| s.items.first().map(|item| item.library_id))
+    else {
+        s.status = "No library is available for discovered works".to_owned();
+        return;
+    };
+    let Ok(item) = item_from_external_work(library_id, &work) else {
+        s.status = "Could not convert discovered work".to_owned();
+        return;
+    };
+    if store
+        .apply(studium_core::LibraryCommand::CreateItem { item: item.clone() })
+        .is_err()
+        || store.link_external_work(item.id, &work.id).is_err()
+    {
+        s.status = "Could not collect discovered work".to_owned();
+        return;
+    }
+    s.items.push(item);
+    s.selected = s.items.len() - 1;
+    s.selected_workspace = None;
+    s.refresh_graph_context();
+    s.status = format!("Collected discovered work '{}'", work.title);
+}
+
 fn graph_map(
     center_title: &str,
     nodes: &[GraphNodeView],
@@ -4821,6 +4880,7 @@ fn graph_map(
         let x = CENTER_X + angle.cos() * 98.0;
         let y = CENTER_Y + angle.sin() * 62.0;
         let item_id = node.item_id;
+        let external_work_id = node.external_work_id.clone();
         let mut element = graph_node(
             format!("graph-node-{index}"),
             x,
@@ -4843,6 +4903,11 @@ fn graph_map(
                             s.refresh_graph_context();
                         }
                     });
+        } else if let Some(external_work_id) = external_work_id {
+            element = element
+                .role("button")
+                .label(format!("Collect discovered work {}", node.title))
+                .on_press(move |s: &mut State| collect_external_work(s, external_work_id.clone()));
         }
         map = map.child(element);
     }
@@ -7068,21 +7133,25 @@ second"
         state.graph_nodes = vec![
             GraphNodeView {
                 item_id: Some(ItemId::new()),
+                external_work_id: None,
                 title: "Related local paper".into(),
                 kind: GraphNodeKind::LocalItem,
             },
             GraphNodeView {
                 item_id: None,
+                external_work_id: Some("W1".into()),
                 title: "External discovery".into(),
                 kind: GraphNodeKind::ExternalWork,
             },
             GraphNodeView {
                 item_id: None,
+                external_work_id: None,
                 title: "Ada Lovelace".into(),
                 kind: GraphNodeKind::Author,
             },
             GraphNodeView {
                 item_id: None,
+                external_work_id: None,
                 title: "Memory safety".into(),
                 kind: GraphNodeKind::Topic,
             },
@@ -8316,6 +8385,59 @@ second"
         assert_eq!(reader.attachment_item_id, attachment_item.id);
         assert_eq!(reader.primary.page, 3);
         assert_eq!(reader.primary.zoom.get(), 2.0);
+        let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn discovered_external_work_collects_once_with_metadata() {
+        let (path, _) = isolated_test_state("collect-external");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut source = Item::new(library, ItemKind::JournalArticle);
+        source.set_field("title", "Source").unwrap();
+        let work = ExternalWork {
+            id: "W-discovered".into(),
+            title: "Discovered paper".into(),
+            doi: Some("10.1000/discovered".into()),
+            work_type: Some("article".into()),
+            publication_year: Some(2023),
+            cited_by_count: 12,
+            authorships: vec!["Ada Lovelace".into()],
+            topics: vec!["memory safety".into()],
+            referenced_work_ids: Vec::new(),
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&source).unwrap();
+            store.upsert_external_work(&work).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.selected = state
+            .items
+            .iter()
+            .position(|item| item.id == source.id)
+            .unwrap();
+        collect_external_work(&mut state, work.id.clone());
+        assert_eq!(state.items.len(), 2);
+        let collected = &state.items[state.selected];
+        assert_eq!(collected.title(), "Discovered paper");
+        assert_eq!(collected.kind, ItemKind::JournalArticle);
+        assert_eq!(
+            collected.fields.get("DOI").map(|value| value.as_text()),
+            Some("10.1000/discovered".to_owned())
+        );
+        assert_eq!(collected.creators[0].name.display(), "Lovelace, Ada");
+        assert!(collected.tags.contains("memory safety"));
+        let collected_id = collected.id;
+        collect_external_work(&mut state, work.id.clone());
+        assert_eq!(state.items.len(), 2);
+        assert_eq!(state.status, "Discovered work is already in the library");
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.external_works_for_item(collected_id).unwrap()[0].id,
+            work.id
+        );
         let _ = std::fs::remove_file(&path);
     }
 }
