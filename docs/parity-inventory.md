@@ -11,7 +11,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Window | Opens at persisted size and position with platform-correct titlebar behavior | inventory |
 | Tabs | Reader documents open in a native tab strip beside the library tab with close controls, per-document state parking/restoration across tab switches, and layout verified inside the window; reorder and duplicate remain inventory; open tabs and the active document restore across restarts through UI-state storage | scenario |
 | Menus | File, Edit, View, Go, Tools, Window and Help commands match platform conventions and enablement | inventory |
-| Keyboard | Arrow-key row navigation with collapse skipping, Left/Right expand/collapse, Enter opens the selected PDF and Delete trashes selections through application key fallbacks while the reader is closed; new tab/window, close, search activation, advanced search, import and copy shortcuts remain inventory | scenario |
+| Keyboard | Arrow-key row navigation with collapse skipping, Left/Right expand/collapse, Enter opens the selected PDF, Delete trashes selections, Cmd/Ctrl+W closes the active reader tab and Cmd/Ctrl+F focuses the library or reader search field through application key fallbacks; new tab/window, advanced search, import and copy shortcuts remain inventory | scenario |
 | Command state | Commands disable when selection, editable state or active tab makes them invalid | inventory |
 | Undo | Item, collection, tag, note and metadata mutations participate in undo where reference behavior does | inventory |
 | Localization | Strings are externalized, plural-aware and layout-safe in long translations | inventory |

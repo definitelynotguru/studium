@@ -12929,8 +12929,50 @@ fn handle_library_key(s: &mut State, key: &Key) -> bool {
     true
 }
 
-fn on_key(s: &mut State, event: &KeyEvent, _: &mut Tx) -> bool {
-    handle_reader_key(s, &event.key) || handle_library_key(s, &event.key)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommandKeyAction {
+    Ignored,
+    FocusReaderSearch,
+    FocusLibrarySearch,
+    CloseActiveTab,
+}
+
+fn command_key_action(s: &State, key: &Key) -> CommandKeyAction {
+    match key {
+        Key::Command('f') => {
+            if s.reader.is_some() {
+                CommandKeyAction::FocusReaderSearch
+            } else {
+                CommandKeyAction::FocusLibrarySearch
+            }
+        }
+        Key::Command('w') if s.reader.is_some() => CommandKeyAction::CloseActiveTab,
+        _ => CommandKeyAction::Ignored,
+    }
+}
+
+fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if handle_reader_key(s, &event.key) || handle_library_key(s, &event.key) {
+        return true;
+    }
+    match command_key_action(s, &event.key) {
+        CommandKeyAction::FocusReaderSearch => {
+            tx.focus("reader-search", true);
+            true
+        }
+        CommandKeyAction::FocusLibrarySearch => {
+            tx.focus("search", true);
+            true
+        }
+        CommandKeyAction::CloseActiveTab => {
+            if let Some(reader) = s.reader.as_ref() {
+                let id = reader.attachment_item_id;
+                close_reader_tab(s, id);
+            }
+            true
+        }
+        CommandKeyAction::Ignored => false,
+    }
 }
 
 fn main() {
@@ -17374,6 +17416,58 @@ second"
         assert!(
             !handle_library_key(&mut state, &Key::Down),
             "library keys stay inactive while the reader is open"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn command_w_closes_active_reader_tab_and_command_f_focuses_search() {
+        let (path, mut state) = isolated_test_state("cmd-keys");
+        let attachment_id = ItemId::new();
+        let mut reader = ReaderState::new(ItemId::new(), attachment_id, PathBuf::from("paper.pdf"));
+        reader.primary.loading = false;
+        reader.primary.page_count = 1;
+        state.reader = Some(reader);
+        state.reader_tabs = vec![attachment_id];
+        assert_eq!(
+            command_key_action(&state, &Key::Command('w')),
+            CommandKeyAction::CloseActiveTab
+        );
+        assert_eq!(
+            command_key_action(&state, &Key::Command('f')),
+            CommandKeyAction::FocusReaderSearch
+        );
+        assert_eq!(
+            command_key_action(&state, &Key::Command('x')),
+            CommandKeyAction::Ignored
+        );
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        let cmd = rune::Mods {
+            cmd: true,
+            ..Default::default()
+        };
+        rt.key(KeyEvent {
+            key: Key::Command('w'),
+            mods: cmd,
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.reader.is_none(), "cmd-w closes the active tab");
+        assert!(rt.state.reader_tabs.is_empty());
+
+        rt.key(KeyEvent {
+            key: Key::Command('f'),
+            mods: cmd,
+        });
+        rt.frame(1.0 / 60.0);
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("search"),
+            "cmd-f focuses the library search field"
         );
         let _ = std::fs::remove_file(&path);
     }
