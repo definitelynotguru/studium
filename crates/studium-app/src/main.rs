@@ -276,6 +276,7 @@ struct State {
     hypothesis_editors: BTreeMap<(WorkspaceId, usize), TextEdit>,
     note_editor: NoteEditorState,
     annotation_comments: BTreeMap<ItemId, TextEdit>,
+    annotation_selection: std::collections::BTreeSet<ItemId>,
     annotation_texts: BTreeMap<ItemId, TextEdit>,
     evidence_quotes: BTreeMap<EvidenceId, TextEdit>,
     evidence_comments: BTreeMap<EvidenceId, TextEdit>,
@@ -863,6 +864,7 @@ impl State {
             hypothesis_editors: BTreeMap::new(),
             note_editor: NoteEditorState::default(),
             annotation_comments: BTreeMap::new(),
+            annotation_selection: std::collections::BTreeSet::new(),
             annotation_texts: BTreeMap::new(),
             evidence_quotes: BTreeMap::new(),
             evidence_comments: BTreeMap::new(),
@@ -7834,19 +7836,32 @@ fn annotation_sidebar(
             .clone()
             .unwrap_or_else(|| "Annotation".to_owned());
         let excerpt = excerpt.chars().take(120).collect::<String>();
+        let selected = state.annotation_selection.contains(&annotation_id);
         let mut card = col()
             .key(format!("annotation-{index}"))
             .w_full()
             .gap(5.0)
             .padding(8.0)
             .radius(radius::SM)
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if tx.mods().cmd {
+                    if !s.annotation_selection.remove(&annotation_id) {
+                        s.annotation_selection.insert(annotation_id);
+                    }
+                } else {
+                    s.annotation_selection.clear();
+                    s.annotation_selection.insert(annotation_id);
+                }
+            })
             .border(
-                if annotation.page_label == (active.page + 1).to_string() {
+                if selected || annotation.page_label == (active.page + 1).to_string() {
                     2.0
                 } else {
                     1.0
                 },
-                if annotation.page_label == (active.page + 1).to_string() {
+                if selected {
+                    accent
+                } else if annotation.page_label == (active.page + 1).to_string() {
                     accent
                 } else {
                     border
@@ -8010,6 +8025,12 @@ fn annotation_sidebar(
 }
 
 fn set_annotation_color(s: &mut State, annotation_id: ItemId, color: &'static str) {
+    for target in annotation_action_targets(s, annotation_id) {
+        set_annotation_color_one(s, target, color);
+    }
+}
+
+fn set_annotation_color_one(s: &mut State, annotation_id: ItemId, color: &'static str) {
     let mut changed = None;
     if let Some(reader) = s.reader.as_mut() {
         if let Some(annotation) = reader
@@ -8159,33 +8180,51 @@ fn persist_annotation_text(s: &mut State, annotation_id: ItemId) {
     }
 }
 
+/// The annotations a color/delete action applies to: the whole selection when
+/// the acted annotation is part of it, otherwise just the acted annotation.
+fn annotation_action_targets(s: &State, annotation_id: ItemId) -> Vec<ItemId> {
+    if s.annotation_selection.contains(&annotation_id) && s.annotation_selection.len() > 1 {
+        s.annotation_selection.iter().copied().collect()
+    } else {
+        vec![annotation_id]
+    }
+}
+
 fn delete_reader_annotation(s: &mut State, annotation_id: ItemId) {
-    let Ok(mut store) = Store::open(s.db_path.clone()) else {
-        return;
-    };
-    if store
-        .apply(studium_core::LibraryCommand::DeleteAnnotation {
-            annotation_item_id: annotation_id,
-        })
-        .is_err()
-    {
-        return;
-    }
-    if let Some(reader) = s.reader.as_mut() {
-        remove_annotation_from_pane(&mut reader.primary, annotation_id);
-        if let Some(pane) = reader.secondary.as_deref_mut() {
-            remove_annotation_from_pane(pane, annotation_id);
+    let targets = annotation_action_targets(s, annotation_id);
+    let mut deleted = 0usize;
+    for target in targets {
+        let Ok(mut store) = Store::open(s.db_path.clone()) else {
+            return;
+        };
+        if store
+            .apply(studium_core::LibraryCommand::DeleteAnnotation {
+                annotation_item_id: target,
+            })
+            .is_err()
+        {
+            continue;
         }
-        reader
-            .document_annotations
-            .retain(|annotation| annotation.id != annotation_id);
-        reader.image_previews.remove(&annotation_id);
+        deleted += 1;
+        if let Some(reader) = s.reader.as_mut() {
+            remove_annotation_from_pane(&mut reader.primary, target);
+            if let Some(pane) = reader.secondary.as_deref_mut() {
+                remove_annotation_from_pane(pane, target);
+            }
+            reader
+                .document_annotations
+                .retain(|annotation| annotation.id != target);
+            reader.image_previews.remove(&target);
+        }
+        s.items.retain(|item| item.id != target);
+        s.child_links.retain(|link| link.child_item_id != target);
+        s.annotation_comments.remove(&target);
+        s.annotation_texts.remove(&target);
+        s.annotation_selection.remove(&target);
     }
-    s.items.retain(|item| item.id != annotation_id);
-    s.child_links
-        .retain(|link| link.child_item_id != annotation_id);
-    s.annotation_comments.remove(&annotation_id);
-    s.annotation_texts.remove(&annotation_id);
+    if deleted > 1 {
+        s.status = format!("Deleted {deleted} annotations");
+    }
 }
 
 fn remove_annotation_from_pane(pane: &mut PdfPaneState, annotation_id: ItemId) {
@@ -21718,6 +21757,111 @@ second"
         });
         rt.frame(0.1);
         assert!(rt.find_by_role("button", "Move 2 items to trash").is_ok());
+    }
+
+    #[test]
+    fn multi_selected_annotations_batch_recolor_and_delete() {
+        let (path, mut state) = isolated_test_state("annotation-multiselect");
+        let attachment_item_id = ItemId::new();
+        let make = |page: &str| Annotation {
+            id: ItemId::new(),
+            attachment_item_id,
+            kind: AnnotationKind::Highlight,
+            page_label: page.into(),
+            sort_index: format!("0000{page}"),
+            position: serde_json::json!({"range": [0, 4]}),
+            text: Some("evidence".into()),
+            comment: None,
+            color: "#ffd400".into(),
+        };
+        let first = make("1");
+        let second = make("2");
+        {
+            let library = studium_core::LibraryId::new();
+            let mut store = Store::open(&path).unwrap();
+            let mut attachment = Item::new(library, ItemKind::Attachment);
+            attachment.id = attachment_item_id;
+            attachment.set_field("title", "paper.pdf").unwrap();
+            store.upsert_item(&attachment).unwrap();
+            for annotation in [&first, &second] {
+                let mut backing = Item::new(library, ItemKind::Annotation);
+                backing.id = annotation.id;
+                backing.set_field("title", "annotation").unwrap();
+                store.upsert_item(&backing).unwrap();
+                store
+                    .apply(studium_core::LibraryCommand::UpsertAnnotation {
+                        annotation: annotation.clone(),
+                    })
+                    .unwrap();
+            }
+        }
+        let mut reader = ReaderState::new(
+            ItemId::new(),
+            attachment_item_id,
+            PathBuf::from("paper.pdf"),
+        );
+        reader.primary.annotations = vec![first.clone(), second.clone()];
+        reader.document_annotations = vec![first.clone(), second.clone()];
+        state.reader = Some(reader);
+        // select both, then a single color action recolors all selected
+        state.annotation_selection.insert(first.id);
+        state.annotation_selection.insert(second.id);
+        set_annotation_color(&mut state, first.id, "#e5484d");
+        let reader = state.reader.as_ref().unwrap();
+        assert!(
+            reader
+                .document_annotations
+                .iter()
+                .all(|annotation| annotation.color == "#e5484d"),
+            "batch recolor applies to every selected annotation"
+        );
+        // a single delete action removes all selected
+        delete_reader_annotation(&mut state, first.id);
+        assert_eq!(state.status, "Deleted 2 annotations");
+        assert!(
+            state
+                .reader
+                .as_ref()
+                .unwrap()
+                .document_annotations
+                .is_empty(),
+            "batch delete removes every selected annotation"
+        );
+        assert!(
+            state.annotation_selection.is_empty(),
+            "selection clears with deletion"
+        );
+        let store = Store::open(&path).unwrap();
+        assert!(
+            store
+                .annotations_for_attachment(attachment_item_id)
+                .unwrap()
+                .is_empty(),
+            "deletions persist in the store"
+        );
+        // an unselected annotation acts alone even with a selection elsewhere
+        let third = make("3");
+        {
+            let library = studium_core::LibraryId::new();
+            let mut store = Store::open(&path).unwrap();
+            let mut backing = Item::new(library, ItemKind::Annotation);
+            backing.id = third.id;
+            backing.set_field("title", "annotation").unwrap();
+            store.upsert_item(&backing).unwrap();
+            store
+                .apply(studium_core::LibraryCommand::UpsertAnnotation {
+                    annotation: third.clone(),
+                })
+                .unwrap();
+        }
+        if let Some(reader) = state.reader.as_mut() {
+            reader.document_annotations = vec![third.clone()];
+        }
+        let unrelated = ItemId::new();
+        state.annotation_selection.insert(unrelated);
+        let targets = annotation_action_targets(&state, third.id);
+        assert_eq!(targets, vec![third.id], "unselected annotation acts alone");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
