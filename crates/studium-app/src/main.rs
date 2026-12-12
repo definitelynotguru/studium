@@ -865,44 +865,25 @@ fn merge_selected_duplicate(s: &mut State) {
         s.status = format!("Could not merge duplicate: {error}");
         return;
     }
-    if let Ok(Some(merged)) = store.item(primary_item_id) {
-        if let Some(item) = s.items.iter_mut().find(|item| item.id == primary_item_id) {
-            *item = merged;
+    if let Ok(mut items) = store.list_items(10_000) {
+        if let Ok(mut trashed) = store.list_trash_items(10_000) {
+            items.append(&mut trashed);
+            s.items = items;
         }
     }
-    if let Ok(Some(merged_duplicate)) = store.item(duplicate_item_id) {
-        if let Some(item) = s.items.iter_mut().find(|item| item.id == duplicate_item_id) {
-            *item = merged_duplicate;
-        }
-    }
-    for link in &mut s.child_links {
-        if link.parent_item_id == duplicate_item_id {
-            link.parent_item_id = primary_item_id;
-        }
-    }
-    for collection in &mut s.collections {
-        if collection.item_ids.contains(&duplicate_item_id) {
-            collection.item_ids.insert(primary_item_id);
-        }
-    }
-    for workspace in &mut s.workspaces {
-        for entry in &mut workspace.reading_queue {
-            if entry.item_id == duplicate_item_id {
-                entry.item_id = primary_item_id;
-            }
-        }
-        let mut seen = BTreeSet::new();
-        workspace
-            .reading_queue
-            .retain(|entry| seen.insert(entry.item_id));
-        for card in &mut workspace.evidence_board {
-            if card.source_kind == studium_core::EvidenceSourceKind::Item
-                && card.source_item_id == duplicate_item_id
-            {
-                card.source_item_id = primary_item_id;
-            }
-        }
-    }
+    s.child_links = store.child_item_links().unwrap_or_default();
+    s.note_texts = store
+        .all_notes()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|note| (note.item_id, note.plain_text))
+        .collect();
+    s.collections = store
+        .list_collections(primary_item.library_id)
+        .unwrap_or_default();
+    s.workspaces = store
+        .workspaces(primary_item.library_id)
+        .unwrap_or_default();
     s.duplicate_field_choices
         .retain(|(primary, duplicate, _), _| {
             *primary != primary_item_id && *duplicate != duplicate_item_id
@@ -1066,7 +1047,6 @@ fn trash_rows(
         .iter()
         .enumerate()
         .filter(|(_, item)| item.deleted)
-        .filter(|(_, item)| !matches!(item.kind, ItemKind::Attachment | ItemKind::Annotation))
         .filter(|(_, item)| item_matches_query(item, query, note_texts))
         .map(|(item_index, _)| LibraryRow {
             item_index,
@@ -1101,6 +1081,9 @@ fn append_child_rows(
         .collect::<Vec<_>>();
     children.sort_by_key(|(index, _)| items[*index].title().to_lowercase());
     for (item_index, _) in children {
+        if items[item_index].deleted {
+            continue;
+        }
         if !query.is_empty()
             && !subtree_matches(items, links, items[item_index].id, query, depth, note_texts)
         {
@@ -8252,6 +8235,35 @@ second"
     }
 
     #[test]
+    fn hierarchical_rows_exclude_deleted_children() {
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::JournalArticle);
+        parent.set_field("title", "Parent").unwrap();
+        let mut child = Item::new(library, ItemKind::Attachment);
+        child.set_field("title", "Merged attachment").unwrap();
+        child.deleted = true;
+        let items = vec![parent, child];
+        let links = vec![ChildItemLink {
+            child_item_id: items[1].id,
+            parent_item_id: items[0].id,
+            kind: studium_core::ChildItemKind::Attachment,
+        }];
+        let expanded = [items[0].id].into_iter().collect::<BTreeSet<_>>();
+        let rows = library_rows(
+            &items,
+            &links,
+            None,
+            "",
+            &expanded,
+            None,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].item_index, 0);
+    }
+
+    #[test]
     fn hierarchical_rows_include_searchable_children_and_collapse() {
         let library = studium_core::LibraryId::new();
         let mut parent = Item::new(library, ItemKind::JournalArticle);
@@ -8962,6 +8974,16 @@ second"
         rt.frame(0.0);
         assert!(rt.find("saved-search-save").is_some());
         assert!(rt.find("saved-search-delete").is_some());
+    }
+
+    #[test]
+    fn trash_rows_include_deleted_attachment_backing_items() {
+        let library = studium_core::LibraryId::new();
+        let mut attachment = Item::new(library, ItemKind::Attachment);
+        attachment.set_field("title", "Merged PDF").unwrap();
+        attachment.deleted = true;
+        let rows = trash_rows(&[attachment], "", &BTreeMap::new());
+        assert_eq!(rows.len(), 1);
     }
 
     #[test]

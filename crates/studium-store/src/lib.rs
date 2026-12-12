@@ -34,6 +34,26 @@ pub struct Store {
     conn: Connection,
 }
 
+fn attachments_merge_compatible(primary: &Attachment, duplicate: &Attachment) -> bool {
+    if primary.link_mode != duplicate.link_mode || primary.content_type != duplicate.content_type {
+        return false;
+    }
+    let matching_hash = match (&primary.content_hash, &duplicate.content_hash) {
+        (Some(primary_hash), Some(duplicate_hash)) => {
+            !primary_hash.is_empty() && primary_hash == duplicate_hash
+        }
+        _ => false,
+    };
+    if matching_hash {
+        return true;
+    }
+    let web_path = primary.path.starts_with("http://") || primary.path.starts_with("https://");
+    web_path
+        && primary.path == duplicate.path
+        && primary.title == duplicate.title
+        && !primary.path.is_empty()
+}
+
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let conn = Connection::open(path)?;
@@ -327,6 +347,34 @@ impl Store {
             item_id: item.id,
             library_id: item.library_id,
         })
+    }
+
+    fn retarget_graph_edges_tx(
+        tx: &Connection,
+        from_item_id: &str,
+        to_item_id: &str,
+    ) -> Result<()> {
+        tx.execute(
+            "UPDATE OR IGNORE graph_edges SET source_item_id = ?1 WHERE source_item_id = ?2",
+            params![to_item_id, from_item_id],
+        )?;
+        tx.execute(
+            "DELETE FROM graph_edges WHERE source_item_id = ?1",
+            params![from_item_id],
+        )?;
+        tx.execute(
+            "UPDATE OR IGNORE graph_edges SET target_item_id = ?1 WHERE target_item_id = ?2",
+            params![to_item_id, from_item_id],
+        )?;
+        tx.execute(
+            "DELETE FROM graph_edges WHERE target_item_id = ?1",
+            params![from_item_id],
+        )?;
+        tx.execute(
+            "DELETE FROM graph_edges WHERE source_item_id = target_item_id",
+            [],
+        )?;
+        Ok(())
     }
 
     fn upsert_item_tx(tx: &Connection, item: &Item) -> Result<()> {
@@ -639,6 +687,52 @@ impl Store {
             }
         }
 
+        let primary_attachments = self.attachments_for_item(primary_item_id)?;
+        let duplicate_attachments = self.attachments_for_item(duplicate_item_id)?;
+        let mut used_primary_attachments = BTreeSet::new();
+        let mut attachment_merges = Vec::new();
+        for duplicate_attachment in duplicate_attachments {
+            let Some(duplicate_backing) = self.item(duplicate_attachment.item_id)? else {
+                continue;
+            };
+            if duplicate_backing.deleted {
+                continue;
+            }
+            let duplicate_has_annotations = !self
+                .annotations_for_attachment(duplicate_attachment.item_id)?
+                .is_empty();
+            let mut matched_primary = None;
+            for primary_attachment in &primary_attachments {
+                if used_primary_attachments.contains(&primary_attachment.item_id) {
+                    continue;
+                }
+                let Some(primary_backing) = self.item(primary_attachment.item_id)? else {
+                    continue;
+                };
+                if primary_backing.deleted
+                    || !attachments_merge_compatible(primary_attachment, &duplicate_attachment)
+                {
+                    continue;
+                }
+                let primary_has_annotations = !self
+                    .annotations_for_attachment(primary_attachment.item_id)?
+                    .is_empty();
+                if duplicate_has_annotations && primary_has_annotations {
+                    continue;
+                }
+                matched_primary = Some(primary_attachment.clone());
+                break;
+            }
+            if let Some(primary_attachment) = matched_primary {
+                used_primary_attachments.insert(primary_attachment.item_id);
+                attachment_merges.push((
+                    duplicate_attachment,
+                    primary_attachment,
+                    duplicate_backing,
+                ));
+            }
+        }
+
         let primary_id = primary_item_id.to_string();
         let duplicate_id = duplicate_item_id.to_string();
         let tx = self.conn.transaction()?;
@@ -661,26 +755,32 @@ impl Store {
              SELECT ?1, external_work_id FROM item_external_works WHERE item_id = ?2",
             params![primary_id, duplicate_id],
         )?;
-        tx.execute(
-            "UPDATE OR IGNORE graph_edges SET source_item_id = ?1 WHERE source_item_id = ?2",
-            params![primary_id, duplicate_id],
-        )?;
-        tx.execute(
-            "DELETE FROM graph_edges WHERE source_item_id = ?1",
-            params![duplicate_id],
-        )?;
-        tx.execute(
-            "UPDATE OR IGNORE graph_edges SET target_item_id = ?1 WHERE target_item_id = ?2",
-            params![primary_id, duplicate_id],
-        )?;
-        tx.execute(
-            "DELETE FROM graph_edges WHERE target_item_id = ?1",
-            params![duplicate_id],
-        )?;
-        tx.execute(
-            "DELETE FROM graph_edges WHERE source_item_id = target_item_id",
-            [],
-        )?;
+        Self::retarget_graph_edges_tx(&tx, &duplicate_id, &primary_id)?;
+        for (duplicate_attachment, primary_attachment, mut backing_item) in attachment_merges {
+            let duplicate_attachment_id = duplicate_attachment.item_id.to_string();
+            let primary_attachment_id = primary_attachment.item_id.to_string();
+            tx.execute(
+                "UPDATE annotations SET attachment_item_id = ?1 WHERE attachment_item_id = ?2",
+                params![primary_attachment_id, duplicate_attachment_id],
+            )?;
+            tx.execute(
+                "UPDATE notes SET parent_item_id = ?1 WHERE parent_item_id = ?2",
+                params![primary_attachment_id, duplicate_attachment_id],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO attachment_view_states (attachment_item_id, page, zoom)
+                 SELECT ?1, page, zoom FROM attachment_view_states WHERE attachment_item_id = ?2",
+                params![primary_attachment_id, duplicate_attachment_id],
+            )?;
+            tx.execute(
+                "DELETE FROM attachment_view_states WHERE attachment_item_id = ?1",
+                params![duplicate_attachment_id],
+            )?;
+            Self::retarget_graph_edges_tx(&tx, &duplicate_attachment_id, &primary_attachment_id)?;
+            backing_item.deleted = true;
+            backing_item.modified_at = primary.modified_at.clone();
+            Self::upsert_item_tx(&tx, &backing_item)?;
+        }
         for workspace in &workspaces {
             tx.execute(
                 "UPDATE workspaces SET model_json = ?1, name = ?2 WHERE id = ?3",
@@ -2743,5 +2843,108 @@ mod tests {
         let merged = store.item(primary.id).unwrap().unwrap();
         assert_eq!(merged.fields["title"].as_text(), "Duplicate title");
         assert!(!merged.fields.contains_key("DOI"));
+    }
+
+    #[test]
+    fn merge_items_merges_matching_pdf_attachments_and_annotations() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("Test").unwrap();
+        let mut primary = Item::new(library, ItemKind::JournalArticle);
+        primary.set_field("title", "Memory safety").unwrap();
+        let mut duplicate = Item::new(library, ItemKind::JournalArticle);
+        duplicate.set_field("title", "Memory safety").unwrap();
+        store.upsert_item(&primary).unwrap();
+        store.upsert_item(&duplicate).unwrap();
+
+        let attachment_pair = |parent: &Item, title: &str| {
+            let mut backing = Item::new(library, ItemKind::Attachment);
+            backing.set_field("title", title).unwrap();
+            let attachment = Attachment {
+                id: AttachmentId::new(),
+                item_id: backing.id,
+                parent_item_id: Some(parent.id),
+                link_mode: AttachmentLinkMode::ImportedFile,
+                content_type: "application/pdf".into(),
+                path: format!("/tmp/{title}.pdf"),
+                content_hash: Some("same-sha256".into()),
+                title: title.into(),
+            };
+            (backing, attachment)
+        };
+        let (primary_attachment_item, primary_attachment) =
+            attachment_pair(&primary, "primary.pdf");
+        store
+            .create_attachment(&primary, &primary_attachment_item, &primary_attachment)
+            .unwrap();
+        let (duplicate_attachment_item, duplicate_attachment) =
+            attachment_pair(&duplicate, "duplicate.pdf");
+        store
+            .create_attachment(
+                &duplicate,
+                &duplicate_attachment_item,
+                &duplicate_attachment,
+            )
+            .unwrap();
+
+        let annotation_item = Item::new(library, ItemKind::Annotation);
+        let annotation = Annotation {
+            id: annotation_item.id,
+            attachment_item_id: duplicate_attachment_item.id,
+            kind: AnnotationKind::Highlight,
+            page_label: "1".into(),
+            sort_index: "00001".into(),
+            position: serde_json::json!({"page": 0, "rects": []}),
+            text: Some("important".into()),
+            comment: None,
+            color: "#ffd400".into(),
+        };
+        store
+            .apply(LibraryCommand::CreateAnnotation {
+                item: annotation_item,
+                annotation,
+            })
+            .unwrap();
+        store
+            .upsert_reader_view_state(ReaderViewState {
+                attachment_item_id: duplicate_attachment_item.id,
+                page: 7,
+                zoom: 1.5,
+            })
+            .unwrap();
+
+        store.merge_items(primary.id, duplicate.id).unwrap();
+        assert!(
+            store
+                .item(duplicate_attachment_item.id)
+                .unwrap()
+                .unwrap()
+                .deleted
+        );
+        assert_eq!(
+            store
+                .annotations_for_attachment(primary_attachment_item.id)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            store
+                .annotations_for_attachment(duplicate_attachment_item.id)
+                .unwrap()
+                .is_empty()
+        );
+        let view_state = store
+            .reader_view_state(primary_attachment_item.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(view_state.page, 7);
+        assert_eq!(view_state.zoom, 1.5);
+        assert!(
+            store
+                .reader_view_state(duplicate_attachment_item.id)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.attachments_for_item(primary.id).unwrap().len(), 2);
     }
 }
