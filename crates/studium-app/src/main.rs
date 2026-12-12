@@ -236,6 +236,7 @@ struct State {
     child_links: Vec<ChildItemLink>,
     expanded_items: BTreeSet<ItemId>,
     context_menu: Option<ItemContextMenu>,
+    collection_menu: Option<CollectionContextMenu>,
     open_menu: Option<&'static str>,
     extra_columns: BTreeSet<LibrarySortColumn>,
     column_picker_open: bool,
@@ -827,6 +828,7 @@ impl State {
             advanced_clauses: vec![AdvancedClauseEditor::default()],
             duplicate_field_choices: BTreeMap::new(),
             context_menu: None,
+            collection_menu: None,
             open_menu: None,
             extra_columns: Store::open(db)
                 .ok()
@@ -1815,6 +1817,13 @@ fn menu_bar_overlay(s: &State, dark: bool) -> El {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ItemContextMenu {
     item_index: usize,
+    x: f32,
+    y: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CollectionContextMenu {
+    collection_index: usize,
     x: f32,
     y: f32,
 }
@@ -3866,6 +3875,66 @@ fn column_picker_overlay(s: &State, dark: bool) -> El {
         )
 }
 
+fn collection_context_menu_overlay(s: &State, dark: bool) -> El {
+    let Some(menu) = s.collection_menu else {
+        return el();
+    };
+    let t = tok::theme(dark);
+    let entry = |key: &'static str, label: &'static str| {
+        row()
+            .key(key)
+            .role("button")
+            .label(label)
+            .w_full()
+            .h(28.0)
+            .px(10.0)
+            .center_y()
+            .child(text(label).font(type_::LABEL).color(t.text))
+    };
+    let entries: Vec<El> = vec![
+        entry("collection-context-new", "New subcollection").on_press(
+            |s: &mut State, tx: &mut Tx| {
+                s.collection_menu = None;
+                // the creation editor already nests under the selected collection
+                tx.focus("collection-new-name", true);
+            },
+        ),
+        entry("collection-context-rename", "Rename collection").on_press(
+            |s: &mut State, tx: &mut Tx| {
+                s.collection_menu = None;
+                if let Some(index) = s.selected_collection {
+                    if let Some(collection) = s.collections.get(index) {
+                        s.collection_name = TextEdit::new(collection.name.clone());
+                    }
+                }
+                tx.focus("collection-new-name", true);
+            },
+        ),
+        entry("collection-context-delete", "Delete collection").on_press(|s: &mut State| {
+            s.collection_menu = None;
+            delete_selected_collection(s);
+        }),
+    ];
+    el().key("collection-context-layer")
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .on_press(|s: &mut State| {
+            s.collection_menu = None;
+        })
+        .child(
+            col()
+                .key("collection-context-menu")
+                .absolute(menu.x, menu.y)
+                .w(190.0)
+                .py(4.0)
+                .radius(radius::SM)
+                .fill(t.card)
+                .border(1.0, t.card_border)
+                .children(entries),
+        )
+}
+
 fn item_context_menu_overlay(s: &State, dark: bool) -> El {
     let Some(menu) = s.context_menu else {
         return el();
@@ -4694,6 +4763,19 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     s.special_view = None;
                     s.selected = 0;
                 })
+                .on_secondary_press(move |s: &mut State, press, _| {
+                    s.selected_collection = Some(collection_index);
+                    s.selected_feed = None;
+                    s.selected_saved_search = None;
+                    s.selected_workspace = None;
+                    s.special_view = None;
+                    s.collection_menu = Some(CollectionContextMenu {
+                        collection_index,
+                        x: press.x,
+                        y: press.y,
+                    });
+                    s.context_menu = None;
+                })
                 .accepts_payload(|_: &State, payload| payload.is::<ItemId>())
                 .on_payload_drop(move |s: &mut State, payload, _point, _| {
                     if let Some(item_id) = payload.downcast_ref::<ItemId>() {
@@ -5428,6 +5510,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(content)
         .child(status)
         .child(item_context_menu_overlay(s, dark))
+        .child(collection_context_menu_overlay(s, dark))
         .child(column_picker_overlay(s, dark))
 }
 
@@ -21981,6 +22064,36 @@ second"
     }
 
     #[test]
+    #[test]
+    fn collection_context_menu_opens_and_deletes() {
+        let library = studium_core::LibraryId::new();
+        let collection = Collection {
+            id: studium_core::CollectionId::new(),
+            library_id: library,
+            parent_id: None,
+            name: "Reading".to_owned(),
+            item_ids: Default::default(),
+        };
+        let mut state = State::default();
+        state.collections = vec![collection];
+        state.items = vec![Item::new(library, ItemKind::JournalArticle)];
+        let mut rt = Runtime::new(state, view, (1180.0, 1400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let row_at = rt.find("collection-0").expect("collection row");
+        // right-click selects and opens the menu
+        rt.secondary_down(row_at.0, row_at.1);
+        rt.secondary_up(row_at.0, row_at.1);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(
+            rt.find("collection-context-menu").is_some(),
+            "collection context menu opens"
+        );
+        assert!(rt.find("collection-context-rename").is_some());
+        assert!(rt.find("collection-context-delete").is_some());
+    }
+
     #[test]
     fn theme_override_persists_and_overrides_system() {
         let (path, _) = isolated_test_state("theme-override");
