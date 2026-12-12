@@ -198,6 +198,13 @@ enum ItemCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Merge a duplicate item into the primary item
+    Merge {
+        /// Item ID to keep
+        primary_item_id: String,
+        /// Duplicate item ID to merge and move to trash
+        duplicate_item_id: String,
+    },
     /// Change a bibliographic item type
     Type {
         /// Item ID
@@ -625,6 +632,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     print_item(&item);
                 }
+            }
+            ItemCommands::Merge {
+                primary_item_id,
+                duplicate_item_id,
+            } => {
+                let primary_item_id = ItemId::parse(&primary_item_id)?;
+                let duplicate_item_id = ItemId::parse(&duplicate_item_id)?;
+                store.apply(LibraryCommand::MergeItems {
+                    primary_item_id,
+                    duplicate_item_id,
+                })?;
+                println!("merged	{}	{}", primary_item_id, duplicate_item_id);
             }
             ItemCommands::Type { item_id, kind } => {
                 let item_id = ItemId::parse(&item_id)?;

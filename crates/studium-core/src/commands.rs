@@ -24,6 +24,10 @@ pub enum LibraryCommand {
         item_id: ItemId,
         kind: ItemKind,
     },
+    MergeItems {
+        primary_item_id: ItemId,
+        duplicate_item_id: ItemId,
+    },
     AddTag {
         item_id: ItemId,
         tag: String,
@@ -108,6 +112,10 @@ pub enum LibraryEvent {
     },
     ItemUpdated {
         item_id: ItemId,
+    },
+    ItemsMerged {
+        primary_item_id: ItemId,
+        duplicate_item_id: ItemId,
     },
     ItemTrashed {
         item_id: ItemId,

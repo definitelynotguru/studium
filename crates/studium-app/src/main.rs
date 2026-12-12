@@ -720,6 +720,101 @@ fn duplicate_item_ids(items: &[Item]) -> BTreeSet<ItemId> {
         .collect()
 }
 
+fn duplicate_partners(items: &[Item], item_id: ItemId) -> Vec<ItemId> {
+    let Some(item) = items.iter().find(|item| item.id == item_id) else {
+        return Vec::new();
+    };
+    let Some(key) = bibliographic_duplicate_key(item) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter(|candidate| {
+            candidate.id != item_id && bibliographic_duplicate_key(candidate).as_ref() == Some(&key)
+        })
+        .map(|candidate| candidate.id)
+        .collect()
+}
+
+fn merge_selected_duplicate(s: &mut State) {
+    let Some(primary_index) = s.items.get(s.selected).map(|_| s.selected) else {
+        return;
+    };
+    let Some(primary_item) = s.items.get(primary_index) else {
+        return;
+    };
+    let primary_item_id = primary_item.id;
+    let Some(duplicate_item_id) = duplicate_partners(&s.items, primary_item_id)
+        .first()
+        .copied()
+    else {
+        s.status = "No duplicate candidate is available to merge".to_owned();
+        return;
+    };
+    let duplicate_title = s
+        .items
+        .iter()
+        .find(|item| item.id == duplicate_item_id)
+        .map(Item::title)
+        .unwrap_or_else(|| "duplicate".to_owned());
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library for duplicate merge".to_owned();
+        return;
+    };
+    if let Err(error) = store.apply(studium_core::LibraryCommand::MergeItems {
+        primary_item_id,
+        duplicate_item_id,
+    }) {
+        s.status = format!("Could not merge duplicate: {error}");
+        return;
+    }
+    if let Ok(Some(merged)) = store.item(primary_item_id) {
+        if let Some(item) = s.items.iter_mut().find(|item| item.id == primary_item_id) {
+            *item = merged;
+        }
+    }
+    if let Ok(Some(merged_duplicate)) = store.item(duplicate_item_id) {
+        if let Some(item) = s.items.iter_mut().find(|item| item.id == duplicate_item_id) {
+            *item = merged_duplicate;
+        }
+    }
+    for link in &mut s.child_links {
+        if link.parent_item_id == duplicate_item_id {
+            link.parent_item_id = primary_item_id;
+        }
+    }
+    for collection in &mut s.collections {
+        if collection.item_ids.contains(&duplicate_item_id) {
+            collection.item_ids.insert(primary_item_id);
+        }
+    }
+    for workspace in &mut s.workspaces {
+        for entry in &mut workspace.reading_queue {
+            if entry.item_id == duplicate_item_id {
+                entry.item_id = primary_item_id;
+            }
+        }
+        let mut seen = BTreeSet::new();
+        workspace
+            .reading_queue
+            .retain(|entry| seen.insert(entry.item_id));
+        for card in &mut workspace.evidence_board {
+            if card.source_kind == studium_core::EvidenceSourceKind::Item
+                && card.source_item_id == duplicate_item_id
+            {
+                card.source_item_id = primary_item_id;
+            }
+        }
+    }
+    s.selected = s
+        .items
+        .iter()
+        .position(|item| item.id == primary_item_id)
+        .unwrap_or(0);
+    s.refresh_graph_context();
+    s.status = format!("Merged duplicate '{duplicate_title}'");
+}
+
 fn unfiled_item_ids(items: &[Item], collections: &[Collection]) -> BTreeSet<ItemId> {
     let filed = collections
         .iter()
@@ -5857,6 +5952,28 @@ fn detail_pane(
             item, text_color, secondary, border, accent,
         ));
     }
+    if state.special_view == Some(LibrarySpecialView::Duplicates)
+        && !duplicate_partners(&state.items, item.id).is_empty()
+    {
+        pane = pane.child(
+            row()
+                .key("merge-duplicate")
+                .role("button")
+                .label("Merge the next matching duplicate into this item")
+                .w_full()
+                .h(30.0)
+                .center()
+                .radius(radius::SM)
+                .fill(accent.alpha(0.18))
+                .border(1.0, accent)
+                .on_press(|s: &mut State| merge_selected_duplicate(s))
+                .child(
+                    text("Merge next duplicate")
+                        .font(type_::LABEL)
+                        .color(text_color),
+                ),
+        );
+    }
     pane = pane.child(
         row()
             .key("detail-citation-actions")
@@ -8859,6 +8976,74 @@ second"
         rt.frame(0.0);
         assert!(rt.find("import-pdf").is_some());
     }
+    #[test]
+    fn duplicate_merge_button_combines_selected_item_with_matching_candidate() {
+        let (path, _) = isolated_test_state("duplicate-merge");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut primary = Item::new(library, ItemKind::JournalArticle);
+        primary.set_field("title", "Memory safety").unwrap();
+        primary.set_field("date", "2024").unwrap();
+        primary
+            .creators
+            .push(studium_core::Creator::person("Ada", "Lovelace", 0));
+        primary.add_tag("rust").unwrap();
+        let primary_id = primary.id;
+        let mut duplicate = Item::new(library, ItemKind::JournalArticle);
+        duplicate.set_field("title", "Memory safety").unwrap();
+        duplicate.set_field("date", "2024").unwrap();
+        duplicate.set_field("DOI", "10.1/memory").unwrap();
+        duplicate
+            .creators
+            .push(studium_core::Creator::person("Ada", "Lovelace", 0));
+        duplicate.add_tag("memory").unwrap();
+        let duplicate_id = duplicate.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&primary).unwrap();
+            store.upsert_item(&duplicate).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.special_view = Some(LibrarySpecialView::Duplicates);
+        state.selected = state
+            .items
+            .iter()
+            .position(|item| item.id == primary_id)
+            .unwrap();
+        let mut rt = Runtime::new(state, view, (1180.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let merge_at = rt.find("merge-duplicate").expect("merge duplicate button");
+        rt.pointer_down(merge_at.0, merge_at.1);
+        rt.pointer_up(merge_at.0, merge_at.1);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.items.iter().filter(|item| !item.deleted).count(),
+            1
+        );
+        let primary = rt
+            .state
+            .items
+            .iter()
+            .find(|item| item.id == primary_id)
+            .unwrap();
+        assert_eq!(primary.fields["DOI"].as_text(), "10.1/memory");
+        assert!(primary.tags.contains("rust"));
+        assert!(primary.tags.contains("memory"));
+        assert!(
+            rt.state
+                .items
+                .iter()
+                .find(|item| item.id == duplicate_id)
+                .unwrap()
+                .deleted
+        );
+        let store = Store::open(&path).unwrap();
+        assert!(store.item(duplicate_id).unwrap().unwrap().deleted);
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn unfiled_and_duplicate_views_filter_expected_items() {
         let library = studium_core::LibraryId::new();

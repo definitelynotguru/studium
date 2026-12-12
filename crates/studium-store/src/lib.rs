@@ -150,6 +150,16 @@ impl Store {
                 self.upsert_item(&item)?;
                 Ok(LibraryEvent::ItemUpdated { item_id })
             }
+            LibraryCommand::MergeItems {
+                primary_item_id,
+                duplicate_item_id,
+            } => {
+                self.merge_items(primary_item_id, duplicate_item_id)?;
+                Ok(LibraryEvent::ItemsMerged {
+                    primary_item_id,
+                    duplicate_item_id,
+                })
+            }
             LibraryCommand::AddTag { item_id, tag } => {
                 let Some(mut item) = self.item(item_id)? else {
                     return Err(StoreError::MissingItem(item_id.to_string()));
@@ -494,6 +504,172 @@ impl Store {
             modified_at,
             deleted: deleted != 0,
         }))
+    }
+
+    /// Merge one bibliographic duplicate into the primary item, preserving the primary's
+    /// populated metadata while retargeting children, memberships, graph edges, external-work
+    /// links, and workspace references transactionally before moving the duplicate to trash.
+    pub fn merge_items(
+        &mut self,
+        primary_item_id: ItemId,
+        duplicate_item_id: ItemId,
+    ) -> Result<()> {
+        if primary_item_id == duplicate_item_id {
+            return Err(studium_core::Error::invalid(
+                "duplicate item",
+                "an item cannot be merged into itself",
+            )
+            .into());
+        }
+        let Some(mut primary) = self.item(primary_item_id)? else {
+            return Err(StoreError::MissingItem(primary_item_id.to_string()));
+        };
+        let Some(mut duplicate) = self.item(duplicate_item_id)? else {
+            return Err(StoreError::MissingItem(duplicate_item_id.to_string()));
+        };
+        for item in [&primary, &duplicate] {
+            if item.deleted {
+                return Err(studium_core::Error::invalid(
+                    "item",
+                    "trashed items must be restored before merging",
+                )
+                .into());
+            }
+            if matches!(
+                item.kind,
+                ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+            ) {
+                return Err(studium_core::Error::invalid(
+                    "item",
+                    "attachment, note, and annotation backing items cannot merge directly",
+                )
+                .into());
+            }
+        }
+        if primary.library_id != duplicate.library_id || primary.kind != duplicate.kind {
+            return Err(studium_core::Error::invalid(
+                "item",
+                "only same-kind items in the same library can merge",
+            )
+            .into());
+        }
+        for (key, value) in &duplicate.fields {
+            let missing = primary
+                .fields
+                .get(key)
+                .map(|current| current.as_text().trim().is_empty())
+                .unwrap_or(true);
+            if missing {
+                primary.fields.insert(key.clone(), value.clone());
+            }
+        }
+        let mut existing_creators = primary
+            .creators
+            .iter()
+            .map(|creator| {
+                format!(
+                    "{}|{}",
+                    creator.role.as_str(),
+                    creator.name.display().to_lowercase()
+                )
+            })
+            .collect::<BTreeSet<_>>();
+        for creator in &duplicate.creators {
+            let key = format!(
+                "{}|{}",
+                creator.role.as_str(),
+                creator.name.display().to_lowercase()
+            );
+            if existing_creators.insert(key) {
+                primary.creators.push(creator.clone());
+            }
+        }
+        for (order, creator) in primary.creators.iter_mut().enumerate() {
+            creator.order = order as u32;
+        }
+        primary.tags.extend(duplicate.tags.iter().cloned());
+        if duplicate.created_at < primary.created_at {
+            primary.created_at = duplicate.created_at.clone();
+        }
+        primary.modified_at = studium_core::time::now_iso8601();
+        duplicate.deleted = true;
+        duplicate.modified_at = primary.modified_at.clone();
+
+        let mut workspaces = self.workspaces(primary.library_id)?;
+        for workspace in &mut workspaces {
+            for entry in &mut workspace.reading_queue {
+                if entry.item_id == duplicate_item_id {
+                    entry.item_id = primary_item_id;
+                }
+            }
+            let mut seen_queue = BTreeSet::new();
+            workspace
+                .reading_queue
+                .retain(|entry| seen_queue.insert(entry.item_id));
+            for card in &mut workspace.evidence_board {
+                if card.source_kind == studium_core::EvidenceSourceKind::Item
+                    && card.source_item_id == duplicate_item_id
+                {
+                    card.source_item_id = primary_item_id;
+                }
+            }
+        }
+
+        let primary_id = primary_item_id.to_string();
+        let duplicate_id = duplicate_item_id.to_string();
+        let tx = self.conn.transaction()?;
+        Self::upsert_item_tx(&tx, &primary)?;
+        tx.execute(
+            "UPDATE attachments SET parent_item_id = ?1 WHERE parent_item_id = ?2",
+            params![primary_id, duplicate_id],
+        )?;
+        tx.execute(
+            "UPDATE notes SET parent_item_id = ?1 WHERE parent_item_id = ?2",
+            params![primary_id, duplicate_id],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO collection_items (collection_id, item_id, position)
+             SELECT collection_id, ?1, position FROM collection_items WHERE item_id = ?2",
+            params![primary_id, duplicate_id],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO item_external_works (item_id, external_work_id)
+             SELECT ?1, external_work_id FROM item_external_works WHERE item_id = ?2",
+            params![primary_id, duplicate_id],
+        )?;
+        tx.execute(
+            "UPDATE OR IGNORE graph_edges SET source_item_id = ?1 WHERE source_item_id = ?2",
+            params![primary_id, duplicate_id],
+        )?;
+        tx.execute(
+            "DELETE FROM graph_edges WHERE source_item_id = ?1",
+            params![duplicate_id],
+        )?;
+        tx.execute(
+            "UPDATE OR IGNORE graph_edges SET target_item_id = ?1 WHERE target_item_id = ?2",
+            params![primary_id, duplicate_id],
+        )?;
+        tx.execute(
+            "DELETE FROM graph_edges WHERE target_item_id = ?1",
+            params![duplicate_id],
+        )?;
+        tx.execute(
+            "DELETE FROM graph_edges WHERE source_item_id = target_item_id",
+            [],
+        )?;
+        for workspace in &workspaces {
+            tx.execute(
+                "UPDATE workspaces SET model_json = ?1, name = ?2 WHERE id = ?3",
+                params![
+                    serde_json::to_string(workspace)?,
+                    workspace.name,
+                    workspace.id.to_string()
+                ],
+            )?;
+        }
+        Self::upsert_item_tx(&tx, &duplicate)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Permanently delete a trashed item and every backing child item reachable through
@@ -2412,5 +2588,108 @@ mod tests {
                 .is_err()
         );
         assert!(store.item(mismatched_item.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn merge_items_combines_metadata_children_collections_and_workspaces() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("Test").unwrap();
+        let mut primary = Item::new(library, ItemKind::JournalArticle);
+        primary.set_field("title", "Memory safety").unwrap();
+        primary.set_field("date", "2024").unwrap();
+        primary.creators.push(Creator::person("Ada", "Lovelace", 0));
+        primary.add_tag("rust").unwrap();
+        let mut duplicate = Item::new(library, ItemKind::JournalArticle);
+        duplicate.set_field("title", "Memory safety").unwrap();
+        duplicate.set_field("date", "2024").unwrap();
+        duplicate.set_field("DOI", "10.1/memory").unwrap();
+        duplicate
+            .set_field("abstractNote", "Merged abstract")
+            .unwrap();
+        duplicate
+            .creators
+            .push(Creator::person("Ada", "Lovelace", 0));
+        duplicate
+            .creators
+            .push(Creator::person("Grace", "Hopper", 1));
+        duplicate.add_tag("memory").unwrap();
+        store.upsert_item(&primary).unwrap();
+        store.upsert_item(&duplicate).unwrap();
+
+        let mut collection = Collection {
+            id: CollectionId::new(),
+            library_id: library,
+            parent_id: None,
+            name: "Systems".into(),
+            item_ids: BTreeSet::new(),
+        };
+        collection.item_ids.insert(duplicate.id);
+        store.upsert_collection(&collection).unwrap();
+
+        let mut note_item = Item::new(library, ItemKind::Note);
+        note_item.set_field("title", "Duplicate note").unwrap();
+        store
+            .apply(LibraryCommand::CreateNote {
+                item: note_item.clone(),
+                note: Note {
+                    id: studium_core::NoteId::new(),
+                    item_id: note_item.id,
+                    parent_item_id: Some(duplicate.id),
+                    title: "Duplicate note".into(),
+                    html: "<p>Note</p>".into(),
+                    plain_text: "Note".into(),
+                },
+            })
+            .unwrap();
+
+        let mut workspace = Workspace {
+            id: WorkspaceId::new(),
+            library_id: library,
+            name: "Workspace".into(),
+            questions: vec![],
+            hypotheses: vec![],
+            reading_queue: vec![],
+            evidence_board: vec![],
+            notes: BTreeSet::new(),
+        };
+        workspace.reading_queue.push(ReadingQueueEntry {
+            item_id: primary.id,
+            status: ReadingStatus::Reading,
+            position: 0,
+            priority: 1,
+        });
+        workspace.reading_queue.push(ReadingQueueEntry {
+            item_id: duplicate.id,
+            status: ReadingStatus::Queued,
+            position: 1,
+            priority: 1,
+        });
+        store.upsert_workspace(&workspace).unwrap();
+
+        store.merge_items(primary.id, duplicate.id).unwrap();
+        let merged = store.item(primary.id).unwrap().unwrap();
+        assert!(store.item(duplicate.id).unwrap().unwrap().deleted);
+        assert_eq!(merged.fields["DOI"].as_text(), "10.1/memory");
+        assert_eq!(merged.fields["abstractNote"].as_text(), "Merged abstract");
+        assert!(merged.tags.contains("rust"));
+        assert!(merged.tags.contains("memory"));
+        assert_eq!(merged.creators.len(), 2);
+        assert_eq!(merged.creators[1].name.display(), "Hopper, Grace");
+        let notes = store.notes_for_item(primary.id).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].title, "Duplicate note");
+        let collections = store.list_collections(library).unwrap();
+        assert!(collections[0].item_ids.contains(&primary.id));
+        assert!(collections[0].item_ids.contains(&duplicate.id));
+        let workspaces = store.workspaces(library).unwrap();
+        assert_eq!(workspaces[0].reading_queue.len(), 1);
+        assert_eq!(workspaces[0].reading_queue[0].item_id, primary.id);
+        assert!(
+            store
+                .search("Merged abstract", 10)
+                .unwrap()
+                .iter()
+                .any(|item| item.id == primary.id)
+        );
     }
 }

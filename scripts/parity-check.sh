@@ -61,6 +61,16 @@ fi
 search=$($BIN --db "$DB" search memory)
 need "$search" "Memory safety" "full-text metadata search"
 
+step "duplicate merge preserves the primary item and absorbs metadata"
+duplicate_id=$($BIN --db "$DB" item create book --title "Memory safety in systems research" | cut -f1)
+$BIN --db "$DB" item set "$duplicate_id" DOI 10.1/merged-duplicate >/dev/null
+merged=$($BIN --db "$DB" item merge "$item_id" "$duplicate_id")
+need "$merged" "merged" "duplicate merge command"
+shown=$($BIN --db "$DB" item show "$item_id")
+need "$shown" "10.1/merged-duplicate" "duplicate metadata merged into primary"
+duplicate_shown=$($BIN --db "$DB" item show "$duplicate_id")
+need "$duplicate_shown" "deleted	true" "merged duplicate moved to trash"
+
 step "advanced and saved searches"
 advanced=$($BIN --db "$DB" search --clause title:contains:memory --clause tag:is:rust)
 need "$advanced" "Memory safety in systems research" "multi-condition advanced search"

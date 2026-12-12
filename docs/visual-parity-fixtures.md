@@ -17,6 +17,7 @@ Required surfaces:
 - `detail-attachment-open-N` / `detail-attachment-reveal-N`: system open and file-manager reveal actions for local attachments
 - `detail-notes` / `detail-note-N`: actionable note rows with title and plaintext preview
 - `note-format-toolbar` / `note-format-*`: rich-note inline and paragraph formatting actions
+- `merge-duplicate`: duplicate-view merge action for the selected primary candidate
 
 Behavioral fixtures extending this baseline:
 
@@ -92,6 +93,7 @@ Behavioral fixtures extending this baseline:
 - `dropping_pdf_files_on_library_starts_batch_import` verifies drag-and-drop PDF import starts from the library surface
 - `batch_pdf_import_results_create_all_hierarchical_items` verifies multi-file import results all persist as parent/attachment hierarchies
 - `note_format_toolbar_bolds_selection_and_autosaves_html` verifies rich-note formatting persists serialized HTML transactionally
+- `duplicate_merge_button_combines_selected_item_with_matching_candidate` verifies native duplicate merging and persistent removal
 
 ## Golden-image policy
 
