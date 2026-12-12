@@ -3919,7 +3919,9 @@ name = "studium-app"
 version = "0.1.0"
 dependencies = [
  "rune",
+ "serde_json",
  "studium-core",
+ "studium-pdf",
  "studium-store",
 ]
 

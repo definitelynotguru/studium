@@ -7,7 +7,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use studium_cite::format_bibliography;
 use studium_core::{
-    Attachment, AttachmentId, AttachmentLinkMode, Item, ItemId, ItemKind, LibraryId,
+    Attachment, AttachmentId, AttachmentLinkMode, Creator, CreatorName, CreatorRole, Hypothesis,
+    Item, ItemId, ItemKind, LibraryId, ReadingQueueEntry, ReadingStatus, ResearchQuestion,
+    Workspace, WorkspaceId,
 };
 use studium_graph::KnowledgeGraph;
 use studium_pdf::{PdfEngine, PdfiumEngine};
@@ -15,7 +17,11 @@ use studium_store::Store;
 use walkdir::WalkDir;
 
 #[derive(Debug, Parser)]
-#[command(name = "studium", version, about = "A programmable local-first research workspace")]
+#[command(
+    name = "studium",
+    version,
+    about = "A programmable local-first research workspace"
+)]
 struct Cli {
     /// SQLite database path
     #[arg(long, global = true)]
@@ -60,10 +66,20 @@ enum Commands {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+    /// Create, edit, inspect, tag, trash, or restore items
+    Item {
+        #[command(subcommand)]
+        command: ItemCommands,
+    },
     /// Manage collection hierarchies and membership
     Collection {
         #[command(subcommand)]
         command: CollectionCommands,
+    },
+    /// Manage research workspaces
+    Workspace {
+        #[command(subcommand)]
+        command: WorkspaceCommands,
     },
     /// Show knowledge-graph relationships
     Graph {
@@ -77,6 +93,157 @@ enum Commands {
         #[arg(long, default_value_t = 1)]
         depth: u8,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum ItemCommands {
+    /// Create an item
+    Create {
+        /// Reference-compatible item kind, such as journalArticle or book
+        kind: String,
+        /// Item title
+        #[arg(long)]
+        title: String,
+    },
+    /// Show an item
+    Show {
+        /// Item ID
+        item_id: String,
+        /// Emit JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set a metadata field; an empty value removes it
+    Set {
+        /// Item ID
+        item_id: String,
+        /// Metadata field key
+        key: String,
+        /// Metadata field value
+        value: String,
+    },
+    /// Add a creator
+    CreatorAdd {
+        /// Item ID
+        item_id: String,
+        /// Given name
+        #[arg(long)]
+        first: Option<String>,
+        /// Family name
+        #[arg(long)]
+        last: Option<String>,
+        /// Organization name
+        #[arg(long)]
+        organization: Option<String>,
+        /// Reference-compatible creator role
+        #[arg(long, default_value = "author")]
+        role: String,
+    },
+    /// Add a tag
+    TagAdd {
+        /// Item ID
+        item_id: String,
+        /// Tag
+        tag: String,
+    },
+    /// Remove a tag
+    TagRemove {
+        /// Item ID
+        item_id: String,
+        /// Tag
+        tag: String,
+    },
+    /// Move an item to trash
+    Trash {
+        /// Item ID
+        item_id: String,
+    },
+    /// Restore an item from trash
+    Restore {
+        /// Item ID
+        item_id: String,
+    },
+    /// List attachments associated with an item
+    Attachments {
+        /// Item ID
+        item_id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum WorkspaceCommands {
+    /// List workspaces
+    List,
+    /// Create a workspace
+    Create {
+        /// Workspace name
+        name: String,
+    },
+    /// Show workspace details
+    Show {
+        /// Workspace ID or name
+        workspace: String,
+    },
+    /// Add a research question
+    Question {
+        /// Workspace ID or name
+        workspace: String,
+        /// Question text
+        text: String,
+    },
+    /// Add a hypothesis
+    Hypothesis {
+        /// Workspace ID or name
+        workspace: String,
+        /// Hypothesis statement
+        statement: String,
+        /// Confidence from 0 to 100
+        #[arg(long, default_value_t = 50)]
+        confidence: u8,
+    },
+    /// Link evidence to a hypothesis by hypothesis index
+    Evidence {
+        /// Workspace ID or name
+        workspace: String,
+        /// Zero-based hypothesis index
+        hypothesis_index: usize,
+        /// Evidence item ID
+        item_id: String,
+    },
+    /// Add an item to the reading queue
+    Enqueue {
+        /// Workspace ID or name
+        workspace: String,
+        /// Item ID
+        item_id: String,
+        /// Queue status
+        #[arg(long, value_enum, default_value_t = CliReadingStatus::Queued)]
+        status: CliReadingStatus,
+        /// Priority, lower numbers first
+        #[arg(long, default_value_t = 1)]
+        priority: u8,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliReadingStatus {
+    Queued,
+    Reading,
+    Skimmed,
+    Read,
+    Archived,
+}
+
+impl From<CliReadingStatus> for ReadingStatus {
+    fn from(value: CliReadingStatus) -> Self {
+        match value {
+            CliReadingStatus::Queued => Self::Queued,
+            CliReadingStatus::Reading => Self::Reading,
+            CliReadingStatus::Skimmed => Self::Skimmed,
+            CliReadingStatus::Read => Self::Read,
+            CliReadingStatus::Archived => Self::Archived,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -135,8 +302,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{}", serde_json::to_string_pretty(&items)?);
             } else {
                 for item in items {
-                    let creators = item.creators.iter().map(|c| c.name.display()).collect::<Vec<_>>().join("; ");
-                    let date = item.fields.get("date").map(|v| v.as_text()).unwrap_or_default();
+                    let creators = item
+                        .creators
+                        .iter()
+                        .map(|c| c.name.display())
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    let date = item
+                        .fields
+                        .get("date")
+                        .map(|v| v.as_text())
+                        .unwrap_or_default();
                     println!("{}\t{}\t{}\t{}", item.id, item.title(), creators, date);
                 }
             }
@@ -160,33 +336,260 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{rendered}");
             }
         }
+        Commands::Item { command } => match command {
+            ItemCommands::Create { kind, title } => {
+                let mut item = Item::new(library, ItemKind::parse(&kind)?);
+                item.set_field("title", title)?;
+                store.upsert_item(&item)?;
+                println!("{}\t{}", item.id, item.title());
+            }
+            ItemCommands::Show { item_id, json } => {
+                let item = load_item(&store, &item_id)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&item)?);
+                } else {
+                    print_item(&item);
+                }
+            }
+            ItemCommands::Set {
+                item_id,
+                key,
+                value,
+            } => {
+                let mut item = load_item(&store, &item_id)?;
+                item.set_field(key, value)?;
+                touch(&mut item);
+                store.upsert_item(&item)?;
+                println!("updated\t{}", item.id);
+            }
+            ItemCommands::CreatorAdd {
+                item_id,
+                first,
+                last,
+                organization,
+                role,
+            } => {
+                let mut item = load_item(&store, &item_id)?;
+                let role = CreatorRole::parse(&role)?;
+                let order = item.creators.len() as u32;
+                let name = match (first, last, organization) {
+                    (Some(first), Some(last), None) => CreatorName::Person { first, last },
+                    (None, None, Some(name)) => CreatorName::Organization { name },
+                    (None, Some(last), None) => CreatorName::Person {
+                        first: String::new(),
+                        last,
+                    },
+                    (Some(first), None, None) => CreatorName::Person {
+                        first,
+                        last: String::new(),
+                    },
+                    _ => {
+                        return Err(
+                            "provide a person name, an organization, or one name part".into()
+                        );
+                    }
+                };
+                item.creators.push(Creator { name, role, order });
+                touch(&mut item);
+                store.upsert_item(&item)?;
+                println!("updated\t{}", item.id);
+            }
+            ItemCommands::TagAdd { item_id, tag } => {
+                let mut item = load_item(&store, &item_id)?;
+                item.add_tag(tag)?;
+                touch(&mut item);
+                store.upsert_item(&item)?;
+                println!("updated\t{}", item.id);
+            }
+            ItemCommands::TagRemove { item_id, tag } => {
+                let mut item = load_item(&store, &item_id)?;
+                item.tags.remove(&tag);
+                touch(&mut item);
+                store.upsert_item(&item)?;
+                println!("updated\t{}", item.id);
+            }
+            ItemCommands::Trash { item_id } => {
+                let mut item = load_item(&store, &item_id)?;
+                item.deleted = true;
+                touch(&mut item);
+                store.upsert_item(&item)?;
+                println!("trashed\t{}", item.id);
+            }
+            ItemCommands::Restore { item_id } => {
+                let mut item = load_item(&store, &item_id)?;
+                item.deleted = false;
+                touch(&mut item);
+                store.upsert_item(&item)?;
+                println!("restored\t{}", item.id);
+            }
+            ItemCommands::Attachments { item_id } => {
+                for attachment in store.attachments_for_item(ItemId::parse(&item_id)?)? {
+                    println!(
+                        "{}\t{}\t{}\t{}",
+                        attachment.id, attachment.content_type, attachment.path, attachment.title
+                    );
+                }
+            }
+        },
+        Commands::Workspace { command } => match command {
+            WorkspaceCommands::List => {
+                for workspace in store.workspaces(library)? {
+                    println!(
+                        "{}\t{}\t{} questions\t{} hypotheses\t{} queued",
+                        workspace.id,
+                        workspace.name,
+                        workspace.questions.len(),
+                        workspace.hypotheses.len(),
+                        workspace.reading_queue.len()
+                    );
+                }
+            }
+            WorkspaceCommands::Create { name } => {
+                let workspace = Workspace {
+                    id: WorkspaceId::new(),
+                    library_id: library,
+                    name: name.clone(),
+                    questions: Vec::new(),
+                    hypotheses: Vec::new(),
+                    reading_queue: Vec::new(),
+                    notes: Default::default(),
+                };
+                store.upsert_workspace(&workspace)?;
+                println!("{}\t{}", workspace.id, workspace.name);
+            }
+            WorkspaceCommands::Show { workspace } => {
+                let workspace = resolve_workspace(&store, library, &workspace)?;
+                print_workspace(&workspace);
+            }
+            WorkspaceCommands::Question { workspace, text } => {
+                let mut workspace = resolve_workspace(&store, library, &workspace)?;
+                workspace.questions.push(ResearchQuestion {
+                    text,
+                    item_ids: Default::default(),
+                });
+                store.upsert_workspace(&workspace)?;
+                println!("{}\tquestions={}", workspace.id, workspace.questions.len());
+            }
+            WorkspaceCommands::Hypothesis {
+                workspace,
+                statement,
+                confidence,
+            } => {
+                let mut workspace = resolve_workspace(&store, library, &workspace)?;
+                if confidence > 100 {
+                    return Err("confidence must be between 0 and 100".into());
+                }
+                workspace.hypotheses.push(Hypothesis {
+                    statement,
+                    confidence,
+                    evidence_item_ids: Default::default(),
+                });
+                store.upsert_workspace(&workspace)?;
+                println!(
+                    "{}\thypotheses={}",
+                    workspace.id,
+                    workspace.hypotheses.len()
+                );
+            }
+            WorkspaceCommands::Evidence {
+                workspace,
+                hypothesis_index,
+                item_id,
+            } => {
+                let mut workspace = resolve_workspace(&store, library, &workspace)?;
+                let item_id = ItemId::parse(&item_id)?;
+                let evidence_count = {
+                    let hypothesis = workspace
+                        .hypotheses
+                        .get_mut(hypothesis_index)
+                        .ok_or("hypothesis index out of range")?;
+                    hypothesis.evidence_item_ids.insert(item_id);
+                    hypothesis.evidence_item_ids.len()
+                };
+                store.upsert_workspace(&workspace)?;
+                println!("{}\tevidence={}", workspace.id, evidence_count);
+            }
+            WorkspaceCommands::Enqueue {
+                workspace,
+                item_id,
+                status,
+                priority,
+            } => {
+                let mut workspace = resolve_workspace(&store, library, &workspace)?;
+                let item_id = ItemId::parse(&item_id)?;
+                let position = workspace.reading_queue.len() as u32;
+                workspace
+                    .reading_queue
+                    .retain(|entry| entry.item_id != item_id);
+                workspace.reading_queue.push(ReadingQueueEntry {
+                    item_id,
+                    status: status.into(),
+                    position,
+                    priority,
+                });
+                workspace
+                    .reading_queue
+                    .sort_by_key(|entry| (entry.priority, entry.position));
+                store.upsert_workspace(&workspace)?;
+                println!("{}\tqueue={}", workspace.id, workspace.reading_queue.len());
+            }
+        },
         Commands::Collection { command } => match command {
             CollectionCommands::List => {
                 for collection in store.list_collections(library)? {
-                    let parent = collection.parent_id.map(|id| id.to_string()).unwrap_or_else(|| "-".to_owned());
-                    println!("{}\t{}\t{}\t{} items", collection.id, collection.name, parent, collection.item_ids.len());
+                    let parent = collection
+                        .parent_id
+                        .map(|id| id.to_string())
+                        .unwrap_or_else(|| "-".to_owned());
+                    println!(
+                        "{}\t{}\t{}\t{} items",
+                        collection.id,
+                        collection.name,
+                        parent,
+                        collection.item_ids.len()
+                    );
                 }
             }
             CollectionCommands::Create { name, parent } => {
-                let parent = parent.map(|value| studium_core::CollectionId::parse(&value)).transpose()?;
+                let parent = parent
+                    .map(|value| studium_core::CollectionId::parse(&value))
+                    .transpose()?;
                 let id = store.create_collection(library, &name, parent)?;
                 println!("{id}\t{name}");
             }
-            CollectionCommands::Add { collection_id, item_id } => {
-                store.add_item_to_collection(studium_core::CollectionId::parse(&collection_id)?, ItemId::parse(&item_id)?)?;
+            CollectionCommands::Add {
+                collection_id,
+                item_id,
+            } => {
+                store.add_item_to_collection(
+                    studium_core::CollectionId::parse(&collection_id)?,
+                    ItemId::parse(&item_id)?,
+                )?;
                 println!("added");
             }
-            CollectionCommands::Remove { collection_id, item_id } => {
-                store.remove_item_from_collection(studium_core::CollectionId::parse(&collection_id)?, ItemId::parse(&item_id)?)?;
+            CollectionCommands::Remove {
+                collection_id,
+                item_id,
+            } => {
+                store.remove_item_from_collection(
+                    studium_core::CollectionId::parse(&collection_id)?,
+                    ItemId::parse(&item_id)?,
+                )?;
                 println!("removed");
             }
             CollectionCommands::Items { collection_id } => {
-                for item in store.items_in_collection(studium_core::CollectionId::parse(&collection_id)?)? {
+                for item in
+                    store.items_in_collection(studium_core::CollectionId::parse(&collection_id)?)?
+                {
                     println!("{}\t{}", item.id, item.title());
                 }
             }
         },
-        Commands::Graph { item, collection, depth } => {
+        Commands::Graph {
+            item,
+            collection,
+            depth,
+        } => {
             if let Some(item) = item {
                 let item_id = ItemId::parse(&item)?;
                 let edges = store.graph_edges(item_id)?;
@@ -204,7 +607,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut seen = std::collections::BTreeSet::new();
                 for item in items {
                     for edge in store.graph_edges(item.id)? {
-                        let key = (edge.source.to_string(), edge.target.to_string(), format!("{:?}", edge.kind), format!("{:?}", edge.provenance));
+                        let key = (
+                            edge.source.to_string(),
+                            edge.target.to_string(),
+                            format!("{:?}", edge.kind),
+                            format!("{:?}", edge.provenance),
+                        );
                         if seen.insert(key) {
                             print_edge(&edge);
                         }
@@ -219,16 +627,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn default_db_path() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
     home.join(".local/share/studium/studium.db")
 }
 
-fn import_path(store: &mut Store, library: LibraryId, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+fn import_path(
+    store: &mut Store,
+    library: LibraryId,
+    path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut imported = 0usize;
     let mut duplicates = 0usize;
     let mut skipped = 0usize;
     for file in candidate_files(path) {
-        let Some(extension) = file.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()) else {
+        let Some(extension) = file
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+        else {
             skipped += 1;
             continue;
         };
@@ -254,9 +672,12 @@ fn import_path(store: &mut Store, library: LibraryId, path: &Path) -> Result<(),
             }
         }
         store.upsert_item(&item)?;
+        let mut attachment_item = Item::new(library, ItemKind::Attachment);
+        attachment_item.set_field("title", item.title())?;
+        store.upsert_item(&attachment_item)?;
         let attachment = Attachment {
             id: AttachmentId::new(),
-            item_id: item.id,
+            item_id: attachment_item.id,
             parent_item_id: Some(item.id),
             link_mode: AttachmentLinkMode::LinkedFile,
             content_type: content_type.to_owned(),
@@ -295,7 +716,11 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 fn extract_pdf_text(path: &Path) -> Option<String> {
@@ -329,14 +754,20 @@ fn title_from_filename(path: &Path) -> String {
         .join(" ")
 }
 
-fn load_items(store: &Store, _library: LibraryId, item_ids: &[String]) -> Result<Vec<Item>, Box<dyn std::error::Error>> {
+fn load_items(
+    store: &Store,
+    _library: LibraryId,
+    item_ids: &[String],
+) -> Result<Vec<Item>, Box<dyn std::error::Error>> {
     if item_ids.is_empty() {
         return Ok(store.list_items(100)?);
     }
     let mut items = Vec::new();
     for id in item_ids {
         let parsed = ItemId::parse(id)?;
-        let item = store.item(parsed)?.ok_or_else(|| format!("item not found: {id}"))?;
+        let item = store
+            .item(parsed)?
+            .ok_or_else(|| format!("item not found: {id}"))?;
         items.push(item);
     }
     Ok(items)
@@ -345,7 +776,10 @@ fn load_items(store: &Store, _library: LibraryId, item_ids: &[String]) -> Result
 fn export_bibtex(items: &[Item]) -> String {
     let mut output = String::new();
     for item in items {
-        if matches!(item.kind, ItemKind::Attachment | ItemKind::Annotation | ItemKind::Note) {
+        if matches!(
+            item.kind,
+            ItemKind::Attachment | ItemKind::Annotation | ItemKind::Note
+        ) {
             continue;
         }
         let entry_type = match item.kind {
@@ -361,7 +795,12 @@ fn export_bibtex(items: &[Item]) -> String {
         output.push_str(&format!("@{}{{{},\n", entry_type, bibtex_key(item)));
         push_bibtex_field(&mut output, "title", &item.title());
         if !item.creators.is_empty() {
-            let authors = item.creators.iter().map(|creator| creator.name.display()).collect::<Vec<_>>().join(" and ");
+            let authors = item
+                .creators
+                .iter()
+                .map(|creator| creator.name.display())
+                .collect::<Vec<_>>()
+                .join(" and ");
             push_bibtex_field(&mut output, "author", &authors);
         }
         for (target, key) in [
@@ -378,7 +817,11 @@ fn export_bibtex(items: &[Item]) -> String {
         ] {
             if let Some(value) = item.fields.get(key) {
                 let value = value.as_text();
-                let value = if target == "year" { value.chars().take(4).collect() } else { value };
+                let value = if target == "year" {
+                    value.chars().take(4).collect()
+                } else {
+                    value
+                };
                 push_bibtex_field(&mut output, target, &value);
             }
         }
@@ -391,7 +834,10 @@ fn push_bibtex_field(output: &mut String, key: &str, value: &str) {
     if value.trim().is_empty() {
         return;
     }
-    let escaped = value.replace('\\', "\\textbackslash{}").replace('{', "\\{").replace('}', "\\}");
+    let escaped = value
+        .replace('\\', "\\textbackslash{}")
+        .replace('{', "\\{")
+        .replace('}', "\\}");
     output.push_str(&format!("  {key} = {{{escaped}}},\n"));
 }
 
@@ -420,14 +866,96 @@ fn bibtex_key(item: &Item) -> String {
         .to_lowercase();
     let mut key = format!("{}{}{}", family.replace(' ', ""), year, word);
     key.retain(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'));
-    if key.is_empty() { item.id.to_string().replace('-', "") } else { key }
+    if key.is_empty() {
+        item.id.to_string().replace('-', "")
+    } else {
+        key
+    }
+}
+
+fn load_item(store: &Store, item_id: &str) -> Result<Item, Box<dyn std::error::Error>> {
+    let parsed = ItemId::parse(item_id)?;
+    store
+        .item(parsed)?
+        .ok_or_else(|| format!("item not found: {item_id}").into())
+}
+
+fn touch(item: &mut Item) {
+    item.modified_at = studium_core::time::now_iso8601();
+}
+
+fn print_item(item: &Item) {
+    println!("{}\t{}\t{}", item.id, item.kind.as_str(), item.title());
+    for creator in &item.creators {
+        println!(
+            "creator\t{}\t{}",
+            creator.role.as_str(),
+            creator.name.display()
+        );
+    }
+    for (key, value) in &item.fields {
+        println!("field\t{key}\t{}", value.as_text());
+    }
+    for tag in &item.tags {
+        println!("tag\t{tag}");
+    }
+    println!("deleted\t{}", item.deleted);
+}
+
+fn resolve_workspace(
+    store: &Store,
+    library: LibraryId,
+    value: &str,
+) -> Result<Workspace, Box<dyn std::error::Error>> {
+    if let Ok(id) = WorkspaceId::parse(value) {
+        if let Some(workspace) = store
+            .workspaces(library)?
+            .into_iter()
+            .find(|workspace| workspace.id == id)
+        {
+            return Ok(workspace);
+        }
+    }
+    store
+        .workspaces(library)?
+        .into_iter()
+        .find(|workspace| workspace.name.eq_ignore_ascii_case(value))
+        .ok_or_else(|| format!("workspace not found: {value}").into())
+}
+
+fn print_workspace(workspace: &Workspace) {
+    println!("{}\t{}", workspace.id, workspace.name);
+    for (index, question) in workspace.questions.iter().enumerate() {
+        println!("question[{index}]\t{}", question.text);
+    }
+    for (index, hypothesis) in workspace.hypotheses.iter().enumerate() {
+        println!(
+            "hypothesis[{index}]\t{}%\t{}\tevidence={}",
+            hypothesis.confidence,
+            hypothesis.statement,
+            hypothesis.evidence_item_ids.len()
+        );
+    }
+    for entry in &workspace.reading_queue {
+        println!(
+            "queue\t{}\t{:?}\tpriority={}",
+            entry.item_id, entry.status, entry.priority
+        );
+    }
 }
 
 fn print_edge(edge: &studium_core::GraphEdge) {
-    println!("{}\t{:?}\t{}\t{:?}\t{:.2}", edge.source, edge.kind, edge.target, edge.provenance, edge.confidence);
+    println!(
+        "{}\t{:?}\t{}\t{:?}\t{:.2}",
+        edge.source, edge.kind, edge.target, edge.provenance, edge.confidence
+    );
 }
 
-fn resolve_collection(store: &Store, library: LibraryId, value: &str) -> Result<studium_core::CollectionId, Box<dyn std::error::Error>> {
+fn resolve_collection(
+    store: &Store,
+    library: LibraryId,
+    value: &str,
+) -> Result<studium_core::CollectionId, Box<dyn std::error::Error>> {
     if let Ok(id) = studium_core::CollectionId::parse(value) {
         return Ok(id);
     }

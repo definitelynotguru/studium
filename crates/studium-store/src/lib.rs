@@ -1,13 +1,13 @@
 #![forbid(unsafe_code)]
 
-use rusqlite::{params, Connection, OptionalExtension};
-use studium_core::{
-    normalize_text, Annotation, AnnotationKind, Attachment, AttachmentId, AttachmentLinkMode, Collection, CollectionId, CreatorName,
-    CreatorRole, GraphEdge, Item, ItemId, ItemKind, LibraryEvent, LibraryId, MetadataValue,
-    Provenance, RelationshipKind, Note, Workspace,
-};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use studium_core::{
+    Annotation, AnnotationKind, Attachment, AttachmentId, AttachmentLinkMode, Collection,
+    CollectionId, CreatorName, CreatorRole, GraphEdge, Item, ItemId, ItemKind, LibraryEvent,
+    LibraryId, MetadataValue, Note, Provenance, RelationshipKind, Workspace, normalize_text,
+};
 use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -54,7 +54,11 @@ impl Store {
     pub fn ensure_library(&self, name: &str) -> Result<LibraryId> {
         if let Some(id) = self
             .conn
-            .query_row("SELECT id FROM libraries ORDER BY rowid LIMIT 1", [], |row| row.get::<_, String>(0))
+            .query_row(
+                "SELECT id FROM libraries ORDER BY rowid LIMIT 1",
+                [],
+                |row| row.get::<_, String>(0),
+            )
             .optional()?
         {
             return Ok(LibraryId::parse(&id)?);
@@ -93,7 +97,10 @@ impl Store {
                 item.deleted as i64,
             ],
         )?;
-        tx.execute("DELETE FROM item_fields WHERE item_id = ?1", params![item.id.to_string()])?;
+        tx.execute(
+            "DELETE FROM item_fields WHERE item_id = ?1",
+            params![item.id.to_string()],
+        )?;
         for (key, value) in &item.fields {
             let text = value.as_text();
             tx.execute(
@@ -102,7 +109,10 @@ impl Store {
                 params![item.id.to_string(), key, text, normalize_text(&text)],
             )?;
         }
-        tx.execute("DELETE FROM item_creators WHERE item_id = ?1", params![item.id.to_string()])?;
+        tx.execute(
+            "DELETE FROM item_creators WHERE item_id = ?1",
+            params![item.id.to_string()],
+        )?;
         for creator in &item.creators {
             let (first, last, organization) = match &creator.name {
                 CreatorName::Person { first, last } => (Some(first), Some(last), None),
@@ -114,7 +124,10 @@ impl Store {
                 params![item.id.to_string(), creator.order, creator.role.as_str(), first, last, organization],
             )?;
         }
-        tx.execute("DELETE FROM item_tags WHERE item_id = ?1", params![item.id.to_string()])?;
+        tx.execute(
+            "DELETE FROM item_tags WHERE item_id = ?1",
+            params![item.id.to_string()],
+        )?;
         for tag in &item.tags {
             tx.execute(
                 "INSERT INTO tags (name, name_normalized) VALUES (?1, ?2)
@@ -129,15 +142,28 @@ impl Store {
         }
         Self::reindex_item_tx(&tx, item)?;
         tx.commit()?;
-        Ok(LibraryEvent::ItemCreated { item_id: item.id, library_id: item.library_id })
+        Ok(LibraryEvent::ItemCreated {
+            item_id: item.id,
+            library_id: item.library_id,
+        })
     }
 
     fn reindex_item_tx(tx: &Connection, item: &Item) -> Result<()> {
         let id = item.id.to_string();
         tx.execute("DELETE FROM item_search WHERE item_id = ?1", params![id])?;
-        let creators = item.creators.iter().map(|c| c.name.display()).collect::<Vec<_>>().join("; ");
+        let creators = item
+            .creators
+            .iter()
+            .map(|c| c.name.display())
+            .collect::<Vec<_>>()
+            .join("; ");
         let tags = item.tags.iter().cloned().collect::<Vec<_>>().join("; ");
-        let body = item.fields.values().map(MetadataValue::as_text).collect::<Vec<_>>().join("\n");
+        let body = item
+            .fields
+            .values()
+            .map(MetadataValue::as_text)
+            .collect::<Vec<_>>()
+            .join("\n");
         tx.execute(
             "INSERT INTO item_search (item_id, title, creators, tags, body)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -198,17 +224,23 @@ impl Store {
             let name = if let Some(organization) = organization {
                 CreatorName::Organization { name: organization }
             } else {
-                CreatorName::Person { first: first.unwrap_or_default(), last: last.unwrap_or_default() }
+                CreatorName::Person {
+                    first: first.unwrap_or_default(),
+                    last: last.unwrap_or_default(),
+                }
             };
             creators.push(studium_core::Creator {
                 name,
-                role: CreatorRole::parse(&role).map_err(|_| StoreError::InvalidEnum(role.clone()))?,
+                role: CreatorRole::parse(&role)
+                    .map_err(|_| StoreError::InvalidEnum(role.clone()))?,
                 order: position as u32,
             });
         }
 
         let mut tags = BTreeSet::new();
-        let mut stmt = self.conn.prepare("SELECT tag_name FROM item_tags WHERE item_id = ?1 ORDER BY tag_name")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT tag_name FROM item_tags WHERE item_id = ?1 ORDER BY tag_name")?;
         let rows = stmt.query_map(params![id], |row| row.get::<_, String>(0))?;
         for row in rows {
             tags.insert(row?);
@@ -233,7 +265,10 @@ impl Store {
             return self.list_items(limit);
         }
         let mut stmt = self.conn.prepare(
-            "SELECT item_id FROM item_search WHERE item_search MATCH ?1 ORDER BY rank LIMIT ?2",
+            "SELECT item_search.item_id FROM item_search
+             JOIN items ON items.id = item_search.item_id
+             WHERE item_search MATCH ?1 AND items.deleted = 0
+             ORDER BY rank LIMIT ?2",
         )?;
         let ids = stmt.query_map(params![query, limit], |row| row.get::<_, String>(0))?;
         let mut items = Vec::new();
@@ -249,9 +284,9 @@ impl Store {
     }
 
     pub fn list_items(&self, limit: u32) -> Result<Vec<Item>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id FROM items WHERE deleted = 0 ORDER BY modified_at DESC LIMIT ?1",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM items WHERE deleted = 0 ORDER BY modified_at DESC LIMIT ?1")?;
         let ids = stmt.query_map(params![limit], |row| row.get::<_, String>(0))?;
         let mut items = Vec::new();
         for id in ids {
@@ -263,16 +298,30 @@ impl Store {
         Ok(items)
     }
 
-    pub fn create_collection(&self, library_id: LibraryId, name: &str, parent: Option<CollectionId>) -> Result<CollectionId> {
+    pub fn create_collection(
+        &self,
+        library_id: LibraryId,
+        name: &str,
+        parent: Option<CollectionId>,
+    ) -> Result<CollectionId> {
         let id = CollectionId::new();
         self.conn.execute(
             "INSERT INTO collections (id, library_id, parent_id, name) VALUES (?1, ?2, ?3, ?4)",
-            params![id.to_string(), library_id.to_string(), parent.map(|p| p.to_string()), name],
+            params![
+                id.to_string(),
+                library_id.to_string(),
+                parent.map(|p| p.to_string()),
+                name
+            ],
         )?;
         Ok(id)
     }
 
-    pub fn add_item_to_collection(&self, collection_id: CollectionId, item_id: ItemId) -> Result<()> {
+    pub fn add_item_to_collection(
+        &self,
+        collection_id: CollectionId,
+        item_id: ItemId,
+    ) -> Result<()> {
         self.conn.execute(
             "INSERT INTO collection_items (collection_id, item_id) VALUES (?1, ?2)
              ON CONFLICT(collection_id, item_id) DO NOTHING",
@@ -281,8 +330,11 @@ impl Store {
         Ok(())
     }
 
-
-    pub fn remove_item_from_collection(&self, collection_id: CollectionId, item_id: ItemId) -> Result<()> {
+    pub fn remove_item_from_collection(
+        &self,
+        collection_id: CollectionId,
+        item_id: ItemId,
+    ) -> Result<()> {
         self.conn.execute(
             "DELETE FROM collection_items WHERE collection_id = ?1 AND item_id = ?2",
             params![collection_id.to_string(), item_id.to_string()],
@@ -308,7 +360,8 @@ impl Store {
             let mut item_stmt = self.conn.prepare(
                 "SELECT item_id FROM collection_items WHERE collection_id = ?1 ORDER BY position, rowid",
             )?;
-            let item_rows = item_stmt.query_map(params![id.to_string()], |row| row.get::<_, String>(0))?;
+            let item_rows =
+                item_stmt.query_map(params![id.to_string()], |row| row.get::<_, String>(0))?;
             let mut item_ids = BTreeSet::new();
             for item_id in item_rows {
                 item_ids.insert(ItemId::parse(&item_id?)?);
@@ -316,7 +369,9 @@ impl Store {
             collections.push(Collection {
                 id,
                 library_id,
-                parent_id: parent_id.map(|value| CollectionId::parse(&value)).transpose()?,
+                parent_id: parent_id
+                    .map(|value| CollectionId::parse(&value))
+                    .transpose()?,
                 name,
                 item_ids,
             });
@@ -328,7 +383,9 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT item_id FROM collection_items WHERE collection_id = ?1 ORDER BY position, rowid",
         )?;
-        let rows = stmt.query_map(params![collection_id.to_string()], |row| row.get::<_, String>(0))?;
+        let rows = stmt.query_map(params![collection_id.to_string()], |row| {
+            row.get::<_, String>(0)
+        })?;
         let mut items = Vec::new();
         for row in rows {
             if let Some(item) = self.item(ItemId::parse(&row?)?)? {
@@ -341,7 +398,10 @@ impl Store {
     }
 
     pub fn delete_collection(&self, collection_id: CollectionId) -> Result<()> {
-        self.conn.execute("DELETE FROM collections WHERE id = ?1", params![collection_id.to_string()])?;
+        self.conn.execute(
+            "DELETE FROM collections WHERE id = ?1",
+            params![collection_id.to_string()],
+        )?;
         Ok(())
     }
 
@@ -438,7 +498,9 @@ impl Store {
             notes.push(Note {
                 id: studium_core::NoteId::parse(&id)?,
                 item_id: ItemId::parse(&note_item_id)?,
-                parent_item_id: parent_item_id.map(|value| ItemId::parse(&value)).transpose()?,
+                parent_item_id: parent_item_id
+                    .map(|value| ItemId::parse(&value))
+                    .transpose()?,
                 title,
                 html,
                 plain_text,
@@ -475,7 +537,10 @@ impl Store {
         Ok(())
     }
 
-    pub fn annotations_for_attachment(&self, attachment_item_id: ItemId) -> Result<Vec<Annotation>> {
+    pub fn annotations_for_attachment(
+        &self,
+        attachment_item_id: ItemId,
+    ) -> Result<Vec<Annotation>> {
         let mut stmt = self.conn.prepare(
             "SELECT item_id, attachment_item_id, kind, page_label, sort_index, position_json, text, comment, color
              FROM annotations WHERE attachment_item_id = ?1 ORDER BY sort_index",
@@ -495,11 +560,22 @@ impl Store {
         })?;
         let mut annotations = Vec::new();
         for row in rows {
-            let (id, attachment_id, kind, page_label, sort_index, position_json, text, comment, color) = row?;
+            let (
+                id,
+                attachment_id,
+                kind,
+                page_label,
+                sort_index,
+                position_json,
+                text,
+                comment,
+                color,
+            ) = row?;
             annotations.push(Annotation {
                 id: ItemId::parse(&id)?,
                 attachment_item_id: ItemId::parse(&attachment_id)?,
-                kind: parse_annotation_kind(&kind).ok_or_else(|| StoreError::InvalidEnum(kind.clone()))?,
+                kind: parse_annotation_kind(&kind)
+                    .ok_or_else(|| StoreError::InvalidEnum(kind.clone()))?,
                 page_label,
                 sort_index,
                 position: serde_json::from_str(&position_json)?,
@@ -533,7 +609,9 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT model_json FROM workspaces WHERE library_id = ?1 ORDER BY name COLLATE NOCASE",
         )?;
-        let rows = stmt.query_map(params![library_id.to_string()], |row| row.get::<_, String>(0))?;
+        let rows = stmt.query_map(params![library_id.to_string()], |row| {
+            row.get::<_, String>(0)
+        })?;
         let mut workspaces = Vec::new();
         for row in rows {
             workspaces.push(serde_json::from_str(&row?)?);
@@ -582,8 +660,10 @@ impl Store {
             edges.push(GraphEdge {
                 source: ItemId::parse(&source)?,
                 target: ItemId::parse(&target)?,
-                kind: parse_relationship_kind(&kind).ok_or_else(|| StoreError::InvalidEnum(kind.clone()))?,
-                provenance: parse_provenance(&provenance).ok_or_else(|| StoreError::InvalidEnum(provenance.clone()))?,
+                kind: parse_relationship_kind(&kind)
+                    .ok_or_else(|| StoreError::InvalidEnum(kind.clone()))?,
+                provenance: parse_provenance(&provenance)
+                    .ok_or_else(|| StoreError::InvalidEnum(provenance.clone()))?,
                 confidence,
                 evidence,
             });
@@ -600,8 +680,7 @@ fn attachment_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Attachment> 
     Ok(Attachment {
         id: AttachmentId::parse(&id).map_err(|_| rusqlite::Error::InvalidQuery)?,
         item_id: ItemId::parse(&item_id).map_err(|_| rusqlite::Error::InvalidQuery)?,
-        parent_item_id: parent_item_id
-            .and_then(|id| ItemId::parse(&id).ok()),
+        parent_item_id: parent_item_id.and_then(|id| ItemId::parse(&id).ok()),
         link_mode: parse_attachment_link_mode(&link_mode).ok_or(rusqlite::Error::InvalidQuery)?,
         content_type: row.get(4)?,
         path: row.get(5)?,
@@ -863,14 +942,17 @@ INSERT OR IGNORE INTO schema_migrations (version) VALUES (1);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use studium_core::{Creator, Hypothesis, ReadingQueueEntry, ReadingStatus, ResearchQuestion, WorkspaceId};
+    use studium_core::{
+        Creator, Hypothesis, ReadingQueueEntry, ReadingStatus, ResearchQuestion, WorkspaceId,
+    };
 
     #[test]
     fn item_round_trips_through_sqlite() {
         let mut store = Store::in_memory().unwrap();
         let library = store.ensure_library("Test").unwrap();
         let mut item = Item::new(library, ItemKind::JournalArticle);
-        item.set_field("title", "Memory safety in practice").unwrap();
+        item.set_field("title", "Memory safety in practice")
+            .unwrap();
         item.set_field("abstractNote", "A test abstract").unwrap();
         item.creators.push(Creator::person("Ada", "Lovelace", 0));
         item.add_tag("systems").unwrap();
@@ -888,7 +970,8 @@ mod tests {
         let library = store.ensure_library("Test").unwrap();
         let mut item = Item::new(library, ItemKind::Report);
         item.set_field("title", "Rust correctness").unwrap();
-        item.set_field("abstractNote", "Memory safety and concurrent systems").unwrap();
+        item.set_field("abstractNote", "Memory safety and concurrent systems")
+            .unwrap();
         store.upsert_item(&item).unwrap();
 
         let results = store.search("memory concurrent", 10).unwrap();
@@ -921,21 +1004,29 @@ mod tests {
         let mut store = Store::in_memory().unwrap();
         let library = store.ensure_library("Test").unwrap();
         let root = store.create_collection(library, "Systems", None).unwrap();
-        let child = store.create_collection(library, "Memory safety", Some(root)).unwrap();
+        let child = store
+            .create_collection(library, "Memory safety", Some(root))
+            .unwrap();
         let item = Item::new(library, ItemKind::JournalArticle);
         store.upsert_item(&item).unwrap();
         store.add_item_to_collection(child, item.id).unwrap();
 
         let collections = store.list_collections(library).unwrap();
         assert_eq!(collections.len(), 2);
-        let child_loaded = collections.iter().find(|collection| collection.id == child).unwrap();
+        let child_loaded = collections
+            .iter()
+            .find(|collection| collection.id == child)
+            .unwrap();
         assert_eq!(child_loaded.parent_id, Some(root));
         assert!(child_loaded.item_ids.contains(&item.id));
         assert_eq!(store.items_in_collection(child).unwrap()[0].id, item.id);
 
         store.remove_item_from_collection(child, item.id).unwrap();
         assert!(store.items_in_collection(child).unwrap().is_empty());
-        assert!(store.item(item.id).unwrap().is_some(), "collection membership never owns the item");
+        assert!(
+            store.item(item.id).unwrap().is_some(),
+            "collection membership never owns the item"
+        );
         store.delete_collection(child).unwrap();
         assert_eq!(store.list_collections(library).unwrap().len(), 1);
     }
@@ -962,7 +1053,10 @@ mod tests {
             plain_text: "Evidence matters".into(),
         };
         store.upsert_note(&note).unwrap();
-        assert_eq!(store.notes_for_item(document.id).unwrap()[0].plain_text, "Evidence matters");
+        assert_eq!(
+            store.notes_for_item(document.id).unwrap()[0].plain_text,
+            "Evidence matters"
+        );
 
         let annotation = Annotation {
             id: annotation_item.id,
@@ -976,7 +1070,9 @@ mod tests {
             color: "#ffd400".into(),
         };
         store.upsert_annotation(&annotation).unwrap();
-        let loaded = store.annotations_for_attachment(attachment_item.id).unwrap();
+        let loaded = store
+            .annotations_for_attachment(attachment_item.id)
+            .unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].text.as_deref(), Some("Memory safety"));
 
@@ -984,16 +1080,30 @@ mod tests {
             id: WorkspaceId::new(),
             library_id: library,
             name: "Memory safety".into(),
-            questions: vec![ResearchQuestion { text: "Which mitigations compose?".into(), item_ids: [document.id].into_iter().collect() }],
-            hypotheses: vec![Hypothesis { statement: "Capability isolation reduces exploitability".into(), confidence: 70, evidence_item_ids: [document.id].into_iter().collect() }],
-            reading_queue: vec![ReadingQueueEntry { item_id: document.id, status: ReadingStatus::Queued, position: 0, priority: 1 }],
+            questions: vec![ResearchQuestion {
+                text: "Which mitigations compose?".into(),
+                item_ids: [document.id].into_iter().collect(),
+            }],
+            hypotheses: vec![Hypothesis {
+                statement: "Capability isolation reduces exploitability".into(),
+                confidence: 70,
+                evidence_item_ids: [document.id].into_iter().collect(),
+            }],
+            reading_queue: vec![ReadingQueueEntry {
+                item_id: document.id,
+                status: ReadingStatus::Queued,
+                position: 0,
+                priority: 1,
+            }],
             notes: [note.id].into_iter().collect(),
         };
         store.upsert_workspace(&workspace).unwrap();
         let workspaces = store.workspaces(library).unwrap();
         assert_eq!(workspaces.len(), 1);
-        assert_eq!(workspaces[0].questions[0].text, "Which mitigations compose?");
+        assert_eq!(
+            workspaces[0].questions[0].text,
+            "Which mitigations compose?"
+        );
         assert_eq!(workspaces[0].reading_queue[0].status, ReadingStatus::Queued);
     }
-
 }

@@ -1,9 +1,12 @@
 #![forbid(unsafe_code)]
 
 use pdfium_render::prelude::*;
+use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
-use std::path::Path;
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, mpsc};
+use std::thread;
 
 #[derive(Debug)]
 pub enum PdfError {
@@ -18,7 +21,10 @@ impl Display for PdfError {
             Self::Unavailable(error) => write!(f, "PDF engine unavailable: {error}"),
             Self::Pdfium(error) => write!(f, "PDFium error: {error}"),
             Self::PageOutOfRange { page, page_count } => {
-                write!(f, "page {page} is outside the document's {page_count} pages")
+                write!(
+                    f,
+                    "page {page} is outside the document's {page_count} pages"
+                )
             }
         }
     }
@@ -41,10 +47,212 @@ pub struct PdfPageImage {
     pub rgba: Vec<u8>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct PdfTextGlyph {
+    pub index: usize,
+    pub character: char,
+    /// Left coordinate in PDF points, converted to a top-left-origin page coordinate system.
+    pub x: f32,
+    /// Top coordinate in PDF points, converted to a top-left-origin page coordinate system.
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PdfPageSize {
+    pub width: f32,
+    pub height: f32,
+}
+
 pub trait PdfEngine {
     fn page_count(&mut self, path: &Path) -> Result<u32>;
+    fn page_size(&mut self, path: &Path, page: u32) -> Result<PdfPageSize>;
     fn extract_text(&mut self, path: &Path, page: u32) -> Result<String>;
+    fn extract_text_positions(&mut self, path: &Path, page: u32) -> Result<Vec<PdfTextGlyph>>;
     fn render_page(&mut self, path: &Path, page: u32, target_width: u32) -> Result<PdfPageImage>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct RenderKey {
+    path: String,
+    page: u32,
+    target_width: u32,
+}
+
+#[derive(Debug)]
+struct CacheEntry {
+    image: PdfPageImage,
+    bytes: usize,
+    last_used: u64,
+}
+
+/// A small memory-bounded rendered-page cache.
+///
+/// Eviction is least-recently-used and the byte budget counts RGBA payloads rather
+/// than page count, so large pages cannot silently multiply memory use.
+#[derive(Debug)]
+pub struct PageImageCache {
+    entries: HashMap<RenderKey, CacheEntry>,
+    byte_budget: usize,
+    bytes: usize,
+    clock: u64,
+}
+
+impl PageImageCache {
+    pub fn new(byte_budget: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            byte_budget,
+            bytes: 0,
+            clock: 0,
+        }
+    }
+
+    pub fn get(&mut self, path: &Path, page: u32, target_width: u32) -> Option<PdfPageImage> {
+        let key = render_key(path, page, target_width);
+        self.clock += 1;
+        let entry = self.entries.get_mut(&key)?;
+        entry.last_used = self.clock;
+        Some(entry.image.clone())
+    }
+
+    pub fn insert(&mut self, path: &Path, page: u32, target_width: u32, image: PdfPageImage) {
+        let key = render_key(path, page, target_width);
+        let bytes = image.rgba.len();
+        if bytes > self.byte_budget {
+            return;
+        }
+        if let Some(old) = self.entries.remove(&key) {
+            self.bytes -= old.bytes;
+        }
+        self.clock += 1;
+        self.bytes += bytes;
+        self.entries.insert(
+            key,
+            CacheEntry {
+                image,
+                bytes,
+                last_used: self.clock,
+            },
+        );
+        while self.bytes > self.byte_budget {
+            let Some((oldest_key, oldest_bytes)) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, entry)| (key.clone(), entry.bytes))
+            else {
+                break;
+            };
+            self.entries.remove(&oldest_key);
+            self.bytes -= oldest_bytes;
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+fn render_key(path: &Path, page: u32, target_width: u32) -> RenderKey {
+    RenderKey {
+        path: path.to_string_lossy().into_owned(),
+        page,
+        target_width,
+    }
+}
+
+struct RenderJob {
+    path: PathBuf,
+    page: u32,
+    target_width: u32,
+    cancelled: Arc<AtomicBool>,
+    reply: mpsc::Sender<Result<PdfPageImage>>,
+}
+
+/// A background PDF rendering service.
+///
+/// Cancellation is cooperative: stale jobs are skipped before rendering and their
+/// results are discarded after rendering. PDFium itself does not expose a safe way
+/// to interrupt a page render already inside the native library.
+pub struct PdfRenderService {
+    sender: mpsc::Sender<RenderJob>,
+}
+
+impl Default for PdfRenderService {
+    fn default() -> Self {
+        Self::new(1)
+    }
+}
+
+impl PdfRenderService {
+    pub fn new(worker_count: usize) -> Self {
+        let (sender, receiver) = mpsc::channel::<RenderJob>();
+        let receiver = Arc::new(std::sync::Mutex::new(receiver));
+        for worker in 0..worker_count.max(1) {
+            let receiver = Arc::clone(&receiver);
+            thread::Builder::new()
+                .name(format!("studium-pdf-render-{worker}"))
+                .spawn(move || {
+                    let mut engine = PdfiumEngine;
+                    loop {
+                        let job = {
+                            let lock = receiver.lock().expect("PDF render queue poisoned");
+                            lock.recv()
+                        };
+                        let Ok(job) = job else { break };
+                        if job.cancelled.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        let result = engine.render_page(&job.path, job.page, job.target_width);
+                        if !job.cancelled.load(Ordering::Relaxed) {
+                            let _ = job.reply.send(result);
+                        }
+                    }
+                })
+                .expect("failed to spawn PDF render worker");
+        }
+        Self { sender }
+    }
+
+    pub fn render(&self, path: impl AsRef<Path>, page: u32, target_width: u32) -> RenderTicket {
+        let (reply, receiver) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let job = RenderJob {
+            path: path.as_ref().to_path_buf(),
+            page,
+            target_width,
+            cancelled: Arc::clone(&cancelled),
+            reply,
+        };
+        let _ = self.sender.send(job);
+        RenderTicket {
+            receiver,
+            cancelled,
+        }
+    }
+}
+
+pub struct RenderTicket {
+    receiver: mpsc::Receiver<Result<PdfPageImage>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl RenderTicket {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn wait(self) -> Result<PdfPageImage> {
+        self.receiver
+            .recv()
+            .map_err(|_| PdfError::Pdfium("PDF render worker stopped".to_owned()))?
+    }
 }
 
 /// Engine backed by PDFium through `pdfium-render`.
@@ -65,6 +273,10 @@ impl PdfiumEngine {
     fn pdfium() -> Result<&'static Pdfium> {
         shared_pdfium()
     }
+}
+
+fn points_value(points: pdfium_render::prelude::PdfPoints) -> f32 {
+    points.to_inches() * 72.0
 }
 
 fn shared_pdfium() -> Result<&'static Pdfium> {
@@ -92,6 +304,20 @@ impl PdfEngine for PdfiumEngine {
         Ok(document.pages().len() as u32)
     }
 
+    fn page_size(&mut self, path: &Path, page: u32) -> Result<PdfPageSize> {
+        let document = Self::pdfium()?.load_pdf_from_file(path, None)?;
+        let pages = document.pages();
+        let page_count = pages.len() as u32;
+        if page >= page_count {
+            return Err(PdfError::PageOutOfRange { page, page_count });
+        }
+        let page = pages.get(page as i32)?;
+        Ok(PdfPageSize {
+            width: points_value(page.width()),
+            height: points_value(page.height()),
+        })
+    }
+
     fn extract_text(&mut self, path: &Path, page: u32) -> Result<String> {
         let document = Self::pdfium()?.load_pdf_from_file(path, None)?;
         let pages = document.pages();
@@ -101,6 +327,43 @@ impl PdfEngine for PdfiumEngine {
         }
         let page = pages.get(page as i32)?;
         Ok(page.text()?.all())
+    }
+
+    fn extract_text_positions(&mut self, path: &Path, page: u32) -> Result<Vec<PdfTextGlyph>> {
+        let document = Self::pdfium()?.load_pdf_from_file(path, None)?;
+        let pages = document.pages();
+        let page_count = pages.len() as u32;
+        if page >= page_count {
+            return Err(PdfError::PageOutOfRange { page, page_count });
+        }
+        let page = pages.get(page as i32)?;
+        let page_height = points_value(page.height());
+        let text = page.text()?;
+        let mut glyphs = Vec::with_capacity(text.len().max(0) as usize);
+        for character in text.chars().iter() {
+            let unicode = character
+                .unicode_char()
+                .unwrap_or(char::REPLACEMENT_CHARACTER);
+            let (x, y, width, height) = character
+                .tight_bounds()
+                .map(|bounds| {
+                    let left = points_value(bounds.left());
+                    let right = points_value(bounds.right());
+                    let top = points_value(bounds.top());
+                    let bottom = points_value(bounds.bottom());
+                    (left, page_height - top, right - left, top - bottom)
+                })
+                .unwrap_or((0.0, 0.0, 0.0, 0.0));
+            glyphs.push(PdfTextGlyph {
+                index: character.index(),
+                character: unicode,
+                x,
+                y,
+                width,
+                height,
+            });
+        }
+        Ok(glyphs)
     }
 
     fn render_page(&mut self, path: &Path, page: u32, target_width: u32) -> Result<PdfPageImage> {

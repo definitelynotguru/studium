@@ -1,27 +1,93 @@
 #![forbid(unsafe_code)]
 
 use rune::tok::{self, radius, type_};
-use rune::{AppSpec, Color, Cx, El, ScrollSpec, TextEdit, col, el, row, text, text_input};
+use rune::{
+    AppSpec, Color, Cx, El, Latest, Live, Pixels, PositionedText, ScrollSpec, TextEdit,
+    TextHighlight, Tx, col, el, positioned_text, row, text, text_input,
+};
+use std::ops::Range;
 use std::path::PathBuf;
-use studium_core::Item;
+use studium_core::{Annotation, AnnotationKind, Item, ItemId, ItemKind};
+use studium_pdf::{PdfEngine, PdfPageImage, PdfTextGlyph, PdfiumEngine};
 use studium_store::Store;
+
+const PDF_RENDER_WIDTH: u32 = 1400;
+const PDF_DISPLAY_WIDTH: f32 = 720.0;
 
 struct State {
     items: Vec<Item>,
     filter: TextEdit,
     selected: usize,
     status: String,
+    reader: Option<ReaderState>,
+    pdf_results: Latest<Result<LoadedPdfPage, String>>,
 }
 
-impl Default for State {
-    fn default() -> Self {
-        let db = default_db_path();
+struct ReaderState {
+    item_id: ItemId,
+    attachment_item_id: ItemId,
+    path: PathBuf,
+    page: u32,
+    page_count: u32,
+    page_width: f32,
+    page_height: f32,
+    bitmap: Pixels,
+    positioned: PositionedText,
+    zoom: Live<f32>,
+    loading: bool,
+    selected_text: String,
+    selection_range: Option<Range<usize>>,
+    glyphs: Vec<PdfTextGlyph>,
+    page_text: String,
+    highlights: Vec<TextHighlight>,
+    error: Option<String>,
+}
+
+impl ReaderState {
+    fn new(item_id: ItemId, attachment_item_id: ItemId, path: PathBuf) -> Self {
+        Self {
+            item_id,
+            attachment_item_id,
+            path,
+            page: 0,
+            page_count: 0,
+            page_width: 612.0,
+            page_height: 792.0,
+            bitmap: Pixels::new(),
+            positioned: PositionedText::new("", Vec::new()),
+            zoom: Live::new(1.0),
+            loading: true,
+            selected_text: String::new(),
+            selection_range: None,
+            glyphs: Vec::new(),
+            page_text: String::new(),
+            highlights: Vec::new(),
+            error: None,
+        }
+    }
+}
+
+struct LoadedPdfPage {
+    item_id: ItemId,
+    page: u32,
+    page_count: u32,
+    page_width: f32,
+    page_height: f32,
+    image: PdfPageImage,
+    glyphs: Vec<PdfTextGlyph>,
+}
+
+impl State {
+    fn with_db(db: &PathBuf) -> Self {
         if let Some(parent) = db.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let (items, status) = match Store::open(&db) {
+        let (items, status) = match Store::open(db) {
             Ok(store) => match store.list_items(10_000) {
-                Ok(items) => {
+                Ok(mut items) => {
+                    items.retain(|item| {
+                        !matches!(item.kind, ItemKind::Annotation | ItemKind::Attachment)
+                    });
                     let count = items.len();
                     (items, format!("{count} items"))
                 }
@@ -34,16 +100,34 @@ impl Default for State {
             filter: TextEdit::default(),
             selected: 0,
             status,
+            reader: None,
+            pdf_results: Latest::default(),
         }
     }
 }
 
+impl Default for State {
+    fn default() -> Self {
+        Self::with_db(&default_db_path())
+    }
+}
+
 fn default_db_path() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
     home.join(".local/share/studium/studium.db")
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    if s.reader.is_some() {
+        reader_view(s, cx)
+    } else {
+        library_view(s, cx)
+    }
+}
+
+fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
     let accent = tok::accent(0, dark);
@@ -55,8 +139,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .filter(|(_, item)| {
             query.is_empty()
                 || item.title().to_lowercase().contains(&query)
-                || item.creators.iter().any(|creator| creator.name.display().to_lowercase().contains(&query))
-                || item.tags.iter().any(|tag| tag.to_lowercase().contains(&query))
+                || item
+                    .creators
+                    .iter()
+                    .any(|creator| creator.name.display().to_lowercase().contains(&query))
+                || item
+                    .tags
+                    .iter()
+                    .any(|tag| tag.to_lowercase().contains(&query))
         })
         .collect::<Vec<_>>();
 
@@ -78,6 +168,19 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             &mut s.filter
         });
 
+    let read_button = row()
+        .key("read-selected")
+        .role("button")
+        .label("Read selected PDF")
+        .h(32.0)
+        .px(12.0)
+        .center()
+        .radius(radius::SM)
+        .fill(accent)
+        .hover(accent.alpha(0.85))
+        .child(text("Read").font(type_::LABEL).color(Color::WHITE))
+        .on_press(open_selected_reader);
+
     let toolbar = row()
         .key("toolbar")
         .w_full()
@@ -86,12 +189,34 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(14.0)
         .center_y()
         .fill(t.card)
-        .child(text("Studium").role("heading").level(1).font(type_::TITLE).color(t.text).grow(1.0))
-        .child(search);
+        .child(
+            text("Studium")
+                .role("heading")
+                .level(1)
+                .font(type_::TITLE)
+                .color(t.text)
+                .grow(1.0),
+        )
+        .child(search)
+        .child(read_button);
 
-    let mut collections = col().key("collections").w(220.0).h_full().py(10.0).px(8.0).gap(2.0).fill(t.bg).border(1.0, t.separator);
+    let mut collections = col()
+        .key("collections")
+        .w(220.0)
+        .h_full()
+        .py(10.0)
+        .px(8.0)
+        .gap(2.0)
+        .fill(t.bg)
+        .border(1.0, t.separator);
     collections = collections
-        .child(text("Library").font(type_::LABEL).color(t.text_secondary).px(8.0).py(6.0))
+        .child(
+            text("Library")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .px(8.0)
+                .py(6.0),
+        )
         .child(
             row()
                 .key("collection-all")
@@ -102,7 +227,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .center_y()
                 .fill(accent.alpha(0.18))
                 .child(text("My Library").font(type_::BODY).color(t.text).grow(1.0))
-                .child(text(filtered.len().to_string()).font(type_::LABEL).color(t.text_secondary)),
+                .child(
+                    text(filtered.len().to_string())
+                        .font(type_::LABEL)
+                        .color(t.text_secondary),
+                ),
         )
         .child(
             row()
@@ -112,7 +241,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .px(8.0)
                 .radius(radius::SM)
                 .center_y()
-                .child(text("Research workspaces").font(type_::BODY).color(t.text_secondary).grow(1.0)),
+                .child(
+                    text("Research workspaces")
+                        .font(type_::BODY)
+                        .color(t.text_secondary)
+                        .grow(1.0),
+                ),
         );
 
     let header = row()
@@ -123,17 +257,47 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(10.0)
         .center_y()
         .fill(t.card)
-        .child(text("Title").font(type_::LABEL).color(t.text_secondary).grow(1.0))
-        .child(text("Creator").font(type_::LABEL).color(t.text_secondary).w(180.0))
-        .child(text("Date").font(type_::LABEL).color(t.text_secondary).w(72.0));
+        .child(
+            text("Title")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .grow(1.0),
+        )
+        .child(
+            text("Creator")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .w(180.0),
+        )
+        .child(
+            text("Date")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .w(72.0),
+        );
 
     let mut rows = col().key("items").w_full().gap(1.0);
     for (row_index, (item_index, item)) in filtered.iter().enumerate() {
         let item_index = *item_index;
         let selected = item_index == s.selected;
-        let creators = item.creators.iter().map(|creator| creator.name.display()).collect::<Vec<_>>().join("; ");
-        let date = item.fields.get("date").map(|value| value.as_text().chars().take(10).collect::<String>()).unwrap_or_default();
-        let fill = if selected { accent.alpha(0.22) } else if row_index % 2 == 0 { t.card } else { t.bg };
+        let creators = item
+            .creators
+            .iter()
+            .map(|creator| creator.name.display())
+            .collect::<Vec<_>>()
+            .join("; ");
+        let date = item
+            .fields
+            .get("date")
+            .map(|value| value.as_text().chars().take(10).collect::<String>())
+            .unwrap_or_default();
+        let fill = if selected {
+            accent.alpha(0.22)
+        } else if row_index % 2 == 0 {
+            t.card
+        } else {
+            t.bg
+        };
         rows = rows.child(
             row()
                 .key(format!("item-{item_index}"))
@@ -146,19 +310,30 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .center_y()
                 .fill(fill)
                 .on_press(move |s: &mut State| s.selected = item_index)
-                .child(text(item.title()).font(type_::BODY).color(t.text).grow(1.0).truncate())
-                .child(text(creators).font(type_::BODY).color(t.text_secondary).w(180.0).truncate())
+                .child(
+                    text(item.title())
+                        .font(type_::BODY)
+                        .color(t.text)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(
+                    text(creators)
+                        .font(type_::BODY)
+                        .color(t.text_secondary)
+                        .w(180.0)
+                        .truncate(),
+                )
                 .child(text(date).font(type_::BODY).color(t.text_secondary).w(72.0)),
         );
     }
     if filtered.is_empty() {
         rows = rows.child(
-            el()
-                .key("empty-items")
-                .w_full()
-                .h(160.0)
-                .center()
-                .child(text("No items match this view").font(type_::BODY).color(t.text_secondary)),
+            el().key("empty-items").w_full().h(160.0).center().child(
+                text("No items match this view")
+                    .font(type_::BODY)
+                    .color(t.text_secondary),
+            ),
         );
     }
     let center = col()
@@ -168,9 +343,21 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .fill(t.bg)
         .child(header)
-        .child(rows.scroll(ScrollSpec { stick_bottom: false }).grow(1.0).min_h(0.0));
+        .child(
+            rows.scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .grow(1.0)
+            .min_h(0.0),
+        );
 
-    let detail = detail_pane(s.items.get(s.selected), t.text, t.text_secondary, t.card, t.card_border);
+    let detail = detail_pane(
+        s.items.get(s.selected),
+        t.text,
+        t.text_secondary,
+        t.card,
+        t.card_border,
+    );
     let content = row()
         .key("library-content")
         .w_full()
@@ -187,12 +374,236 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .px(12.0)
         .center_y()
         .fill(t.card)
-        .child(text(s.status.clone()).font(type_::LABEL).color(t.text_secondary));
+        .child(
+            text(s.status.clone())
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
 
-    col().w_full().h_full().fill(t.bg).child(toolbar).child(content).child(status)
+    col()
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .child(toolbar)
+        .child(content)
+        .child(status)
 }
 
-fn detail_pane(item: Option<&Item>, text_color: Color, secondary: Color, card: Color, border: Color) -> El {
+fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
+    let dark = cx.system_dark();
+    let t = tok::theme(dark);
+    let accent = tok::accent(0, dark);
+    let Some(reader) = s.reader.as_ref() else {
+        return el().w_full().h_full();
+    };
+
+    let back =
+        reader_button("reader-back", "Library", accent, Color::WHITE).on_press(|s: &mut State| {
+            s.pdf_results.cancel();
+            s.reader = None;
+        });
+    let previous = reader_button("reader-previous", "Previous", t.control_off, t.text).on_press(
+        |s: &mut State| {
+            if let Some(reader) = s.reader.as_mut() {
+                if reader.page > 0 {
+                    reader.page -= 1;
+                    reader.loading = true;
+                    reader.error = None;
+                    reader.selection_range = None;
+                    reader.selected_text.clear();
+                    request_pdf_page(s);
+                }
+            }
+        },
+    );
+    let next =
+        reader_button("reader-next", "Next", t.control_off, t.text).on_press(|s: &mut State| {
+            if let Some(reader) = s.reader.as_mut() {
+                if reader.page_count == 0 || reader.page + 1 < reader.page_count {
+                    reader.page += 1;
+                    reader.loading = true;
+                    reader.error = None;
+                    reader.selection_range = None;
+                    reader.selected_text.clear();
+                    request_pdf_page(s);
+                }
+            }
+        });
+    let highlight = reader_button("reader-highlight", "Highlight", t.control_off, t.text).on_press(
+        |s: &mut State, tx: &mut Tx| {
+            create_annotation_highlight(s);
+            tx.clear_text_selection();
+        },
+    );
+    let zoom_out = reader_button("reader-zoom-out", "−", t.control_off, t.text).on_press(
+        |s: &mut State, tx: &mut Tx| {
+            if let Some(reader) = s.reader.as_mut() {
+                reader.zoom.set((reader.zoom.get() - 0.25).max(0.5));
+                tx.live_only();
+            }
+        },
+    );
+    let zoom_in = reader_button("reader-zoom-in", "+", t.control_off, t.text).on_press(
+        |s: &mut State, tx: &mut Tx| {
+            if let Some(reader) = s.reader.as_mut() {
+                reader.zoom.set((reader.zoom.get() + 0.25).min(4.0));
+                tx.live_only();
+            }
+        },
+    );
+    let title = s
+        .items
+        .iter()
+        .find(|item| item.id == reader.item_id)
+        .map(Item::title)
+        .unwrap_or_else(|| "PDF reader".to_owned());
+    let page_label = if reader.page_count == 0 {
+        "Page …".to_owned()
+    } else {
+        format!("Page {} of {}", reader.page + 1, reader.page_count)
+    };
+
+    let toolbar = row()
+        .key("reader-toolbar")
+        .w_full()
+        .h(52.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .fill(t.card)
+        .child(back)
+        .child(
+            text(title)
+                .font(type_::TITLE)
+                .color(t.text)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(previous)
+        .child(text(page_label).font(type_::LABEL).color(t.text_secondary))
+        .child(next)
+        .child(highlight)
+        .child(zoom_out)
+        .child(
+            text(format!("{:.0}%", reader.zoom.get() * 100.0))
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        )
+        .child(zoom_in);
+
+    let ratio = if reader.page_height > 0.0 {
+        reader.page_width / reader.page_height
+    } else {
+        612.0 / 792.0
+    };
+    let width = PDF_DISPLAY_WIDTH;
+    let height = width / ratio.max(0.1);
+    let status = if let Some(error) = &reader.error {
+        error.clone()
+    } else if reader.loading {
+        "Rendering page…".to_owned()
+    } else if reader.selected_text.is_empty() {
+        "Drag to select text. Zoom uses the live positioned-text layer.".to_owned()
+    } else {
+        format!(
+            "Selected: {}",
+            reader.selected_text.chars().take(80).collect::<String>()
+        )
+    };
+
+    let page = el()
+        .key("pdf-page")
+        .size(width, height)
+        .origin(0.0, 0.0)
+        .live_scale(&reader.zoom)
+        .fill(Color::WHITE)
+        .pixels(&reader.bitmap)
+        .child({
+            let mut layer = positioned_text(&reader.positioned)
+                .key("pdf-text-layer")
+                .w_full()
+                .h_full()
+                .selection_color(accent.alpha(0.3));
+            for highlight in &reader.highlights {
+                layer = layer.text_highlight(highlight.clone());
+            }
+            layer
+        });
+
+    let viewport = col()
+        .key("reader-viewport")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(18.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(
+            el().key("pdf-page-frame")
+                .size(width, height)
+                .clip_soft(0.0)
+                .radius(radius::SM)
+                .border(1.0, t.card_border)
+                .child(page),
+        );
+
+    col()
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .selection_group(true)
+        .caret_browsing(true)
+        .on_selection_change(|s: &mut State, change, _| {
+            if let Some(reader) = s.reader.as_mut() {
+                if let Some(selection) = change.selection() {
+                    let selected = selection
+                        .texts()
+                        .iter()
+                        .find(|text| text.key() == Some("pdf-text-layer"));
+                    reader.selected_text =
+                        selected.map_or_else(String::new, |text| text.text().to_owned());
+                    reader.selection_range = selected.map(|text| text.range());
+                } else {
+                    reader.selected_text.clear();
+                    reader.selection_range = None;
+                }
+            }
+        })
+        .child(toolbar)
+        .child(viewport)
+        .child(
+            row()
+                .key("reader-status")
+                .w_full()
+                .h(28.0)
+                .px(12.0)
+                .center_y()
+                .fill(t.card)
+                .child(text(status).font(type_::LABEL).color(t.text_secondary)),
+        )
+}
+
+fn reader_button(key: &'static str, label: &'static str, fill: Color, color: Color) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .h(30.0)
+        .px(10.0)
+        .center()
+        .radius(radius::SM)
+        .fill(fill)
+        .child(text(label).font(type_::LABEL).color(color))
+}
+
+fn detail_pane(
+    item: Option<&Item>,
+    text_color: Color,
+    secondary: Color,
+    card: Color,
+    border: Color,
+) -> El {
     let mut pane = col()
         .key("details")
         .w(300.0)
@@ -201,15 +612,34 @@ fn detail_pane(item: Option<&Item>, text_color: Color, secondary: Color, card: C
         .gap(10.0)
         .fill(card)
         .border(1.0, border)
-        .child(text("Item details").role("heading").level(2).font(type_::TITLE).color(text_color));
+        .child(
+            text("Item details")
+                .role("heading")
+                .level(2)
+                .font(type_::TITLE)
+                .color(text_color),
+        );
     let Some(item) = item else {
-        return pane.child(text("Select an item to inspect its metadata.").font(type_::BODY).color(secondary));
+        return pane.child(
+            text("Select an item to inspect its metadata.")
+                .font(type_::BODY)
+                .color(secondary),
+        );
     };
     pane = pane
         .child(text(item.title()).font(type_::TITLE).color(text_color))
-        .child(text(format!("Type: {}", item.kind.as_str())).font(type_::BODY).color(secondary));
+        .child(
+            text(format!("Type: {}", item.kind.as_str()))
+                .font(type_::BODY)
+                .color(secondary),
+        );
     if !item.creators.is_empty() {
-        let creators = item.creators.iter().map(|creator| format!("{} ({})", creator.name.display(), creator.role.as_str())).collect::<Vec<_>>().join("\n");
+        let creators = item
+            .creators
+            .iter()
+            .map(|creator| format!("{} ({})", creator.name.display(), creator.role.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n");
         pane = pane.child(detail_section("Creators", creators, text_color, secondary));
     }
     for (key, value) in &item.fields {
@@ -219,7 +649,12 @@ fn detail_pane(item: Option<&Item>, text_color: Color, secondary: Color, card: C
         pane = pane.child(detail_section(key, value.as_text(), text_color, secondary));
     }
     if !item.tags.is_empty() {
-        pane = pane.child(detail_section("Tags", item.tags.iter().cloned().collect::<Vec<_>>().join(", "), text_color, secondary));
+        pane = pane.child(detail_section(
+            "Tags",
+            item.tags.iter().cloned().collect::<Vec<_>>().join(", "),
+            text_color,
+            secondary,
+        ));
     }
     pane
 }
@@ -233,9 +668,253 @@ fn detail_section(label: &str, value: String, text_color: Color, secondary: Colo
         .child(text(value).font(type_::BODY).color(text_color))
 }
 
+fn open_selected_reader(s: &mut State) {
+    let Some(item) = s.items.get(s.selected) else {
+        s.status = "Select an item before opening the reader".to_owned();
+        return;
+    };
+    let db = default_db_path();
+    let attachments = Store::open(&db)
+        .and_then(|store| store.attachments_for_item(item.id))
+        .unwrap_or_default();
+    let Some(attachment) = attachments
+        .into_iter()
+        .find(|attachment| attachment.content_type == "application/pdf")
+    else {
+        s.status = "The selected item has no PDF attachment".to_owned();
+        return;
+    };
+    let item_id = item.id;
+    let attachment_item_id = attachment.item_id;
+    s.reader = Some(ReaderState::new(
+        item_id,
+        attachment_item_id,
+        PathBuf::from(attachment.path),
+    ));
+    s.status = "Opening PDF".to_owned();
+    request_pdf_page(s);
+}
+
+fn request_pdf_page(s: &mut State) {
+    let Some(reader) = s.reader.as_ref() else {
+        return;
+    };
+    let request = (reader.path.clone(), reader.page, reader.item_id);
+    s.pdf_results.request(request, |(path, page, item_id)| {
+        load_pdf_page(path, page, item_id)
+    });
+}
+
+fn load_pdf_page(path: PathBuf, page: u32, item_id: ItemId) -> Result<LoadedPdfPage, String> {
+    let mut engine = PdfiumEngine;
+    let page_count = engine
+        .page_count(&path)
+        .map_err(|error| error.to_string())?;
+    let page = page.min(page_count.saturating_sub(1));
+    let size = engine
+        .page_size(&path, page)
+        .map_err(|error| error.to_string())?;
+    let image = engine
+        .render_page(&path, page, PDF_RENDER_WIDTH)
+        .map_err(|error| error.to_string())?;
+    let glyphs = engine
+        .extract_text_positions(&path, page)
+        .map_err(|error| error.to_string())?;
+    Ok(LoadedPdfPage {
+        item_id,
+        page,
+        page_count,
+        page_width: size.width,
+        page_height: size.height,
+        image,
+        glyphs,
+    })
+}
+
+fn highlight_color() -> Color {
+    Color::srgba(0xffd40066)
+}
+
+fn annotation_highlights(attachment_item_id: ItemId, page: u32) -> Vec<TextHighlight> {
+    let Ok(store) = Store::open(default_db_path()) else {
+        return Vec::new();
+    };
+    store
+        .annotations_for_attachment(attachment_item_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|annotation| annotation.page_label == (page + 1).to_string())
+        .filter_map(|annotation| range_from_position(&annotation.position))
+        .map(|range| TextHighlight::new(range, highlight_color()))
+        .collect()
+}
+
+fn range_from_position(position: &serde_json::Value) -> Option<Range<usize>> {
+    let range = position.get("range")?.as_array()?;
+    Some(range.first()?.as_u64()? as usize..range.get(1)?.as_u64()? as usize)
+}
+
+fn create_annotation_highlight(s: &mut State) {
+    let Some((library_id, attachment_item_id, page, range, selected_text, rects)) = ({
+        let Some(reader) = s.reader.as_ref() else {
+            return;
+        };
+        let Some(range) = reader
+            .selection_range
+            .clone()
+            .filter(|range| !range.is_empty())
+        else {
+            return;
+        };
+        let Some(item) = s.items.iter().find(|item| item.id == reader.item_id) else {
+            return;
+        };
+        let rects = glyph_rects_for_range(&reader.glyphs, &range);
+        Some((
+            item.library_id,
+            reader.attachment_item_id,
+            reader.page,
+            range,
+            reader.selected_text.clone(),
+            rects,
+        ))
+    }) else {
+        return;
+    };
+
+    let Ok(mut store) = Store::open(default_db_path()) else {
+        return;
+    };
+    let mut annotation_item = Item::new(library_id, ItemKind::Annotation);
+    let _ = annotation_item.set_field(
+        "title",
+        if selected_text.len() > 80 {
+            format!("{}…", selected_text.chars().take(80).collect::<String>())
+        } else {
+            selected_text.clone()
+        },
+    );
+    if store.upsert_item(&annotation_item).is_err() {
+        return;
+    }
+    let annotation = Annotation {
+        id: annotation_item.id,
+        attachment_item_id,
+        kind: AnnotationKind::Highlight,
+        page_label: (page + 1).to_string(),
+        sort_index: format!("{:05}|{:08}", page + 1, range.start),
+        position: serde_json::json!({ "page": page, "range": [range.start, range.end], "rects": rects }),
+        text: Some(selected_text),
+        comment: None,
+        color: "#ffd400".to_owned(),
+    };
+    if store.upsert_annotation(&annotation).is_ok() {
+        if let Some(reader) = s.reader.as_mut() {
+            reader
+                .highlights
+                .push(TextHighlight::new(range, highlight_color()));
+            reader.selection_range = None;
+            reader.selected_text.clear();
+        }
+        s.status = "Highlight saved".to_owned();
+    }
+}
+
+fn glyph_rects_for_range(glyphs: &[PdfTextGlyph], range: &Range<usize>) -> Vec<[f32; 4]> {
+    let mut byte = 0usize;
+    let mut selected = Vec::new();
+    for glyph in glyphs {
+        let start = byte;
+        byte += glyph.character.len_utf8();
+        if start < range.end && byte > range.start {
+            selected.push([glyph.x, glyph.y, glyph.width, glyph.height]);
+        }
+    }
+    merge_rects(selected)
+}
+
+fn merge_rects(mut rects: Vec<[f32; 4]>) -> Vec<[f32; 4]> {
+    rects.sort_by(|a, b| {
+        a[1].partial_cmp(&b[1])
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a[0].partial_cmp(&b[0]).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    let mut merged: Vec<[f32; 4]> = Vec::new();
+    for rect in rects {
+        if let Some(last) = merged.last_mut() {
+            let same_line = (last[1] - rect[1]).abs() < 2.0 && (last[3] - rect[3]).abs() < 2.0;
+            let adjacent = rect[0] <= last[0] + last[2] + 4.0;
+            if same_line && adjacent {
+                let right = (last[0] + last[2]).max(rect[0] + rect[2]);
+                let bottom = (last[1] + last[3]).max(rect[1] + rect[3]);
+                last[0] = last[0].min(rect[0]);
+                last[1] = last[1].min(rect[1]);
+                last[2] = right - last[0];
+                last[3] = bottom - last[1];
+                continue;
+            }
+        }
+        merged.push(rect);
+    }
+    merged
+}
+
+fn positioned_from_glyphs(
+    glyphs: Vec<PdfTextGlyph>,
+    page_width: f32,
+    page_height: f32,
+) -> PositionedText {
+    let mut content = String::with_capacity(glyphs.len());
+    let mut rects = Vec::with_capacity(glyphs.len());
+    for glyph in glyphs {
+        content.push(glyph.character);
+        rects.push([glyph.x, glyph.y, glyph.width, glyph.height]);
+    }
+    PositionedText::new(content, rects).view_box(page_width, page_height)
+}
+
+fn setup(s: &mut State, waker: rune::Waker) {
+    s.pdf_results.set_waker(waker);
+}
+
+fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
+    let Some(result) = s.pdf_results.take() else {
+        return false;
+    };
+    let Some(reader) = s.reader.as_mut() else {
+        return true;
+    };
+    match result {
+        Ok(loaded) if loaded.item_id == reader.item_id && loaded.page == reader.page => {
+            reader
+                .bitmap
+                .set(loaded.image.width, loaded.image.height, loaded.image.rgba);
+            reader.glyphs = loaded.glyphs.clone();
+            reader.positioned =
+                positioned_from_glyphs(loaded.glyphs, loaded.page_width, loaded.page_height);
+            reader.page_text = reader.positioned.text().to_owned();
+            reader.highlights = annotation_highlights(reader.attachment_item_id, loaded.page);
+            reader.page_count = loaded.page_count;
+            reader.page_width = loaded.page_width;
+            reader.page_height = loaded.page_height;
+            reader.loading = false;
+            reader.error = None;
+        }
+        Ok(_) => return false,
+        Err(error) => {
+            reader.loading = false;
+            reader.error = Some(error);
+        }
+    }
+    tx.instant();
+    true
+}
+
 fn main() {
     rune::run(AppSpec::<State> {
         scenes: &[("default", |_| {})],
+        setup: Some(setup),
+        poll: Some(poll),
         ..AppSpec::new("Studium", (1180.0, 760.0), State::default, view)
     });
 }
@@ -253,5 +932,79 @@ mod tests {
         assert!(rt.find("item-table").is_some());
         assert!(rt.find("details").is_some());
         assert!(rt.find("search").is_some());
+        assert!(rt.find("read-selected").is_some());
+    }
+
+    #[test]
+    fn glyph_rects_follow_utf8_byte_ranges_and_merge_lines() {
+        let glyphs = vec![
+            PdfTextGlyph {
+                index: 0,
+                character: 'a',
+                x: 0.0,
+                y: 10.0,
+                width: 5.0,
+                height: 8.0,
+            },
+            PdfTextGlyph {
+                index: 1,
+                character: 'é',
+                x: 5.0,
+                y: 10.0,
+                width: 5.0,
+                height: 8.0,
+            },
+            PdfTextGlyph {
+                index: 2,
+                character: 'b',
+                x: 0.0,
+                y: 22.0,
+                width: 5.0,
+                height: 8.0,
+            },
+        ];
+        let merged = glyph_rects_for_range(&glyphs, &(1..4));
+        assert_eq!(merged, vec![[5.0, 10.0, 5.0, 8.0], [0.0, 22.0, 5.0, 8.0]]);
+        let first_line = glyph_rects_for_range(&glyphs, &(0..3));
+        assert_eq!(first_line, vec![[0.0, 10.0, 10.0, 8.0]]);
+    }
+
+    #[test]
+    fn annotation_position_range_round_trips() {
+        let position =
+            serde_json::json!({ "page": 2, "range": [7, 19], "rects": [[1.0, 2.0, 3.0, 4.0]] });
+        assert_eq!(range_from_position(&position), Some(7..19));
+    }
+
+    #[test]
+    fn reader_shell_has_navigation_and_positioned_text_layer() {
+        let mut rt = Runtime::new(State::default(), view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.update(|s, _| {
+            let mut reader =
+                ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+            reader.loading = false;
+            reader.page_count = 3;
+            reader.positioned = PositionedText::new(
+                "Hello PDF\n",
+                vec![
+                    [0.0, 0.0, 8.0, 10.0],
+                    [8.0, 0.0, 8.0, 10.0],
+                    [16.0, 0.0, 8.0, 10.0],
+                    [24.0, 0.0, 8.0, 10.0],
+                    [32.0, 0.0, 8.0, 10.0],
+                    [40.0, 0.0, 8.0, 10.0],
+                    [48.0, 0.0, 8.0, 10.0],
+                    [56.0, 0.0, 8.0, 10.0],
+                    [64.0, 0.0, 8.0, 10.0],
+                    [0.0; 4],
+                ],
+            )
+            .view_box(612.0, 792.0);
+            s.reader = Some(reader);
+        });
+        rt.frame(0.0);
+        assert!(rt.find("reader-toolbar").is_some());
+        assert!(rt.find("pdf-page").is_some());
+        assert!(rt.find("pdf-text-layer").is_some());
     }
 }
