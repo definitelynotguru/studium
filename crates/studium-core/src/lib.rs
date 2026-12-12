@@ -7,5 +7,7 @@ pub mod model;
 
 pub use commands::{LibraryCommand, LibraryEvent, LibraryQuery};
 pub use error::{Error, Result};
-pub use ids::{AttachmentId, CollectionId, EvidenceId, ItemId, LibraryId, NoteId, WorkspaceId};
+pub use ids::{
+    AttachmentId, CollectionId, EvidenceId, ItemId, LibraryId, NoteId, SavedSearchId, WorkspaceId,
+};
 pub use model::*;

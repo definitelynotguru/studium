@@ -54,6 +54,18 @@ need "$shown" "rust" "tag round trip"
 search=$($BIN --db "$DB" search memory)
 need "$search" "Memory safety" "full-text metadata search"
 
+step "advanced and saved searches"
+advanced=$($BIN --db "$DB" search --clause title:contains:memory --clause tag:is:rust)
+need "$advanced" "Memory safety in systems research" "multi-condition advanced search"
+saved=$($BIN --db "$DB" saved-search create "Memory systems" --clause title:contains:memory --clause tag:is:rust)
+need "$saved" "Memory systems" "saved search creation"
+saved_list=$($BIN --db "$DB" saved-search list)
+need "$saved_list" "2 clauses" "saved search listing"
+saved_run=$($BIN --db "$DB" saved-search run "Memory systems")
+need "$saved_run" "$item_id" "saved search execution"
+saved_delete=$($BIN --db "$DB" saved-search delete "Memory systems")
+need "$saved_delete" "deleted" "saved search deletion"
+
 step "collections are non-owning membership views"
 collection=$($BIN --db "$DB" collection create "Systems")
 collection_id=$(cut -f1 <<<"$collection")

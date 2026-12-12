@@ -1,6 +1,6 @@
 use crate::{
     Annotation, Collection, CollectionId, Creator, GraphEdge, Item, ItemId, LibraryId,
-    MetadataValue, Note, Workspace,
+    MetadataValue, Note, SavedSearch, Workspace,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -64,6 +64,12 @@ pub enum LibraryCommand {
     RestoreItem {
         item_id: ItemId,
     },
+    UpsertSavedSearch {
+        search: SavedSearch,
+    },
+    DeleteSavedSearch {
+        search_id: crate::SavedSearchId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -104,6 +110,12 @@ pub enum LibraryEvent {
     },
     AnnotationDeleted {
         item_id: ItemId,
+    },
+    SavedSearchUpdated {
+        search_id: crate::SavedSearchId,
+    },
+    SavedSearchDeleted {
+        search_id: crate::SavedSearchId,
     },
 }
 

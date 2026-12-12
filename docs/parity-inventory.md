@@ -25,7 +25,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Collection creation/membership | Create root or nested collections in the shell and add/remove the selected item through typed commands | scenario |
 | Collection operations | Rename, delete, drag, expand/collapse persistence and complete context actions | inventory |
 | Membership | One item can belong to multiple collections; child items do not acquire incorrect independent membership | inventory |
-| Saved searches | Search objects are editable, named, persisted and re-evaluated | inventory |
+| Saved searches | Named advanced searches can be created, replaced, listed, run and deleted through the shared command path | scenario |
 | Trash | Deleted items move to trash, restore correctly and retain relationships | inventory |
 | Feeds | Feed subscriptions refresh, mark read/unread, convert entries to library items and clean up old entries | inventory |
 | Groups | Group libraries display permission, ownership and sync state | inventory |
@@ -41,7 +41,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Context menu | Item actions reflect item kind, attachment availability, selection count and editable state | inventory |
 | Item hierarchy | Parent rows reveal child attachments and notes with indentation, expansion state and child-aware quick search | scenario |
 | Quick search | Search updates incrementally, handles empty state and preserves selection behavior | inventory |
-| Advanced search | Multi-condition boolean queries, field-specific operators and saved conversion | inventory |
+| Advanced search | Multi-condition boolean queries with field-specific operators run through CLI/store; visual builder and conversion remain inventory | scenario |
 | Duplicate view | Duplicate candidates group, compare and merge without losing unique metadata/files | inventory |
 | Retraction state | Retracted works surface visible warnings and metadata provenance | inventory |
 

@@ -56,3 +56,4 @@ typed_id!(AttachmentId, "attachment id");
 typed_id!(NoteId, "note id");
 typed_id!(WorkspaceId, "workspace id");
 typed_id!(EvidenceId, "evidence id");
+typed_id!(SavedSearchId, "saved search id");

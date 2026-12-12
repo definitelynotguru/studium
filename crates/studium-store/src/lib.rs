@@ -7,7 +7,8 @@ use studium_core::{
     Annotation, AnnotationKind, Attachment, AttachmentId, AttachmentLinkMode, ChildItemKind,
     ChildItemLink, Collection, CollectionId, CreatorName, CreatorRole, ExternalWork, GraphEdge,
     Item, ItemId, ItemKind, LibraryCommand, LibraryEvent, LibraryId, MetadataValue, Note,
-    Provenance, ReaderViewState, RelationshipKind, Workspace, normalize_text,
+    Provenance, ReaderViewState, RelationshipKind, SavedSearch, SavedSearchId, Workspace,
+    normalize_text,
 };
 use thiserror::Error;
 
@@ -197,6 +198,16 @@ impl Store {
                 Ok(LibraryEvent::AnnotationDeleted {
                     item_id: annotation_item_id,
                 })
+            }
+            LibraryCommand::UpsertSavedSearch { search } => {
+                self.upsert_saved_search(&search)?;
+                Ok(LibraryEvent::SavedSearchUpdated {
+                    search_id: search.id,
+                })
+            }
+            LibraryCommand::DeleteSavedSearch { search_id } => {
+                self.delete_saved_search(search_id)?;
+                Ok(LibraryEvent::SavedSearchDeleted { search_id })
             }
             LibraryCommand::TrashItem { item_id } => {
                 let Some(mut item) = self.item(item_id)? else {
@@ -434,6 +445,86 @@ impl Store {
             }
         }
         Ok(items)
+    }
+
+    pub fn advanced_search(
+        &self,
+        query: &studium_core::AdvancedSearchQuery,
+        limit: u32,
+    ) -> Result<Vec<Item>> {
+        query.validate()?;
+        if query.clauses.len() == 1 {
+            let clause = &query.clauses[0];
+            if clause.field == studium_core::SearchField::Any
+                && clause.operator == studium_core::SearchOperator::Contains
+            {
+                return self.search(&clause.value, limit);
+            }
+        }
+        let mut items = self
+            .list_items(limit.max(100_000))?
+            .into_iter()
+            .filter(|item| query.matches(item))
+            .take(limit as usize)
+            .collect::<Vec<_>>();
+        items.truncate(limit as usize);
+        Ok(items)
+    }
+
+    pub fn upsert_saved_search(&self, search: &SavedSearch) -> Result<()> {
+        search.validate()?;
+        self.conn.execute(
+            "INSERT INTO libraries (id, name, kind)
+             SELECT ?1, 'My Library', 'user'
+             WHERE NOT EXISTS (SELECT 1 FROM libraries WHERE id = ?1)",
+            params![search.library_id.to_string()],
+        )?;
+        self.conn.execute(
+            "INSERT INTO saved_searches (id, library_id, name, query_json) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+               library_id = excluded.library_id,
+               name = excluded.name,
+               query_json = excluded.query_json",
+            params![
+                search.id.to_string(),
+                search.library_id.to_string(),
+                search.name,
+                serde_json::to_string(&search.query)?,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_saved_search(&self, search_id: SavedSearchId) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM saved_searches WHERE id = ?1",
+            params![search_id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn saved_search(&self, search_id: SavedSearchId) -> Result<Option<SavedSearch>> {
+        self.conn
+            .query_row(
+                "SELECT id, library_id, name, query_json FROM saved_searches WHERE id = ?1",
+                params![search_id.to_string()],
+                saved_search_from_row,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn saved_searches(&self, library_id: LibraryId) -> Result<Vec<SavedSearch>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, library_id, name, query_json FROM saved_searches
+             WHERE library_id = ?1 ORDER BY name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map(params![library_id.to_string()], saved_search_from_row)?;
+        let mut searches = Vec::new();
+        for row in rows {
+            searches.push(row?);
+        }
+        Ok(searches)
     }
 
     pub fn list_items(&self, limit: u32) -> Result<Vec<Item>> {
@@ -1155,6 +1246,23 @@ fn parse_provenance(value: &str) -> Option<Provenance> {
     })
 }
 
+fn saved_search_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SavedSearch> {
+    let query_json = row.get::<_, String>(3)?;
+    Ok(SavedSearch {
+        id: SavedSearchId::parse(&row.get::<_, String>(0)?).unwrap_or_default(),
+        library_id: LibraryId::parse(&row.get::<_, String>(1)?).unwrap_or_default(),
+        name: row.get(2)?,
+        query: serde_json::from_str(&query_json).unwrap_or(studium_core::AdvancedSearchQuery {
+            join: studium_core::SearchJoinMode::All,
+            clauses: vec![studium_core::SearchClause {
+                field: studium_core::SearchField::Any,
+                operator: studium_core::SearchOperator::Contains,
+                value: String::new(),
+            }],
+        }),
+    })
+}
+
 fn external_work_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExternalWork> {
     let authorships_json = row.get::<_, String>(5)?;
     let topics_json = row.get::<_, String>(6)?;
@@ -1320,6 +1428,14 @@ CREATE TABLE IF NOT EXISTS item_external_works (
     PRIMARY KEY (item_id, external_work_id)
 );
 CREATE INDEX IF NOT EXISTS item_external_works_work ON item_external_works(external_work_id);
+
+CREATE TABLE IF NOT EXISTS saved_searches (
+    id TEXT PRIMARY KEY,
+    library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    query_json TEXT NOT NULL,
+    UNIQUE(library_id, name)
+);
 
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
@@ -1659,5 +1775,65 @@ mod tests {
         let collections = store.list_collections(library).unwrap();
         assert_eq!(collections.len(), 1);
         assert!(collections[0].item_ids.contains(&parent.id));
+    }
+
+    #[test]
+    fn advanced_search_and_saved_search_round_trip() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("Test").unwrap();
+        let mut rust = Item::new(library, ItemKind::JournalArticle);
+        rust.set_field("title", "Rust memory safety").unwrap();
+        rust.set_field("date", "2024").unwrap();
+        rust.add_tag("systems").unwrap();
+        let mut python = Item::new(library, ItemKind::JournalArticle);
+        python.set_field("title", "Python memory safety").unwrap();
+        python.set_field("date", "2020").unwrap();
+        store.upsert_item(&rust).unwrap();
+        store.upsert_item(&python).unwrap();
+
+        let query = studium_core::AdvancedSearchQuery {
+            join: studium_core::SearchJoinMode::All,
+            clauses: vec![
+                studium_core::SearchClause {
+                    field: studium_core::SearchField::Title,
+                    operator: studium_core::SearchOperator::Contains,
+                    value: "memory".into(),
+                },
+                studium_core::SearchClause {
+                    field: studium_core::SearchField::Date,
+                    operator: studium_core::SearchOperator::BeginsWith,
+                    value: "2024".into(),
+                },
+                studium_core::SearchClause {
+                    field: studium_core::SearchField::Tag,
+                    operator: studium_core::SearchOperator::Is,
+                    value: "systems".into(),
+                },
+            ],
+        };
+        let results = store.advanced_search(&query, 10).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, rust.id);
+
+        let search = studium_core::SavedSearch {
+            id: SavedSearchId::new(),
+            library_id: library,
+            name: "Recent systems memory".into(),
+            query: query.clone(),
+        };
+        let event = store
+            .apply(LibraryCommand::UpsertSavedSearch {
+                search: search.clone(),
+            })
+            .unwrap();
+        assert!(matches!(event, LibraryEvent::SavedSearchUpdated { .. }));
+        assert_eq!(store.saved_search(search.id).unwrap(), Some(search.clone()));
+        assert_eq!(store.saved_searches(library).unwrap(), vec![search.clone()]);
+        store
+            .apply(LibraryCommand::DeleteSavedSearch {
+                search_id: search.id,
+            })
+            .unwrap();
+        assert_eq!(store.saved_search(search.id).unwrap(), None);
     }
 }

@@ -58,8 +58,10 @@ Response:
 {"event":"itemUpdated","payload":{"item_id":"01a26a45-2365-7412-9108-ae481a83aba8"}}
 ```
 
-Supported command variants are defined in `crates/studium-core/src/commands.rs`: `createItem`, `updateItemFields`, `updateItemCreators`, `addTag`, `removeTag`, `createCollection`, `moveItemToCollection`, `removeItemFromCollection`, `addGraphEdge`, `upsertWorkspace`, `createNote`, `upsertNote`, `upsertAnnotation`, `deleteAnnotation`, `trashItem`, and `restoreItem`.
+Supported command variants are defined in `crates/studium-core/src/commands.rs`: `createItem`, `updateItemFields`, `updateItemCreators`, `addTag`, `removeTag`, `createCollection`, `moveItemToCollection`, `removeItemFromCollection`, `addGraphEdge`, `upsertWorkspace`, `createNote`, `upsertNote`, `upsertAnnotation`, `deleteAnnotation`, `trashItem`, `restoreItem`, `upsertSavedSearch`, and `deleteSavedSearch`.
 
 ## Security posture
 
 Do not expose this server beyond localhost yet. It has no authentication or TLS because it is designed as a loopback automation endpoint. A future connector-facing API needs explicit capability tokens, origin validation, and a compatibility audit before non-loopback use.
+
+Advanced and saved searches are domain-level query objects in `crates/studium-core/src/model.rs`. The local command endpoint can persist saved searches; execution is currently exposed through the CLI/store path and will become an explicit API query route when the native advanced-search builder lands.

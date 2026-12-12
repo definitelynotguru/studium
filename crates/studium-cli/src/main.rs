@@ -7,10 +7,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use studium_cite::format_bibliography;
 use studium_core::{
-    Attachment, AttachmentId, AttachmentLinkMode, Creator, CreatorName, CreatorRole, EvidenceCard,
-    EvidencePolarity, EvidenceSourceKind, Hypothesis, Item, ItemId, ItemKind, LibraryCommand,
-    LibraryId, MetadataValue, Note, NoteId, ReadingQueueEntry, ReadingStatus, ResearchQuestion,
-    Workspace, WorkspaceId,
+    AdvancedSearchQuery, Attachment, AttachmentId, AttachmentLinkMode, Creator, CreatorName,
+    CreatorRole, EvidenceCard, EvidencePolarity, EvidenceSourceKind, Hypothesis, Item, ItemId,
+    ItemKind, LibraryCommand, LibraryId, MetadataValue, Note, NoteId, ReadingQueueEntry,
+    ReadingStatus, ResearchQuestion, SavedSearch, SavedSearchId, SearchClause, SearchField,
+    SearchJoinMode, SearchOperator, Workspace, WorkspaceId,
 };
 use studium_formats::{
     export_bibtex, export_csl_json, export_ris, item_from_bibtex_entry, item_from_csl_item,
@@ -47,14 +48,25 @@ enum Commands {
     },
     /// Search the local library
     Search {
-        /// Search text
-        query: String,
+        /// Quick search text; optional when --clause is used
+        query: Option<String>,
+        /// Advanced clause as field:operator:value; repeatable
+        #[arg(long = "clause")]
+        clauses: Vec<String>,
+        /// Match any clause instead of all clauses
+        #[arg(long)]
+        any: bool,
         /// Maximum results
         #[arg(long, default_value_t = 20)]
         limit: u32,
         /// Emit JSON
         #[arg(long)]
         json: bool,
+    },
+    /// Create, run, list, or delete persistent advanced searches
+    SavedSearch {
+        #[command(subcommand)]
+        command: SavedSearchCommands,
     },
     /// Format bibliography entries
     Cite {
@@ -121,6 +133,39 @@ enum Commands {
         /// Neighborhood depth
         #[arg(long, default_value_t = 1)]
         depth: u8,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SavedSearchCommands {
+    /// Create or replace a persistent advanced search
+    Create {
+        /// Saved search name
+        name: String,
+        /// Clause as field:operator:value; repeatable
+        #[arg(long = "clause", required = true)]
+        clauses: Vec<String>,
+        /// Match any clause instead of all clauses
+        #[arg(long)]
+        any: bool,
+    },
+    /// Run a saved search by name or id
+    Run {
+        /// Saved search name or id
+        search: String,
+        /// Maximum results
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        /// Emit JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// List saved searches
+    List,
+    /// Delete a saved search by name or id
+    Delete {
+        /// Saved search name or id
+        search: String,
     },
 }
 
@@ -396,8 +441,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     match cli.command {
         Commands::Import { path } => import_path(&mut store, library, &path)?,
-        Commands::Search { query, limit, json } => {
-            let items = store.search(&query, limit)?;
+        Commands::Search {
+            query,
+            clauses,
+            any,
+            limit,
+            json,
+        } => {
+            let items = if clauses.is_empty() {
+                store.search(query.as_deref().unwrap_or(""), limit)?
+            } else {
+                let query = parse_advanced_query(&clauses, any)?;
+                store.advanced_search(&query, limit)?
+            };
             if json {
                 println!("{}", serde_json::to_string_pretty(&items)?);
             } else {
@@ -417,6 +473,57 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        Commands::SavedSearch { command } => match command {
+            SavedSearchCommands::Create { name, clauses, any } => {
+                let query = parse_advanced_query(&clauses, any)?;
+                let existing = store
+                    .saved_searches(library)?
+                    .into_iter()
+                    .find(|search| search.name == name);
+                let search = SavedSearch {
+                    id: existing
+                        .map(|search| search.id)
+                        .unwrap_or_else(SavedSearchId::new),
+                    library_id: library,
+                    name,
+                    query,
+                };
+                store.apply(LibraryCommand::UpsertSavedSearch {
+                    search: search.clone(),
+                })?;
+                println!("{}	{}", search.id, search.name);
+            }
+            SavedSearchCommands::Run {
+                search,
+                limit,
+                json,
+            } => {
+                let search = resolve_saved_search(&store, library, &search)?;
+                let items = store.advanced_search(&search.query, limit)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&items)?);
+                } else {
+                    print_item_rows(&items);
+                }
+            }
+            SavedSearchCommands::List => {
+                for search in store.saved_searches(library)? {
+                    println!(
+                        "{}	{}	{} clauses",
+                        search.id,
+                        search.name,
+                        search.query.clauses.len()
+                    );
+                }
+            }
+            SavedSearchCommands::Delete { search } => {
+                let search = resolve_saved_search(&store, library, &search)?;
+                store.apply(LibraryCommand::DeleteSavedSearch {
+                    search_id: search.id,
+                })?;
+                println!("deleted	{}	{}", search.id, search.name);
+            }
+        },
         Commands::Cite { style, item_ids } => {
             let items = load_items(&store, library, &item_ids)?;
             let refs = items.iter().collect::<Vec<_>>();
@@ -808,6 +915,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut discovered = Vec::new();
             for referenced in enrichment.discovered {
                 store.upsert_external_work(&referenced)?;
+                store.link_external_work(item.id, &referenced.id)?;
                 discovered.push(referenced);
             }
             let discovery_failures = enrichment.discovery_failures;
@@ -886,6 +994,79 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+fn parse_advanced_query(
+    specs: &[String],
+    any: bool,
+) -> Result<AdvancedSearchQuery, Box<dyn std::error::Error>> {
+    let mut clauses = Vec::new();
+    for spec in specs {
+        let parts = spec.splitn(3, ':').collect::<Vec<_>>();
+        if parts.len() < 2 {
+            return Err("advanced clauses must use field:operator:value".into());
+        }
+        let field = parts[0];
+        let operator = SearchOperator::parse(parts[1])?;
+        let value = parts.get(2).copied().unwrap_or_default();
+        if value.is_empty()
+            && !matches!(
+                operator,
+                SearchOperator::IsEmpty | SearchOperator::IsNotEmpty
+            )
+        {
+            return Err("advanced clauses must use field:operator:value".into());
+        }
+        clauses.push(SearchClause {
+            field: SearchField::parse(field)?,
+            operator,
+            value: value.to_owned(),
+        });
+    }
+    let query = AdvancedSearchQuery {
+        join: if any {
+            SearchJoinMode::Any
+        } else {
+            SearchJoinMode::All
+        },
+        clauses,
+    };
+    query.validate()?;
+    Ok(query)
+}
+
+fn resolve_saved_search(
+    store: &Store,
+    library: LibraryId,
+    value: &str,
+) -> Result<SavedSearch, Box<dyn std::error::Error>> {
+    if let Ok(id) = SavedSearchId::parse(value) {
+        if let Some(search) = store.saved_search(id)? {
+            return Ok(search);
+        }
+    }
+    store
+        .saved_searches(library)?
+        .into_iter()
+        .find(|search| search.name == value)
+        .ok_or_else(|| format!("saved search '{value}' does not exist").into())
+}
+
+fn print_item_rows(items: &[Item]) {
+    for item in items {
+        let creators = item
+            .creators
+            .iter()
+            .map(|creator| creator.name.display())
+            .collect::<Vec<_>>()
+            .join("; ");
+        let date = item
+            .fields
+            .get("date")
+            .map(|value| value.as_text())
+            .unwrap_or_default();
+        println!("{}\t{}\t{}\t{}", item.id, item.title(), creators, date);
+    }
 }
 
 fn default_db_path() -> PathBuf {

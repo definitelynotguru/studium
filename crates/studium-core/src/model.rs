@@ -559,6 +559,199 @@ pub struct ExternalWork {
     pub referenced_work_ids: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchField {
+    Any,
+    Title,
+    Creator,
+    Tag,
+    Date,
+    Doi,
+    Publication,
+    Abstract,
+    ItemKind,
+}
+
+impl SearchField {
+    pub fn parse(value: &str) -> Result<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "any" => Ok(Self::Any),
+            "title" => Ok(Self::Title),
+            "creator" | "author" => Ok(Self::Creator),
+            "tag" => Ok(Self::Tag),
+            "date" | "year" => Ok(Self::Date),
+            "doi" => Ok(Self::Doi),
+            "publication" | "publicationtitle" => Ok(Self::Publication),
+            "abstract" | "abstractnote" => Ok(Self::Abstract),
+            "kind" | "itemkind" | "itemtype" => Ok(Self::ItemKind),
+            _ => Err(Error::invalid(
+                "search field",
+                "unsupported advanced-search field",
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchOperator {
+    Contains,
+    DoesNotContain,
+    Is,
+    IsNot,
+    BeginsWith,
+    EndsWith,
+    IsEmpty,
+    IsNotEmpty,
+}
+
+impl SearchOperator {
+    pub fn parse(value: &str) -> Result<Self> {
+        match value.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
+            "contains" => Ok(Self::Contains),
+            "doesnotcontain" | "notcontains" => Ok(Self::DoesNotContain),
+            "is" => Ok(Self::Is),
+            "isnot" => Ok(Self::IsNot),
+            "beginswith" | "startswith" => Ok(Self::BeginsWith),
+            "endswith" => Ok(Self::EndsWith),
+            "isempty" | "empty" => Ok(Self::IsEmpty),
+            "isnotempty" | "notempty" => Ok(Self::IsNotEmpty),
+            _ => Err(Error::invalid(
+                "search operator",
+                "unsupported advanced-search operator",
+            )),
+        }
+    }
+
+    fn matches(self, haystack: &str, needle: &str) -> bool {
+        let haystack = haystack.to_lowercase();
+        let needle = needle.to_lowercase();
+        match self {
+            Self::Contains => haystack.contains(&needle),
+            Self::DoesNotContain => !haystack.contains(&needle),
+            Self::Is => haystack == needle,
+            Self::IsNot => haystack != needle,
+            Self::BeginsWith => haystack.starts_with(&needle),
+            Self::EndsWith => haystack.ends_with(&needle),
+            Self::IsEmpty => haystack.trim().is_empty(),
+            Self::IsNotEmpty => !haystack.trim().is_empty(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchClause {
+    pub field: SearchField,
+    pub operator: SearchOperator,
+    pub value: String,
+}
+
+impl SearchClause {
+    pub fn matches(&self, item: &Item) -> bool {
+        let values: Vec<String> = match self.field {
+            SearchField::Any => {
+                let mut values = vec![item.title()];
+                values.extend(item.creators.iter().map(|creator| creator.name.display()));
+                values.extend(item.fields.values().map(|value| value.as_text()));
+                values.extend(item.tags.iter().cloned());
+                values
+            }
+            SearchField::Title => vec![item.title()],
+            SearchField::Creator => item
+                .creators
+                .iter()
+                .map(|creator| creator.name.display())
+                .collect(),
+            SearchField::Tag => item.tags.iter().cloned().collect(),
+            SearchField::Date => item
+                .fields
+                .get("date")
+                .map(|value| vec![value.as_text()])
+                .unwrap_or_default(),
+            SearchField::Doi => item
+                .fields
+                .get("DOI")
+                .or_else(|| item.fields.get("doi"))
+                .map(|value| vec![value.as_text()])
+                .unwrap_or_default(),
+            SearchField::Publication => [
+                item.fields.get("publicationTitle"),
+                item.fields.get("bookTitle"),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|value| value.as_text())
+            .collect(),
+            SearchField::Abstract => item
+                .fields
+                .get("abstractNote")
+                .map(|value| vec![value.as_text()])
+                .unwrap_or_default(),
+            SearchField::ItemKind => vec![item.kind.as_str().to_owned()],
+        };
+        if matches!(
+            self.operator,
+            SearchOperator::DoesNotContain | SearchOperator::IsNot | SearchOperator::IsEmpty
+        ) && values.is_empty()
+        {
+            return true;
+        }
+        values
+            .iter()
+            .any(|value| self.operator.matches(value, &self.value))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchJoinMode {
+    All,
+    Any,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdvancedSearchQuery {
+    pub join: SearchJoinMode,
+    pub clauses: Vec<SearchClause>,
+}
+
+impl AdvancedSearchQuery {
+    pub fn validate(&self) -> Result<()> {
+        if self.clauses.is_empty() {
+            return Err(Error::invalid(
+                "advanced search",
+                "at least one clause is required",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn matches(&self, item: &Item) -> bool {
+        match self.join {
+            SearchJoinMode::All => self.clauses.iter().all(|clause| clause.matches(item)),
+            SearchJoinMode::Any => self.clauses.iter().any(|clause| clause.matches(item)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedSearch {
+    pub id: crate::SavedSearchId,
+    pub library_id: LibraryId,
+    pub name: String,
+    pub query: AdvancedSearchQuery,
+}
+
+impl SavedSearch {
+    pub fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() {
+            return Err(Error::invalid("saved search", "name cannot be empty"));
+        }
+        self.query.validate()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Collection {
     pub id: CollectionId,
