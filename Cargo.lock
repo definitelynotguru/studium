@@ -4649,6 +4649,7 @@ dependencies = [
  "sha2",
  "studium-core",
  "studium-ebook",
+ "studium-formats",
  "studium-pdf",
  "studium-store",
  "thiserror 2.0.21",

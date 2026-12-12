@@ -38,6 +38,8 @@ pub enum ImportError {
     Core(#[from] studium_core::Error),
     #[error(transparent)]
     Store(#[from] studium_store::StoreError),
+    #[error(transparent)]
+    Format(#[from] studium_formats::FormatError),
 }
 
 pub fn prepare_pdf_import(path: &Path) -> Result<PreparedPdfImport, ImportError> {
@@ -834,4 +836,167 @@ mod json_ld_tests {
         assert_eq!(meta.title.as_deref(), Some("Graphed article"));
         assert_eq!(meta.authors, vec!["Single Author".to_string()]);
     }
+}
+
+fn item_identity_fallback(item: &Item) -> String {
+    format!(
+        "{}|{}|{}",
+        item.title().to_lowercase(),
+        item.fields
+            .get("date")
+            .map(|value| value.as_text())
+            .unwrap_or_default(),
+        item.fields
+            .get("DOI")
+            .map(|value| value.as_text().to_lowercase())
+            .unwrap_or_default()
+    )
+}
+
+/// Import RIS entries from text, returning (imported, duplicates).
+pub fn import_ris_text(
+    store: &mut Store,
+    library: LibraryId,
+    input: &str,
+) -> Result<(usize, usize), ImportError> {
+    let entries = studium_formats::parse_ris(input)?;
+    let existing = store.list_items(100_000)?;
+    let mut seen_ids = existing
+        .iter()
+        .filter_map(|item| item.fields.get("_risId").map(|value| value.as_text()))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut seen_fallbacks = existing
+        .iter()
+        .map(item_identity_fallback)
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut imported = 0usize;
+    let mut duplicates = 0usize;
+    for entry in &entries {
+        let item = studium_formats::item_from_ris_entry(library, entry)?;
+        let duplicate = item
+            .fields
+            .get("_risId")
+            .map(|value| !seen_ids.insert(value.as_text()))
+            .unwrap_or_else(|| !seen_fallbacks.insert(item_identity_fallback(&item)));
+        if duplicate {
+            duplicates += 1;
+            continue;
+        }
+        store.apply(LibraryCommand::CreateItem { item })?;
+        imported += 1;
+    }
+    Ok((imported, duplicates))
+}
+
+/// Import BibTeX entries from text, returning (imported, duplicates).
+pub fn import_bibtex_text(
+    store: &mut Store,
+    library: LibraryId,
+    input: &str,
+) -> Result<(usize, usize), ImportError> {
+    let entries = studium_formats::parse_bibtex(input)?;
+    let mut seen_keys = store
+        .list_items(100_000)?
+        .iter()
+        .filter_map(|item| item.fields.get("_bibtexKey").map(|value| value.as_text()))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut imported = 0usize;
+    let mut duplicates = 0usize;
+    for entry in &entries {
+        if !seen_keys.insert(entry.key.clone()) {
+            duplicates += 1;
+            continue;
+        }
+        let item = studium_formats::item_from_bibtex_entry(library, entry)?;
+        store.apply(LibraryCommand::CreateItem { item })?;
+        imported += 1;
+    }
+    Ok((imported, duplicates))
+}
+
+/// Import CSL JSON items from text, returning (imported, duplicates); (0, 0) when
+/// the text is not CSL JSON at all.
+pub fn import_csl_json_text(
+    store: &mut Store,
+    library: LibraryId,
+    input: &str,
+) -> Result<(usize, usize), ImportError> {
+    let entries = match studium_formats::parse_csl_json(input) {
+        Ok(entries) => entries,
+        Err(_) => return Ok((0, 0)),
+    };
+    if !entries.iter().any(|entry| !entry.item_type.is_empty()) {
+        return Ok((0, 0));
+    }
+    let existing = store.list_items(100_000)?;
+    let mut seen_ids = existing
+        .iter()
+        .filter_map(|item| item.fields.get("_cslId").map(|value| value.as_text()))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut seen_fallbacks = existing
+        .iter()
+        .map(item_identity_fallback)
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut imported = 0usize;
+    let mut duplicates = 0usize;
+    for entry in &entries {
+        let item = studium_formats::item_from_csl_item(library, entry)?;
+        let fallback = item_identity_fallback(&item);
+        let duplicate = item
+            .fields
+            .get("_cslId")
+            .map(|value| !seen_ids.insert(value.as_text()))
+            .unwrap_or_else(|| !seen_fallbacks.insert(fallback));
+        if duplicate {
+            duplicates += 1;
+            continue;
+        }
+        store.apply(LibraryCommand::CreateItem { item })?;
+        imported += 1;
+    }
+    Ok((imported, duplicates))
+}
+
+/// What a bibliographic text import detected, or why nothing matched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BibliographicFormat {
+    Ris,
+    Bibtex,
+    CslJson,
+}
+
+/// Detect and import bibliographic text (RIS, BibTeX or CSL JSON), returning the
+/// detected format with (imported, duplicates). `Ok(None)` when the text matches
+/// no supported bibliographic format.
+pub fn import_bibliographic_text(
+    store: &mut Store,
+    library: LibraryId,
+    input: &str,
+) -> Result<Option<(BibliographicFormat, usize, usize)>, ImportError> {
+    let trimmed = input.trim_start();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.starts_with("TY  -")
+        || trimmed.contains(
+            "
+TY  -",
+        )
+    {
+        let (imported, duplicates) = import_ris_text(store, library, input)?;
+        return Ok(Some((BibliographicFormat::Ris, imported, duplicates)));
+    }
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        let (imported, duplicates) = import_csl_json_text(store, library, input)?;
+        if imported > 0 || duplicates > 0 {
+            return Ok(Some((BibliographicFormat::CslJson, imported, duplicates)));
+        }
+    }
+    if trimmed.starts_with('@') {
+        let (imported, duplicates) = import_bibtex_text(store, library, input)?;
+        if imported > 0 || duplicates > 0 {
+            return Ok(Some((BibliographicFormat::Bibtex, imported, duplicates)));
+        }
+    }
+    Ok(None)
 }

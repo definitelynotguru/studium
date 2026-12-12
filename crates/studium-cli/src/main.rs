@@ -13,10 +13,7 @@ use studium_core::{
     ReadingStatus, ResearchQuestion, SavedSearch, SavedSearchId, SearchClause, SearchField,
     SearchJoinMode, SearchOperator, Workspace, WorkspaceId,
 };
-use studium_formats::{
-    export_bibtex, export_csl_json, export_ris, item_from_bibtex_entry, item_from_csl_item,
-    item_from_ris_entry, parse_bibtex, parse_csl_json, parse_ris,
-};
+use studium_formats::{export_bibtex, export_csl_json, export_ris};
 use studium_graph::{
     KnowledgeGraph, OpenAlexClient, enrich_item_metadata, item_from_external_work,
     work_by_identifier,
@@ -1706,48 +1703,7 @@ fn import_ris_file(
     path: &Path,
 ) -> Result<(usize, usize), Box<dyn std::error::Error>> {
     let input = std::fs::read_to_string(path)?;
-    let entries = parse_ris(&input)?;
-    let existing = store.list_items(100_000)?;
-    let mut seen_ids = existing
-        .iter()
-        .filter_map(|item| item.fields.get("_risId").map(|value| value.as_text()))
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut seen_fallbacks = existing
-        .iter()
-        .map(|item| item_identity_fallback(item))
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut imported = 0usize;
-    let mut duplicates = 0usize;
-    for entry in &entries {
-        let item = item_from_ris_entry(library, entry)?;
-        let duplicate = item
-            .fields
-            .get("_risId")
-            .map(|value| !seen_ids.insert(value.as_text()))
-            .unwrap_or_else(|| !seen_fallbacks.insert(item_identity_fallback(&item)));
-        if duplicate {
-            duplicates += 1;
-            continue;
-        }
-        store.apply(LibraryCommand::CreateItem { item })?;
-        imported += 1;
-    }
-    Ok((imported, duplicates))
-}
-
-fn item_identity_fallback(item: &Item) -> String {
-    format!(
-        "{}|{}|{}",
-        item.title().to_lowercase(),
-        item.fields
-            .get("date")
-            .map(|value| value.as_text())
-            .unwrap_or_default(),
-        item.fields
-            .get("DOI")
-            .map(|value| value.as_text().to_lowercase())
-            .unwrap_or_default()
-    )
+    Ok(studium_import::import_ris_text(store, library, &input)?)
 }
 
 fn import_csl_json_file(
@@ -1756,64 +1712,9 @@ fn import_csl_json_file(
     path: &Path,
 ) -> Result<(usize, usize), Box<dyn std::error::Error>> {
     let input = std::fs::read_to_string(path)?;
-    let entries = match parse_csl_json(&input) {
-        Ok(entries) => entries,
-        Err(_) => return Ok((0, 0)),
-    };
-    if !entries.iter().any(|entry| !entry.item_type.is_empty()) {
-        return Ok((0, 0));
-    }
-    let existing = store.list_items(100_000)?;
-    let mut seen_ids = existing
-        .iter()
-        .filter_map(|item| item.fields.get("_cslId").map(|value| value.as_text()))
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut seen_fallbacks = existing
-        .iter()
-        .map(|item| {
-            format!(
-                "{}|{}|{}",
-                item.title().to_lowercase(),
-                item.fields
-                    .get("date")
-                    .map(|value| value.as_text())
-                    .unwrap_or_default(),
-                item.fields
-                    .get("DOI")
-                    .map(|value| value.as_text().to_lowercase())
-                    .unwrap_or_default()
-            )
-        })
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut imported = 0usize;
-    let mut duplicates = 0usize;
-    for entry in &entries {
-        let item = item_from_csl_item(library, entry)?;
-        let fallback = format!(
-            "{}|{}|{}",
-            item.title().to_lowercase(),
-            item.fields
-                .get("date")
-                .map(|value| value.as_text())
-                .unwrap_or_default(),
-            item.fields
-                .get("DOI")
-                .map(|value| value.as_text().to_lowercase())
-                .unwrap_or_default()
-        );
-        let duplicate = item
-            .fields
-            .get("_cslId")
-            .map(|value| !seen_ids.insert(value.as_text()))
-            .unwrap_or_else(|| !seen_fallbacks.insert(fallback));
-        if duplicate {
-            duplicates += 1;
-            continue;
-        }
-        store.apply(LibraryCommand::CreateItem { item })?;
-        imported += 1;
-    }
-    Ok((imported, duplicates))
+    Ok(studium_import::import_csl_json_text(
+        store, library, &input,
+    )?)
 }
 
 fn import_bibtex_file(
@@ -1822,24 +1723,7 @@ fn import_bibtex_file(
     path: &Path,
 ) -> Result<(usize, usize), Box<dyn std::error::Error>> {
     let input = std::fs::read_to_string(path)?;
-    let entries = parse_bibtex(&input)?;
-    let mut seen_keys = store
-        .list_items(100_000)?
-        .iter()
-        .filter_map(|item| item.fields.get("_bibtexKey").map(|value| value.as_text()))
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut imported = 0usize;
-    let mut duplicates = 0usize;
-    for entry in &entries {
-        if !seen_keys.insert(entry.key.clone()) {
-            duplicates += 1;
-            continue;
-        }
-        let item = item_from_bibtex_entry(library, entry)?;
-        store.apply(LibraryCommand::CreateItem { item })?;
-        imported += 1;
-    }
-    Ok((imported, duplicates))
+    Ok(studium_import::import_bibtex_text(store, library, &input)?)
 }
 
 fn candidate_files(path: &Path) -> Vec<PathBuf> {

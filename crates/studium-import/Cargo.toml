@@ -10,6 +10,7 @@ studium-core.workspace = true
 studium-store.workspace = true
 studium-pdf.workspace = true
 studium-ebook = { path = "../studium-ebook" }
+studium-formats = { path = "../studium-formats" }
 sha2.workspace = true
 serde_json.workspace = true
 ureq.workspace = true

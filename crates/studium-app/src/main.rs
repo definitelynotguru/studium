@@ -1758,6 +1758,7 @@ fn menu_definitions() -> [(
                 ("file-new-item", "New Item"),
                 ("file-new-note", "New Child Note"),
                 ("file-import", "Import PDF…"),
+                ("file-import-clipboard", "Import from Clipboard"),
                 ("file-export", "Export Library…"),
                 ("file-close-tab", "Close Tab"),
             ],
@@ -1827,6 +1828,51 @@ fn menu_command_enabled(s: &State, command: &str) -> bool {
     }
 }
 
+fn import_clipboard_bibliographic(s: &mut State, text: &str) {
+    if text.trim().is_empty() {
+        s.status = "Clipboard is empty".to_owned();
+        return;
+    }
+    let Some(library) = state_library_id(s) else {
+        s.status = "No library is open".to_owned();
+        return;
+    };
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library".to_owned();
+        return;
+    };
+    match studium_import::import_bibliographic_text(&mut store, library, text) {
+        Ok(Some((format, imported, duplicates))) => {
+            if let Ok(mut items) = store.list_items(10_000) {
+                if let Ok(mut trashed) = store.list_trash_items(10_000) {
+                    items.append(&mut trashed);
+                    s.items = items;
+                }
+            }
+            s.child_links = store.child_item_links().unwrap_or_default();
+            s.refresh_graph_context();
+            let format_name = match format {
+                studium_import::BibliographicFormat::Ris => "RIS",
+                studium_import::BibliographicFormat::Bibtex => "BibTeX",
+                studium_import::BibliographicFormat::CslJson => "CSL JSON",
+            };
+            s.status = if duplicates > 0 {
+                format!(
+                    "Imported {imported} {format_name} items from clipboard ({duplicates} duplicates skipped)"
+                )
+            } else {
+                format!("Imported {imported} {format_name} items from clipboard")
+            };
+        }
+        Ok(None) => {
+            s.status = "Clipboard does not hold bibliographic data".to_owned();
+        }
+        Err(error) => {
+            s.status = format!("Clipboard import failed: {error}");
+        }
+    }
+}
+
 fn run_menu_command(s: &mut State, tx: &mut Tx, command: &str) {
     if !menu_command_enabled(s, command) {
         return;
@@ -1835,6 +1881,12 @@ fn run_menu_command(s: &mut State, tx: &mut Tx, command: &str) {
         "file-new-item" => create_library_item(s),
         "file-new-note" => create_child_note_for_selected(s),
         "file-import" => request_pdf_picker(tx),
+        "file-import-clipboard" => {
+            tx.read_clipboard(|s: &mut State, content, _tx| {
+                let text = content.text().to_owned();
+                import_clipboard_bibliographic(s, &text);
+            });
+        }
         "file-export" => request_library_export(tx),
         "file-close-tab" => {
             let active = s
@@ -21608,6 +21660,47 @@ second"
         });
         rt.frame(0.1);
         assert!(rt.find_by_role("button", "Move 2 items to trash").is_ok());
+    }
+
+    #[test]
+    fn clipboard_bibliographic_text_imports_with_duplicate_detection() {
+        let (path, mut state) = isolated_test_state("clipboard-import");
+        let ris = "TY  - JOUR\nTI  - Clipboard Paper\nAU  - Doe, Jane\nPY  - 2024\nER  - \n";
+        import_clipboard_bibliographic(&mut state, ris);
+        assert!(
+            state.status.contains("Imported 1"),
+            "status reports the import: {}",
+            state.status
+        );
+        assert!(
+            state
+                .items
+                .iter()
+                .any(|item| item.title() == "Clipboard Paper"),
+            "imported items reload into state"
+        );
+        // importing the same text again deduplicates
+        import_clipboard_bibliographic(&mut state, ris);
+        assert!(
+            state.status.contains("Imported 0") && state.status.contains("1 duplicate"),
+            "second import deduplicates: {}",
+            state.status
+        );
+        // non-bibliographic text reports guidance
+        import_clipboard_bibliographic(&mut state, "just some prose");
+        assert_eq!(state.status, "Clipboard does not hold bibliographic data");
+        // bibtex detection
+        let bib = "@article{key2024, title={Bibtex Paper}, author={Roe, John}, year={2024}}";
+        import_clipboard_bibliographic(&mut state, bib);
+        assert!(
+            state
+                .items
+                .iter()
+                .any(|item| item.title() == "Bibtex Paper"),
+            "bibtex imports too: {}",
+            state.status
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
