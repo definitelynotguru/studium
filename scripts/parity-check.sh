@@ -335,4 +335,23 @@ if command -v python3 >/dev/null 2>&1; then
   rm -rf "$FEED_DIR"
 fi
 
+# --- sync against a live protocol server ---
+if command -v python3 >/dev/null 2>&1; then
+  python3 scripts/mock-sync-server.py 18934 >/dev/null 2>&1 &
+  SYNC_SERVER_PID=$!
+  sleep 1
+  out=$($BIN --db "$DB" sync --server http://127.0.0.1:18934 --user 1)
+  need "$out" "Sync complete" "sync cycle runs"
+  # second cycle pushes nothing (dirty flags cleared) but still completes
+  out=$($BIN --db "$DB" sync --server http://127.0.0.1:18934 --user 1)
+  need "$out" "pushed 0 items" "second sync pushes nothing"
+  # a fresh database pulls what the first one pushed
+  DB2=$(mktemp /tmp/studium-parity-sync.XXXXXX.db)
+  out=$($BIN --db "$DB2" sync --server http://127.0.0.1:18934 --user 1)
+  if grep -qF "pulled 0 items" <<<"$out"; then echo "[parity] FAILED: fresh database pulled nothing" >&2; echo "$out" >&2; exit 1; fi
+  need "$out" "Sync complete" "pull cycle runs"
+  rm -f "$DB2" "$DB2-shm" "$DB2-wal"
+  kill "$SYNC_SERVER_PID" 2>/dev/null || true
+fi
+
 echo "[parity] PASS"

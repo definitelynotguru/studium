@@ -127,6 +127,18 @@ enum Commands {
         #[command(subcommand)]
         command: PdfCommands,
     },
+    /// Synchronize the library with a reference-protocol server
+    Sync {
+        /// Server base URL, e.g. http://localhost:18934
+        #[arg(long)]
+        server: String,
+        /// User id on the server
+        #[arg(long)]
+        user: String,
+        /// API key
+        #[arg(long, default_value = "")]
+        api_key: String,
+    },
     /// Run the programmable local HTTP API on localhost
     Serve {
         /// Listen address; keep loopback-only unless you understand the exposure
@@ -626,6 +638,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(pdf_url) = &meta.pdf_url {
                 println!("PDF available at {pdf_url}");
             }
+        }
+        Commands::Sync {
+            server,
+            user,
+            api_key,
+        } => {
+            let mut transport = studium_sync::HttpTransport {
+                base_url: server.trim_end_matches('/').to_string(),
+                user_id: user,
+                api_key,
+                extra_headers: Vec::new(),
+            };
+            let outcome = studium_sync::sync_cycle(&mut store, &mut transport, library)
+                .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;
+            println!(
+                "Sync complete: pushed {} items + {} collections, pulled {} items + {} collections, {} deletions, {} conflicts (server version {})",
+                outcome.pushed_items,
+                outcome.pushed_collections,
+                outcome.pulled_items,
+                outcome.pulled_collections,
+                outcome.deletions_applied,
+                outcome.conflicts,
+                outcome.last_version
+            );
         }
         Commands::Search {
             query,

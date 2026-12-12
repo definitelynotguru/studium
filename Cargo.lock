@@ -4581,6 +4581,7 @@ dependencies = [
  "studium-import",
  "studium-pdf",
  "studium-store",
+ "studium-sync",
  "thiserror 2.0.21",
  "tiny_http",
  "walkdir",

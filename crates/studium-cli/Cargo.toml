@@ -15,6 +15,7 @@ studium-formats.workspace = true
 studium-store.workspace = true
 studium-feed = { path = "../studium-feed" }
 studium-import.workspace = true
+studium-sync = { path = "../studium-sync" }
 studium-pdf.workspace = true
 clap.workspace = true
 serde.workspace = true
