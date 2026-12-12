@@ -8,7 +8,7 @@ use rune::{
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use studium_core::{Annotation, AnnotationKind, Item, ItemId, ItemKind};
+use studium_core::{Annotation, AnnotationKind, Item, ItemId, ItemKind, Workspace};
 use studium_pdf::{PageImageCache, PdfEngine, PdfPageImage, PdfTextGlyph, PdfiumEngine};
 use studium_store::Store;
 
@@ -17,6 +17,8 @@ const PDF_DISPLAY_WIDTH: f32 = 720.0;
 
 struct State {
     items: Vec<Item>,
+    workspaces: Vec<Workspace>,
+    selected_workspace: Option<usize>,
     filter: TextEdit,
     selected: usize,
     status: String,
@@ -85,21 +87,34 @@ impl State {
         if let Some(parent) = db.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let (items, status) = match Store::open(db) {
-            Ok(store) => match store.list_items(10_000) {
-                Ok(mut items) => {
-                    items.retain(|item| {
-                        !matches!(item.kind, ItemKind::Annotation | ItemKind::Attachment)
-                    });
-                    let count = items.len();
-                    (items, format!("{count} items"))
-                }
-                Err(error) => (Vec::new(), format!("Could not read library: {error}")),
-            },
-            Err(error) => (Vec::new(), format!("Could not open library: {error}")),
+        let (items, workspaces, status) = match Store::open(db) {
+            Ok(store) => {
+                let items = match store.list_items(10_000) {
+                    Ok(mut items) => {
+                        items.retain(|item| {
+                            !matches!(item.kind, ItemKind::Annotation | ItemKind::Attachment)
+                        });
+                        items
+                    }
+                    Err(_) => Vec::new(),
+                };
+                let workspaces = store
+                    .ensure_library("My Library")
+                    .and_then(|library_id| store.workspaces(library_id))
+                    .unwrap_or_default();
+                let count = items.len();
+                (items, workspaces, format!("{count} items"))
+            }
+            Err(error) => (
+                Vec::new(),
+                Vec::new(),
+                format!("Could not open library: {error}"),
+            ),
         };
         Self {
             items,
+            workspaces,
+            selected_workspace: None,
             filter: TextEdit::default(),
             selected: 0,
             status,
@@ -228,7 +243,12 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 .px(8.0)
                 .radius(radius::SM)
                 .center_y()
-                .fill(accent.alpha(0.18))
+                .fill(if s.selected_workspace.is_none() {
+                    accent.alpha(0.18)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(|s: &mut State| s.selected_workspace = None)
                 .child(text("My Library").font(type_::BODY).color(t.text).grow(1.0))
                 .child(
                     text(filtered.len().to_string())
@@ -237,20 +257,44 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         )
         .child(
+            text("Workspaces")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .px(8.0)
+                .py(6.0),
+        );
+    for (workspace_index, workspace) in s.workspaces.iter().enumerate() {
+        let selected = s.selected_workspace == Some(workspace_index);
+        collections = collections.child(
             row()
-                .key("collection-workspaces")
+                .key(format!("workspace-{workspace_index}"))
+                .role("button")
+                .label(workspace.name.clone())
                 .w_full()
                 .h(30.0)
                 .px(8.0)
                 .radius(radius::SM)
                 .center_y()
+                .fill(if selected {
+                    accent.alpha(0.18)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |s: &mut State| s.selected_workspace = Some(workspace_index))
                 .child(
-                    text("Research workspaces")
+                    text(workspace.name.clone())
                         .font(type_::BODY)
-                        .color(t.text_secondary)
-                        .grow(1.0),
+                        .color(if selected { t.text } else { t.text_secondary })
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(
+                    text(workspace.reading_queue.len().to_string())
+                        .font(type_::LABEL)
+                        .color(t.text_secondary),
                 ),
         );
+    }
 
     let header = row()
         .key("item-header")
@@ -354,13 +398,25 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             .min_h(0.0),
         );
 
-    let detail = detail_pane(
-        s.items.get(s.selected),
-        t.text,
-        t.text_secondary,
-        t.card,
-        t.card_border,
-    );
+    let detail = if let Some(workspace_index) = s.selected_workspace {
+        workspace_pane(
+            workspace_index,
+            s.workspaces.get(workspace_index),
+            &s.items,
+            t.text,
+            t.text_secondary,
+            t.card,
+            t.card_border,
+        )
+    } else {
+        detail_pane(
+            s.items.get(s.selected),
+            t.text,
+            t.text_secondary,
+            t.card,
+            t.card_border,
+        )
+    };
     let content = row()
         .key("library-content")
         .w_full()
@@ -618,6 +674,160 @@ fn reader_button(key: &'static str, label: &'static str, fill: Color, color: Col
         .radius(radius::SM)
         .fill(fill)
         .child(text(label).font(type_::LABEL).color(color))
+}
+
+fn mark_queue_entry_read(s: &mut State, workspace_index: usize, item_id: ItemId) {
+    let Some(workspace) = s.workspaces.get_mut(workspace_index) else {
+        return;
+    };
+    let Some(entry) = workspace
+        .reading_queue
+        .iter_mut()
+        .find(|entry| entry.item_id == item_id)
+    else {
+        return;
+    };
+    entry.status = studium_core::ReadingStatus::Read;
+    let workspace = workspace.clone();
+    if let Ok(store) = Store::open(default_db_path()) {
+        if store.upsert_workspace(&workspace).is_ok() {
+            s.status = format!("Marked reading-queue item as read in {}", workspace.name);
+        }
+    }
+}
+
+fn workspace_pane(
+    workspace_index: usize,
+    workspace: Option<&Workspace>,
+    items: &[Item],
+    text_color: Color,
+    secondary: Color,
+    card: Color,
+    border: Color,
+) -> El {
+    let mut pane = col()
+        .key("workspace-details")
+        .w(300.0)
+        .h_full()
+        .padding(14.0)
+        .gap(10.0)
+        .fill(card)
+        .border(1.0, border)
+        .child(
+            text("Research workspace")
+                .role("heading")
+                .level(2)
+                .font(type_::TITLE)
+                .color(text_color),
+        );
+    let Some(workspace) = workspace else {
+        return pane.child(
+            text("Select a workspace to inspect its research state.")
+                .font(type_::BODY)
+                .color(secondary),
+        );
+    };
+    pane = pane.child(
+        text(workspace.name.clone())
+            .font(type_::TITLE)
+            .color(text_color),
+    );
+    let read = workspace
+        .reading_queue
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry.status,
+                studium_core::ReadingStatus::Read | studium_core::ReadingStatus::Skimmed
+            )
+        })
+        .count();
+    pane = pane.child(detail_section(
+        "Reading progress",
+        format!(
+            "{read} of {} queue entries skimmed or read",
+            workspace.reading_queue.len()
+        ),
+        text_color,
+        secondary,
+    ));
+    if !workspace.questions.is_empty() {
+        pane = pane.child(detail_section(
+            "Research questions",
+            workspace
+                .questions
+                .iter()
+                .map(|question| format!("• {}", question.text))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            text_color,
+            secondary,
+        ));
+    }
+    if !workspace.hypotheses.is_empty() {
+        pane = pane.child(detail_section(
+            "Hypotheses",
+            workspace
+                .hypotheses
+                .iter()
+                .map(|hypothesis| {
+                    format!(
+                        "• {} ({}% confidence)",
+                        hypothesis.statement, hypothesis.confidence
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            text_color,
+            secondary,
+        ));
+    }
+    if !workspace.reading_queue.is_empty() {
+        pane = pane.child(text("Reading queue").font(type_::LABEL).color(secondary));
+        for (entry_index, entry) in workspace.reading_queue.iter().enumerate() {
+            let item_id = entry.item_id;
+            let title = items
+                .iter()
+                .find(|item| item.id == entry.item_id)
+                .map(Item::title)
+                .unwrap_or_else(|| "Missing item".to_owned());
+            pane = pane.child(
+                row()
+                    .key(format!("queue-entry-{entry_index}"))
+                    .w_full()
+                    .gap(6.0)
+                    .center_y()
+                    .child(
+                        text(title)
+                            .font(type_::BODY)
+                            .color(text_color)
+                            .grow(1.0)
+                            .truncate(),
+                    )
+                    .child(
+                        text(format!("{:?}", entry.status))
+                            .font(type_::LABEL)
+                            .color(secondary),
+                    )
+                    .child(
+                        row()
+                            .key(format!("mark-read-{entry_index}"))
+                            .role("button")
+                            .label("Mark read")
+                            .h(24.0)
+                            .px(7.0)
+                            .center()
+                            .radius(radius::SM)
+                            .fill(secondary.alpha(0.12))
+                            .child(text("Mark read").font(type_::LABEL).color(text_color))
+                            .on_press(move |s: &mut State| {
+                                mark_queue_entry_read(s, workspace_index, item_id)
+                            }),
+                    ),
+            );
+        }
+    }
+    pane
 }
 
 fn detail_pane(
@@ -1085,6 +1295,59 @@ mod tests {
             rects_from_position(&position),
             Some(vec![[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]])
         );
+    }
+
+    #[test]
+    fn marking_queue_entry_read_updates_workspace_state() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let item_id = ItemId::new();
+        state.workspaces.push(Workspace {
+            id: studium_core::WorkspaceId::new(),
+            library_id: library,
+            name: "Memory safety".into(),
+            questions: vec![],
+            hypotheses: vec![],
+            reading_queue: vec![studium_core::ReadingQueueEntry {
+                item_id,
+                status: studium_core::ReadingStatus::Queued,
+                position: 0,
+                priority: 1,
+            }],
+            notes: Default::default(),
+        });
+        mark_queue_entry_read(&mut state, 0, item_id);
+        assert_eq!(
+            state.workspaces[0].reading_queue[0].status,
+            studium_core::ReadingStatus::Read
+        );
+    }
+
+    #[test]
+    fn workspace_shell_renders_research_state() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        state.workspaces.push(Workspace {
+            id: studium_core::WorkspaceId::new(),
+            library_id: library,
+            name: "Memory safety".into(),
+            questions: vec![studium_core::ResearchQuestion {
+                text: "Which mitigations compose?".into(),
+                item_ids: Default::default(),
+            }],
+            hypotheses: vec![studium_core::Hypothesis {
+                statement: "Isolation helps".into(),
+                confidence: 70,
+                evidence_item_ids: Default::default(),
+            }],
+            reading_queue: vec![],
+            notes: Default::default(),
+        });
+        state.selected_workspace = Some(0);
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("workspace-details").is_some());
+        assert!(rt.find("workspace-0").is_some());
     }
 
     #[test]
