@@ -4642,6 +4642,9 @@ fn workspace_pane(
         .key("workspace-details")
         .w(300.0)
         .h_full()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
         .padding(14.0)
         .gap(10.0)
         .fill(card_color)
@@ -6037,44 +6040,71 @@ fn detail_pane(
             .gap(4.0)
             .child(text("Attachments").font(type_::LABEL).color(secondary));
         for (index, attachment) in attachments.iter().enumerate() {
-            let attachment_value = attachment.clone();
-            section = section.child(
-                row()
-                    .key(format!("detail-attachment-{index}"))
-                    .role("button")
-                    .label(format!("Open attachment {}", attachment.title))
-                    .w_full()
-                    .h(28.0)
-                    .px(6.0)
-                    .center_y()
-                    .gap(6.0)
-                    .radius(radius::SM)
-                    .fill(Color::TRANSPARENT)
-                    .border(1.0, border)
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        open_attachment_row(s, tx, attachment_value.clone())
-                    })
-                    .child(
-                        text(attachment.title.clone())
-                            .font(type_::LABEL)
-                            .color(text_color)
-                            .grow(1.0)
-                            .truncate(),
-                    )
-                    .child(
-                        text(if attachment.content_type == "application/pdf" {
-                            "Open"
-                        } else if attachment.path.starts_with("http://")
-                            || attachment.path.starts_with("https://")
-                        {
-                            "Link"
-                        } else {
-                            "File"
+            let open_value = attachment.clone();
+            let reveal_value = attachment.clone();
+            let is_web =
+                attachment.path.starts_with("http://") || attachment.path.starts_with("https://");
+            let mut attachment_row = row()
+                .key(format!("detail-attachment-{index}"))
+                .w_full()
+                .h(28.0)
+                .px(4.0)
+                .center_y()
+                .gap(5.0)
+                .radius(radius::SM)
+                .fill(Color::TRANSPARENT)
+                .border(1.0, border)
+                .child(
+                    row()
+                        .key(format!("detail-attachment-open-{index}"))
+                        .role("button")
+                        .label(format!("Open attachment {}", attachment.title))
+                        .grow(1.0)
+                        .h_full()
+                        .px(3.0)
+                        .center_y()
+                        .gap(6.0)
+                        .radius(radius::SM)
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            open_attachment_row(s, tx, open_value.clone())
                         })
-                        .font(type_::LABEL)
-                        .color(secondary),
-                    ),
-            );
+                        .child(
+                            text(attachment.title.clone())
+                                .font(type_::LABEL)
+                                .color(text_color)
+                                .grow(1.0)
+                                .truncate(),
+                        )
+                        .child(
+                            text(if attachment.content_type == "application/pdf" {
+                                "Open"
+                            } else if is_web {
+                                "Link"
+                            } else {
+                                "File"
+                            })
+                            .font(type_::LABEL)
+                            .color(secondary),
+                        ),
+                );
+            if !is_web {
+                attachment_row = attachment_row.child(
+                    row()
+                        .key(format!("detail-attachment-reveal-{index}"))
+                        .role("button")
+                        .label(format!("Reveal attachment {}", attachment.title))
+                        .w(52.0)
+                        .h_full()
+                        .center()
+                        .radius(radius::SM)
+                        .fill(secondary.alpha(0.10))
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            reveal_attachment_row(s, tx, &reveal_value)
+                        })
+                        .child(text("Reveal").font(type_::LABEL).color(secondary)),
+                );
+            }
+            section = section.child(attachment_row);
         }
         pane = pane.child(section);
     }
@@ -6367,19 +6397,30 @@ fn open_attachment_row(s: &mut State, tx: &mut Tx, attachment: Attachment) {
             Err(_) => s.status = "Could not open attachment link".to_owned(),
         }
     } else {
-        s.status = "Only PDF and web-link attachments open natively for now".to_owned();
+        let label = attachment.title.clone();
+        match tx.open_path(&attachment.path) {
+            Ok(()) => s.status = format!("Opening {label} with the system"),
+            Err(error) => s.status = format!("Could not open {label}: {error}"),
+        }
+    }
+}
+
+fn reveal_attachment_row(s: &mut State, tx: &mut Tx, attachment: &Attachment) {
+    let label = attachment.title.clone();
+    match tx.reveal_path(&attachment.path) {
+        Ok(()) => s.status = format!("Revealing {label}"),
+        Err(error) => s.status = format!("Could not reveal {label}: {error}"),
     }
 }
 
 fn request_pdf_thumbnails(s: &mut State) {
-    let Some((path, item_id, center, page_count, cached)) = s.reader.as_ref().map(|reader| {
+    let Some((path, item_id, center, page_count)) = s.reader.as_ref().map(|reader| {
         let active = reader.active();
         (
             reader.path.clone(),
             reader.item_id,
             active.page,
             active.page_count,
-            reader.thumbnails.len(),
         )
     }) else {
         return;
@@ -6389,9 +6430,9 @@ fn request_pdf_thumbnails(s: &mut State) {
     }
     let first = center.saturating_sub(2);
     let last = (center + 2).min(page_count - 1);
-    let key = (path, item_id, first, last, cached == 0);
+    let key = (path, item_id, first, last);
     s.pdf_thumbnail_results
-        .request_if_changed(&key, |(path, item_id, first, last, _)| {
+        .request_if_changed(&key, |(path, item_id, first, last)| {
             let mut engine = PdfiumEngine;
             let mut images = Vec::new();
             for page in first..=last {
@@ -7214,6 +7255,8 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("detail-attachments").is_some());
         assert!(rt.find("detail-attachment-0").is_some());
+        assert!(rt.find("detail-attachment-open-0").is_some());
+        assert!(rt.find("detail-attachment-reveal-0").is_some());
         assert!(rt.find("detail-notes").is_some());
         assert!(rt.find("detail-note-0").is_some());
         assert!(rt.find("metadata-title").is_some());
@@ -7223,6 +7266,54 @@ mod tests {
         assert!(rt.find("creator-add").is_some());
         assert!(rt.find("tag-new").is_some());
         assert!(rt.find("tag-add").is_some());
+    }
+
+    #[test]
+    fn local_attachment_rows_queue_open_and_reveal_system_path_requests() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let item_id = item.id;
+        state.items = vec![item];
+        state.selected = 0;
+        state.selected_attachments = vec![Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: ItemId::new(),
+            parent_item_id: Some(item_id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "text/plain".into(),
+            path: "/tmp/manual.txt".into(),
+            content_hash: None,
+            title: "notes.txt".into(),
+        }];
+        let mut rt = Runtime::new(state, view, (1180.0, 1400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let open_at = rt
+            .find("detail-attachment-open-0")
+            .expect("open attachment row");
+        rt.pointer_down(open_at.0, open_at.1);
+        rt.pointer_up(open_at.0, open_at.1);
+        rt.frame(1.0 / 60.0);
+        let reveal_at = rt
+            .find("detail-attachment-reveal-0")
+            .expect("reveal attachment row");
+        rt.pointer_down(reveal_at.0, reveal_at.1);
+        rt.pointer_up(reveal_at.0, reveal_at.1);
+        rt.frame(2.0 / 60.0);
+        assert_eq!(
+            rt.take_path_requests(),
+            [
+                rune::PathRequest {
+                    path: PathBuf::from("/tmp/manual.txt"),
+                    action: rune::PathAction::Open,
+                },
+                rune::PathRequest {
+                    path: PathBuf::from("/tmp/manual.txt"),
+                    action: rune::PathAction::Reveal,
+                },
+            ]
+        );
     }
 
     #[test]

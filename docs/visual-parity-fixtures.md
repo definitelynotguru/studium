@@ -14,6 +14,7 @@ Required surfaces:
 - `search`: library search field
 - `read-selected`: reader entry point
 - `detail-attachments` / `detail-attachment-N`: actionable attachment rows
+- `detail-attachment-open-N` / `detail-attachment-reveal-N`: system open and file-manager reveal actions for local attachments
 - `detail-notes` / `detail-note-N`: actionable note rows with title and plaintext preview
 
 Behavioral fixtures extending this baseline:
@@ -86,6 +87,7 @@ Behavioral fixtures extending this baseline:
 - `pdf_outline_results_populate_sidebar_model_and_navigate_active_pane` verifies outline application and destination navigation
 - the same reader model test verifies asynchronous thumbnail bitmaps enter state and navigate pages
 - `reader_keyboard_navigation_and_zoom_shortcuts_update_active_pane` verifies keyboard page navigation, zoom shortcuts, actual-size reset and annotation-placement cancellation
+- `local_attachment_rows_queue_open_and_reveal_system_path_requests` verifies native open/reveal path requests
 
 ## Golden-image policy
 
