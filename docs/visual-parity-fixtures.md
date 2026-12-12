@@ -24,7 +24,8 @@ Behavioral fixtures extending this baseline:
 - `item_tree_renders_child_rows_with_indentation_keys` verifies mounted child rows and expansion controls.
 - `knowledge_graph_map_renders_local_and_external_nodes` verifies the graph panel and heterogeneous local/external nodes.
 - `detail-discover` is the explicit asynchronous scholarly-discovery entry point; the details fixture verifies it mounts beside the graph context.
-- `workspace_shell_renders_research_state` verifies research workspace questions, hypotheses, and queue state.
+- `workspace_shell_renders_research_state` verifies research workspace questions, hypotheses, evidence cards, source-opening controls, removal controls, and queue state.
+- `workspace_evidence_actions_update_selection_and_cards` verifies evidence-card source navigation and removal state transitions.
 
 ## PDF reader fixture
 

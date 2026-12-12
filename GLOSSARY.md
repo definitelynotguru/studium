@@ -68,6 +68,18 @@ An ordered set of items and reading states inside a workspace.
 
 A relationship between a research assertion and the item, note, annotation or external record that supports or contradicts it.
 
+## Evidence card
+
+A workspace-visible piece of evidence containing an exact excerpt or summary, a researcher comment, its source object and its effect on a hypothesis.
+
+## Evidence board
+
+The ordered collection of evidence cards in a workspace. It is a project view over library evidence, not a copy of the underlying research objects.
+
+## Evidence polarity
+
+Whether evidence supports, contradicts or is neutral toward a hypothesis.
+
 ## Parity scenario
 
 An executable comparison against the reference behavior or appearance. It includes initial data, actions, expected visible state and expected persistent effects.

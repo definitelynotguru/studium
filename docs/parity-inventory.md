@@ -183,7 +183,7 @@ These are native improvements beyond strict parity. They still require the same 
 | Questions | Create, edit, link, prioritize and close research questions | inventory |
 | Hypotheses | Track confidence, support and contradiction over time | inventory |
 | Reading queue | Ordered queue, status transitions, priority and progress | inventory |
-| Evidence board | Evidence snippets link back to exact annotations, notes or items | inventory |
+| Evidence board | Evidence cards keep excerpts/comments, support/contradiction polarity and exact item, note or annotation links; cards can open their source or be removed | scenario |
 | Progress | Workspace progress reflects explicit states rather than inferred file counts alone | inventory |
 
 ## Programmable interface

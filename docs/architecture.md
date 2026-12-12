@@ -104,7 +104,7 @@ OpenAlex is an optional enrichment adapter. Network use is explicit, cached, rat
 
 ## Workspace strategy
 
-Workspaces are projections over library data. They contain research questions, hypotheses, reading queue entries, evidence relationships and progress state. They must not fork items or notes into a separate document silo.
+Workspaces are projections over library data. They contain research questions, hypotheses, reading queue entries, evidence cards and progress state. Evidence cards link back to item, note or annotation items and record excerpt, comment and polarity without copying the underlying research objects into a separate document silo.
 
 ## Rune shell strategy
 

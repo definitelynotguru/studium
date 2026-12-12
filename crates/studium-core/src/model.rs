@@ -654,6 +654,35 @@ pub struct ResearchQuestion {
     pub item_ids: BTreeSet<ItemId>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EvidenceSourceKind {
+    Item,
+    Note,
+    Annotation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EvidencePolarity {
+    Supports,
+    Contradicts,
+    Neutral,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceCard {
+    pub id: crate::EvidenceId,
+    pub hypothesis_index: usize,
+    pub source_item_id: ItemId,
+    pub source_kind: EvidenceSourceKind,
+    pub polarity: EvidencePolarity,
+    pub quote: String,
+    pub comment: String,
+    pub position: u32,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
     pub id: WorkspaceId,
@@ -662,6 +691,8 @@ pub struct Workspace {
     pub questions: Vec<ResearchQuestion>,
     pub hypotheses: Vec<Hypothesis>,
     pub reading_queue: Vec<ReadingQueueEntry>,
+    #[serde(default)]
+    pub evidence_board: Vec<EvidenceCard>,
     pub notes: BTreeSet<NoteId>,
 }
 
@@ -724,5 +755,22 @@ mod tests {
     #[test]
     fn timestamps_are_utc_iso8601() {
         assert_eq!(time::unix_iso8601(0), "1970-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn workspace_json_without_evidence_board_defaults_to_empty_board() {
+        let workspace: Workspace = serde_json::from_str(
+            r#"{
+                "id":"00000000-0000-0000-0000-000000000001",
+                "library_id":"00000000-0000-0000-0000-000000000002",
+                "name":"Legacy workspace",
+                "questions":[],
+                "hypotheses":[],
+                "reading_queue":[],
+                "notes":[]
+            }"#,
+        )
+        .unwrap();
+        assert!(workspace.evidence_board.is_empty());
     }
 }

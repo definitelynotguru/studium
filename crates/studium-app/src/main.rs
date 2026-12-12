@@ -10,8 +10,8 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use studium_core::{
-    Annotation, AnnotationKind, Attachment, ChildItemLink, Collection, Item, ItemId, ItemKind,
-    MetadataValue, Note, ReaderViewState, Workspace,
+    Annotation, AnnotationKind, Attachment, ChildItemLink, Collection, EvidenceId, Item, ItemId,
+    ItemKind, MetadataValue, Note, ReaderViewState, Workspace,
 };
 use studium_graph::{OpenAlexClient, enrich_item_metadata};
 use studium_pdf::{PageImageCache, PdfEngine, PdfPageImage, PdfTextGlyph, PdfiumEngine};
@@ -1801,6 +1801,37 @@ fn mark_queue_entry_read(s: &mut State, workspace_index: usize, item_id: ItemId)
     }
 }
 
+fn open_workspace_evidence_item(s: &mut State, item_id: ItemId) {
+    if let Some(index) = s.items.iter().position(|item| item.id == item_id) {
+        s.selected = index;
+        s.selected_workspace = None;
+        s.reader = None;
+        s.refresh_graph_context();
+    }
+}
+
+fn remove_workspace_evidence(s: &mut State, workspace_index: usize, evidence_id: EvidenceId) {
+    let Some(workspace) = s.workspaces.get_mut(workspace_index) else {
+        return;
+    };
+    let before = workspace.evidence_board.len();
+    workspace
+        .evidence_board
+        .retain(|card| card.id != evidence_id);
+    if workspace.evidence_board.len() == before {
+        return;
+    }
+    for (position, card) in workspace.evidence_board.iter_mut().enumerate() {
+        card.position = position as u32;
+    }
+    let workspace = workspace.clone();
+    if let Ok(store) = Store::open(default_db_path()) {
+        if store.upsert_workspace(&workspace).is_ok() {
+            s.status = format!("Removed evidence from {}", workspace.name);
+        }
+    }
+}
+
 fn workspace_pane(
     workspace_index: usize,
     workspace: Option<&Workspace>,
@@ -1886,6 +1917,86 @@ fn workspace_pane(
             text_color,
             secondary,
         ));
+    }
+    if !workspace.evidence_board.is_empty() {
+        pane = pane.child(text("Evidence board").font(type_::LABEL).color(secondary));
+        for card in &workspace.evidence_board {
+            let evidence_id = card.id;
+            let source_item_id = card.source_item_id;
+            let source_title = items
+                .iter()
+                .find(|item| item.id == card.source_item_id)
+                .map(Item::title)
+                .unwrap_or_else(|| "Missing item".to_owned());
+            let polarity = match card.polarity {
+                studium_core::EvidencePolarity::Supports => "supports",
+                studium_core::EvidencePolarity::Contradicts => "contradicts",
+                studium_core::EvidencePolarity::Neutral => "neutral",
+            };
+            let source_kind = match card.source_kind {
+                studium_core::EvidenceSourceKind::Item => "item",
+                studium_core::EvidenceSourceKind::Note => "note",
+                studium_core::EvidenceSourceKind::Annotation => "annotation",
+            };
+            let quote = if card.quote.trim().is_empty() {
+                source_title.clone()
+            } else {
+                card.quote.clone()
+            };
+            pane = pane.child(
+                row()
+                    .key(format!("evidence-card-{}", card.id))
+                    .w_full()
+                    .gap(6.0)
+                    .center_y()
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(text(quote).font(type_::BODY).color(text_color).truncate())
+                            .child(
+                                text(format!(
+                                    "{polarity} · {source_kind} · hypothesis {} · {source_title}",
+                                    card.hypothesis_index
+                                ))
+                                .font(type_::LABEL)
+                                .color(secondary)
+                                .truncate(),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .key(format!("evidence-open-{}", card.id))
+                            .role("button")
+                            .label("Open evidence source")
+                            .h(24.0)
+                            .px(7.0)
+                            .center()
+                            .radius(radius::SM)
+                            .fill(secondary.alpha(0.12))
+                            .child(text("Open").font(type_::LABEL).color(text_color))
+                            .on_press(move |s: &mut State| {
+                                open_workspace_evidence_item(s, source_item_id)
+                            }),
+                    )
+                    .child(
+                        row()
+                            .key(format!("evidence-remove-{}", card.id))
+                            .role("button")
+                            .label("Remove evidence card")
+                            .h(24.0)
+                            .px(7.0)
+                            .center()
+                            .radius(radius::SM)
+                            .fill(secondary.alpha(0.12))
+                            .child(text("Remove").font(type_::LABEL).color(text_color))
+                            .on_press(move |s: &mut State| {
+                                remove_workspace_evidence(s, workspace_index, evidence_id)
+                            }),
+                    ),
+            );
+        }
     }
     if !workspace.reading_queue.is_empty() {
         pane = pane.child(text("Reading queue").font(type_::LABEL).color(secondary));
@@ -2934,6 +3045,7 @@ mod tests {
                 position: 0,
                 priority: 1,
             }],
+            evidence_board: vec![],
             notes: Default::default(),
         });
         mark_queue_entry_read(&mut state, 0, item_id);
@@ -3174,6 +3286,11 @@ second"
     fn workspace_shell_renders_research_state() {
         let mut state = State::default();
         let library = studium_core::LibraryId::new();
+        let mut source_item = Item::new(library, ItemKind::JournalArticle);
+        source_item.set_field("title", "Evidence paper").unwrap();
+        let source_item_id = source_item.id;
+        state.items = vec![source_item];
+        let evidence_id = studium_core::EvidenceId::new();
         state.workspaces.push(Workspace {
             id: studium_core::WorkspaceId::new(),
             library_id: library,
@@ -3188,6 +3305,17 @@ second"
                 evidence_item_ids: Default::default(),
             }],
             reading_queue: vec![],
+            evidence_board: vec![studium_core::EvidenceCard {
+                id: evidence_id,
+                hypothesis_index: 0,
+                source_item_id,
+                source_kind: studium_core::EvidenceSourceKind::Item,
+                polarity: studium_core::EvidencePolarity::Supports,
+                quote: "Isolation reduced exploitation in the fixture".into(),
+                comment: String::new(),
+                position: 0,
+                created_at: "2026-01-01T00:00:00Z".into(),
+            }],
             notes: Default::default(),
         });
         state.selected_workspace = Some(0);
@@ -3195,6 +3323,46 @@ second"
         rt.frame(0.0);
         assert!(rt.find("workspace-details").is_some());
         assert!(rt.find("workspace-0").is_some());
+        assert!(rt.find(&format!("evidence-card-{evidence_id}")).is_some());
+        assert!(rt.find(&format!("evidence-open-{evidence_id}")).is_some());
+        assert!(rt.find(&format!("evidence-remove-{evidence_id}")).is_some());
+    }
+
+    #[test]
+    fn workspace_evidence_actions_update_selection_and_cards() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let mut source_item = Item::new(library, ItemKind::JournalArticle);
+        source_item.set_field("title", "Evidence paper").unwrap();
+        let source_item_id = source_item.id;
+        state.items = vec![source_item];
+        let evidence_id = studium_core::EvidenceId::new();
+        state.workspaces.push(Workspace {
+            id: studium_core::WorkspaceId::new(),
+            library_id: library,
+            name: "Memory safety".into(),
+            questions: vec![],
+            hypotheses: vec![],
+            reading_queue: vec![],
+            evidence_board: vec![studium_core::EvidenceCard {
+                id: evidence_id,
+                hypothesis_index: 0,
+                source_item_id,
+                source_kind: studium_core::EvidenceSourceKind::Item,
+                polarity: studium_core::EvidencePolarity::Supports,
+                quote: "Evidence".into(),
+                comment: String::new(),
+                position: 0,
+                created_at: "2026-01-01T00:00:00Z".into(),
+            }],
+            notes: Default::default(),
+        });
+        state.selected_workspace = Some(0);
+        open_workspace_evidence_item(&mut state, source_item_id);
+        assert_eq!(state.selected, 0);
+        assert_eq!(state.selected_workspace, None);
+        remove_workspace_evidence(&mut state, 0, evidence_id);
+        assert!(state.workspaces[0].evidence_board.is_empty());
     }
 
     #[test]

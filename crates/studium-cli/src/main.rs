@@ -7,9 +7,10 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use studium_cite::format_bibliography;
 use studium_core::{
-    Attachment, AttachmentId, AttachmentLinkMode, Creator, CreatorName, CreatorRole, Hypothesis,
-    Item, ItemId, ItemKind, LibraryCommand, LibraryId, MetadataValue, Note, NoteId,
-    ReadingQueueEntry, ReadingStatus, ResearchQuestion, Workspace, WorkspaceId,
+    Attachment, AttachmentId, AttachmentLinkMode, Creator, CreatorName, CreatorRole, EvidenceCard,
+    EvidencePolarity, EvidenceSourceKind, Hypothesis, Item, ItemId, ItemKind, LibraryCommand,
+    LibraryId, MetadataValue, Note, NoteId, ReadingQueueEntry, ReadingStatus, ResearchQuestion,
+    Workspace, WorkspaceId,
 };
 use studium_formats::{export_bibtex, item_from_bibtex_entry, parse_bibtex};
 use studium_graph::{KnowledgeGraph, OpenAlexClient, enrich_item_metadata};
@@ -232,8 +233,20 @@ enum WorkspaceCommands {
         workspace: String,
         /// Zero-based hypothesis index
         hypothesis_index: usize,
-        /// Evidence item ID
+        /// Evidence item, note-item or annotation-item ID
         item_id: String,
+        /// Evidence source kind
+        #[arg(long, value_enum, default_value_t = CliEvidenceSourceKind::Item)]
+        kind: CliEvidenceSourceKind,
+        /// Whether the evidence supports or contradicts the hypothesis
+        #[arg(long, value_enum, default_value_t = CliEvidencePolarity::Supports)]
+        polarity: CliEvidencePolarity,
+        /// Exact excerpt or quote represented by the evidence
+        #[arg(long)]
+        quote: Option<String>,
+        /// Researcher comment about the evidence
+        #[arg(long)]
+        comment: Option<String>,
     },
     /// Add an item to the reading queue
     Enqueue {
@@ -248,6 +261,40 @@ enum WorkspaceCommands {
         #[arg(long, default_value_t = 1)]
         priority: u8,
     },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliEvidenceSourceKind {
+    Item,
+    Note,
+    Annotation,
+}
+
+impl From<CliEvidenceSourceKind> for EvidenceSourceKind {
+    fn from(value: CliEvidenceSourceKind) -> Self {
+        match value {
+            CliEvidenceSourceKind::Item => Self::Item,
+            CliEvidenceSourceKind::Note => Self::Note,
+            CliEvidenceSourceKind::Annotation => Self::Annotation,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliEvidencePolarity {
+    Supports,
+    Contradicts,
+    Neutral,
+}
+
+impl From<CliEvidencePolarity> for EvidencePolarity {
+    fn from(value: CliEvidencePolarity) -> Self {
+        match value {
+            CliEvidencePolarity::Supports => Self::Supports,
+            CliEvidencePolarity::Contradicts => Self::Contradicts,
+            CliEvidencePolarity::Neutral => Self::Neutral,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -493,6 +540,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     questions: Vec::new(),
                     hypotheses: Vec::new(),
                     reading_queue: Vec::new(),
+                    evidence_board: Vec::new(),
                     notes: Default::default(),
                 };
                 store.upsert_workspace(&workspace)?;
@@ -536,9 +584,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 workspace,
                 hypothesis_index,
                 item_id,
+                kind,
+                polarity,
+                quote,
+                comment,
             } => {
                 let mut workspace = resolve_workspace(&store, library, &workspace)?;
                 let item_id = ItemId::parse(&item_id)?;
+                let source_item = store
+                    .item(item_id)?
+                    .ok_or_else(|| format!("item '{item_id}' not found"))?;
+                let source_kind = EvidenceSourceKind::from(kind);
+                let matches_kind = match source_kind {
+                    EvidenceSourceKind::Item => !matches!(
+                        source_item.kind,
+                        ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+                    ),
+                    EvidenceSourceKind::Note => source_item.kind == ItemKind::Note,
+                    EvidenceSourceKind::Annotation => source_item.kind == ItemKind::Annotation,
+                };
+                if !matches_kind {
+                    return Err(format!(
+                        "evidence item kind '{}' does not match --kind {kind:?}",
+                        source_item.kind.as_str()
+                    )
+                    .into());
+                }
                 let evidence_count = {
                     let hypothesis = workspace
                         .hypotheses
@@ -547,8 +618,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     hypothesis.evidence_item_ids.insert(item_id);
                     hypothesis.evidence_item_ids.len()
                 };
+                workspace.evidence_board.push(EvidenceCard {
+                    id: studium_core::EvidenceId::new(),
+                    hypothesis_index,
+                    source_item_id: item_id,
+                    source_kind,
+                    polarity: polarity.into(),
+                    quote: quote.unwrap_or_else(|| source_item.title()),
+                    comment: comment.unwrap_or_default(),
+                    position: workspace.evidence_board.len() as u32,
+                    created_at: studium_core::time::now_iso8601(),
+                });
+                workspace.evidence_board.sort_by_key(|card| card.position);
                 store.upsert_workspace(&workspace)?;
-                println!("{}\tevidence={}", workspace.id, evidence_count);
+                println!(
+                    "{}	evidence={}	board={}",
+                    workspace.id,
+                    evidence_count,
+                    workspace.evidence_board.len()
+                );
             }
             WorkspaceCommands::Enqueue {
                 workspace,
@@ -1024,6 +1112,18 @@ fn print_workspace(store: &Store, workspace: &Workspace) {
             hypothesis.statement,
             hypothesis.evidence_item_ids.len(),
             evidence
+        );
+    }
+    for card in &workspace.evidence_board {
+        println!(
+            "evidence[{}]	{}	{:?}	{:?}	hypothesis={}	{}	{}",
+            card.position,
+            card.source_item_id,
+            card.source_kind,
+            card.polarity,
+            card.hypothesis_index,
+            title(card.source_item_id),
+            card.quote
         );
     }
     for entry in &workspace.reading_queue {

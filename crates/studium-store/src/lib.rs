@@ -1389,6 +1389,7 @@ mod tests {
                 position: 0,
                 priority: 1,
             }],
+            evidence_board: vec![],
             notes: [note.id].into_iter().collect(),
         };
         store.upsert_workspace(&workspace).unwrap();

@@ -73,12 +73,14 @@ workspace=$($BIN --db "$DB" workspace create "Memory safety review")
 workspace_id=$(cut -f1 <<<"$workspace")
 $BIN --db "$DB" workspace question "$workspace_id" "Which mitigations compose?" >/dev/null
 $BIN --db "$DB" workspace hypothesis "$workspace_id" "Isolation reduces exploitation" --confidence 70 >/dev/null
-$BIN --db "$DB" workspace evidence "$workspace_id" 0 "$item_id" >/dev/null
+$BIN --db "$DB" workspace evidence "$workspace_id" 0 "$item_id" --kind item --polarity supports --quote "Memory safety evidence" >/dev/null
 $BIN --db "$DB" workspace enqueue "$workspace_id" "$item_id" --status reading >/dev/null
 workspace_show=$($BIN --db "$DB" workspace show "$workspace_id")
 need "$workspace_show" "Which mitigations compose?" "research question persistence"
 need "$workspace_show" "Isolation reduces exploitation" "hypothesis persistence"
 need "$workspace_show" "Memory safety in systems research" "queue/evidence item visibility"
+need "$workspace_show" "Memory safety evidence" "evidence-board quote persistence"
+need "$workspace_show" "Supports" "evidence-board polarity visibility"
 
 step "citations and exports use the same item model"
 citation=$($BIN --db "$DB" cite --style apa "$item_id")

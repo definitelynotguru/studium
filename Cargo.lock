@@ -4088,6 +4088,7 @@ dependencies = [
  "rune",
  "serde_json",
  "studium-core",
+ "studium-graph",
  "studium-pdf",
  "studium-store",
 ]
