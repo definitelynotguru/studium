@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/studium-core",
+    "crates/studium-sync",
     "crates/studium-store",
     "crates/studium-formats",
     "crates/studium-import",

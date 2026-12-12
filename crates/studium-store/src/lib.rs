@@ -219,6 +219,59 @@ impl Store {
         Ok(deletions)
     }
 
+    /// Upsert an item pulled from a sync server: writes the object without dirtying
+    /// it and records the server-assigned version.
+    pub fn upsert_item_from_sync(&mut self, item: &Item, version: u64) -> Result<()> {
+        self.upsert_item(item)?;
+        self.conn.execute(
+            "UPDATE items SET unsynced = 0, version = ?1 WHERE id = ?2",
+            params![version as i64, item.id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Upsert a collection pulled from a sync server without dirtying it.
+    pub fn upsert_collection_from_sync(
+        &mut self,
+        collection: &Collection,
+        version: u64,
+    ) -> Result<()> {
+        self.upsert_collection(collection)?;
+        self.conn.execute(
+            "UPDATE collections SET unsynced = 0, version = ?1 WHERE id = ?2",
+            params![version as i64, collection.id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Server versions for a set of object ids, used to detect pull-side conflicts.
+    pub fn object_versions(
+        &self,
+        object_type: &str,
+        ids: &[String],
+    ) -> Result<Vec<(String, u64, bool)>> {
+        let table = match object_type {
+            "item" => "items",
+            "collection" => "collections",
+            _ => return Ok(Vec::new()),
+        };
+        let mut out = Vec::new();
+        for id in ids {
+            let row = self
+                .conn
+                .query_row(
+                    &format!("SELECT version, unsynced FROM {table} WHERE id = ?1"),
+                    params![id],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .optional()?;
+            if let Some((version, unsynced)) = row {
+                out.push((id.clone(), version as u64, unsynced != 0));
+            }
+        }
+        Ok(()).map(|()| out)
+    }
+
     fn ensure_column(&self, table: &str, column: &str, migration: &str) -> Result<()> {
         let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({table})"))?;
         let columns = stmt

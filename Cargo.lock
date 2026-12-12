@@ -4672,6 +4672,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "studium-sync"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "studium-core",
+ "studium-store",
+ "thiserror 2.0.21",
+ "ureq",
+]
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
