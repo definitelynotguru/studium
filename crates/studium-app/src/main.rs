@@ -8,7 +8,7 @@ use rune::{
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use studium_core::{Annotation, AnnotationKind, Item, ItemId, ItemKind, Workspace};
+use studium_core::{Annotation, AnnotationKind, Collection, Item, ItemId, ItemKind, Workspace};
 use studium_pdf::{PageImageCache, PdfEngine, PdfPageImage, PdfTextGlyph, PdfiumEngine};
 use studium_store::Store;
 
@@ -18,7 +18,9 @@ const PDF_DISPLAY_WIDTH: f32 = 720.0;
 struct State {
     items: Vec<Item>,
     workspaces: Vec<Workspace>,
+    collections: Vec<Collection>,
     selected_workspace: Option<usize>,
+    selected_collection: Option<usize>,
     filter: TextEdit,
     selected: usize,
     status: String,
@@ -95,7 +97,7 @@ impl State {
         if let Some(parent) = db.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let (items, workspaces, status) = match Store::open(db) {
+        let (items, workspaces, collections, status) = match Store::open(db) {
             Ok(store) => {
                 let items = match store.list_items(10_000) {
                     Ok(mut items) => {
@@ -106,14 +108,20 @@ impl State {
                     }
                     Err(_) => Vec::new(),
                 };
-                let workspaces = store
+                let (workspaces, collections) = store
                     .ensure_library("My Library")
-                    .and_then(|library_id| store.workspaces(library_id))
+                    .and_then(|library_id| {
+                        Ok::<_, studium_store::StoreError>((
+                            store.workspaces(library_id)?,
+                            store.list_collections(library_id)?,
+                        ))
+                    })
                     .unwrap_or_default();
                 let count = items.len();
-                (items, workspaces, format!("{count} items"))
+                (items, workspaces, collections, format!("{count} items"))
             }
             Err(error) => (
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
                 format!("Could not open library: {error}"),
@@ -122,7 +130,9 @@ impl State {
         let mut state = Self {
             items,
             workspaces,
+            collections,
             selected_workspace: None,
+            selected_collection: None,
             filter: TextEdit::default(),
             selected: 0,
             status,
@@ -205,16 +215,21 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .iter()
         .enumerate()
         .filter(|(_, item)| {
-            query.is_empty()
-                || item.title().to_lowercase().contains(&query)
-                || item
-                    .creators
-                    .iter()
-                    .any(|creator| creator.name.display().to_lowercase().contains(&query))
-                || item
-                    .tags
-                    .iter()
-                    .any(|tag| tag.to_lowercase().contains(&query))
+            let in_collection = s
+                .selected_collection
+                .and_then(|index| s.collections.get(index))
+                .map_or(true, |collection| collection.item_ids.contains(&item.id));
+            in_collection
+                && (query.is_empty()
+                    || item.title().to_lowercase().contains(&query)
+                    || item
+                        .creators
+                        .iter()
+                        .any(|creator| creator.name.display().to_lowercase().contains(&query))
+                    || item
+                        .tags
+                        .iter()
+                        .any(|tag| tag.to_lowercase().contains(&query)))
         })
         .collect::<Vec<_>>();
 
@@ -293,12 +308,17 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 .px(8.0)
                 .radius(radius::SM)
                 .center_y()
-                .fill(if s.selected_workspace.is_none() {
-                    accent.alpha(0.18)
-                } else {
-                    Color::TRANSPARENT
+                .fill(
+                    if s.selected_workspace.is_none() && s.selected_collection.is_none() {
+                        accent.alpha(0.18)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .on_press(|s: &mut State| {
+                    s.selected_workspace = None;
+                    s.selected_collection = None;
                 })
-                .on_press(|s: &mut State| s.selected_workspace = None)
                 .child(text("My Library").font(type_::BODY).color(t.text).grow(1.0))
                 .child(
                     text(filtered.len().to_string())
@@ -307,12 +327,68 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         )
         .child(
-            text("Workspaces")
+            text("Collections")
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .px(8.0)
                 .py(6.0),
         );
+    for (collection_index, collection) in s.collections.iter().enumerate() {
+        let selected = s.selected_collection == Some(collection_index);
+        let mut depth = 0usize;
+        let mut parent = collection.parent_id;
+        while let Some(parent_id) = parent {
+            depth += 1;
+            parent = s
+                .collections
+                .iter()
+                .find(|candidate| candidate.id == parent_id)
+                .and_then(|candidate| candidate.parent_id);
+            if depth > 16 {
+                break;
+            }
+        }
+        collections = collections.child(
+            row()
+                .key(format!("collection-{collection_index}"))
+                .role("button")
+                .label(collection.name.clone())
+                .w_full()
+                .h(28.0)
+                .px((8.0 + depth as f32 * 14.0).min(72.0))
+                .radius(radius::SM)
+                .center_y()
+                .fill(if selected {
+                    accent.alpha(0.18)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |s: &mut State| {
+                    s.selected_collection = Some(collection_index);
+                    s.selected_workspace = None;
+                    s.selected = 0;
+                })
+                .child(
+                    text(collection.name.clone())
+                        .font(type_::BODY)
+                        .color(if selected { t.text } else { t.text_secondary })
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(
+                    text(collection.item_ids.len().to_string())
+                        .font(type_::LABEL)
+                        .color(t.text_secondary),
+                ),
+        );
+    }
+    collections = collections.child(
+        text("Workspaces")
+            .font(type_::LABEL)
+            .color(t.text_secondary)
+            .px(8.0)
+            .py(6.0),
+    );
     for (workspace_index, workspace) in s.workspaces.iter().enumerate() {
         let selected = s.selected_workspace == Some(workspace_index);
         collections = collections.child(
@@ -330,7 +406,10 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 } else {
                     Color::TRANSPARENT
                 })
-                .on_press(move |s: &mut State| s.selected_workspace = Some(workspace_index))
+                .on_press(move |s: &mut State| {
+                    s.selected_workspace = Some(workspace_index);
+                    s.selected_collection = None;
+                })
                 .child(
                     text(workspace.name.clone())
                         .font(type_::BODY)
@@ -1491,6 +1570,31 @@ mod tests {
             state.workspaces[0].reading_queue[0].status,
             studium_core::ReadingStatus::Read
         );
+    }
+
+    #[test]
+    fn collections_filter_item_rows() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let mut first = Item::new(library, ItemKind::JournalArticle);
+        first.set_field("title", "Included paper").unwrap();
+        let mut second = Item::new(library, ItemKind::JournalArticle);
+        second.set_field("title", "Excluded paper").unwrap();
+        let collection = Collection {
+            id: studium_core::CollectionId::new(),
+            library_id: library,
+            parent_id: None,
+            name: "Rust".into(),
+            item_ids: [first.id].into_iter().collect(),
+        };
+        state.items = vec![first, second];
+        state.collections = vec![collection];
+        state.selected_collection = Some(0);
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("collection-0").is_some());
+        assert!(rt.find("item-0").is_some());
+        assert!(rt.find("item-1").is_none());
     }
 
     #[test]
