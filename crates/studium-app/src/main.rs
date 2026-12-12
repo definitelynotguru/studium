@@ -164,6 +164,7 @@ struct State {
     enriching_item: Option<ItemId>,
     graph_nodes: Vec<GraphNodeView>,
     selected_graph_edges: Vec<GraphEdge>,
+    discovery_candidates: Vec<DiscoveryCandidateView>,
     related_items: Vec<ItemId>,
     selected_attachments: Vec<Attachment>,
     selected_notes: Vec<Note>,
@@ -211,6 +212,20 @@ enum GraphNodeKind {
     ExternalWork,
     Author,
     Topic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiscoveryRelation {
+    Reference,
+    Citing,
+}
+
+#[derive(Debug, Clone)]
+struct DiscoveryCandidateView {
+    work: ExternalWork,
+    relation: DiscoveryRelation,
+    score: u8,
+    collected_item_id: Option<ItemId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -370,6 +385,119 @@ struct LoadedPdfPage {
     glyphs: Vec<PdfTextGlyph>,
 }
 
+fn item_matches_external_work(item: &Item, work: &ExternalWork) -> bool {
+    item.fields
+        .get("_openAlexId")
+        .is_some_and(|value| value.as_text() == work.id)
+        || work.doi.as_ref().is_some_and(|doi| {
+            item.fields
+                .get("DOI")
+                .or_else(|| item.fields.get("doi"))
+                .is_some_and(|value| value.as_text().eq_ignore_ascii_case(doi))
+        })
+}
+
+fn discovery_score(
+    relation: DiscoveryRelation,
+    cited_by_count: u64,
+    topic_overlap: usize,
+    source_topic_count: usize,
+    absent: bool,
+) -> u8 {
+    let impact = ((cited_by_count + 1) as f64).ln() / 1000_f64.ln() * 35.0;
+    let relation_score = match relation {
+        DiscoveryRelation::Reference => 25.0,
+        DiscoveryRelation::Citing => 20.0,
+    };
+    let topic_score = if source_topic_count == 0 {
+        0.0
+    } else {
+        topic_overlap as f64 / source_topic_count as f64 * 25.0
+    };
+    let availability_score = if absent { 15.0 } else { 10.0 };
+    (impact + relation_score + topic_score + availability_score)
+        .min(100.0)
+        .round() as u8
+}
+
+fn rank_discovery_candidates(
+    selected_item: &Item,
+    items: &[Item],
+    workspaces: &[Workspace],
+    external_works: &[ExternalWork],
+) -> Vec<DiscoveryCandidateView> {
+    let item_doi = selected_item
+        .fields
+        .get("DOI")
+        .or_else(|| selected_item.fields.get("doi"))
+        .map(|value| value.as_text().to_lowercase());
+    let Some(source_work) = external_works
+        .iter()
+        .find(|work| {
+            item_doi
+                .as_ref()
+                .is_some_and(|doi| work.doi.as_deref().map(str::to_lowercase).as_ref() == Some(doi))
+        })
+        .or_else(|| external_works.first())
+    else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    for work in external_works {
+        if work.id == source_work.id {
+            continue;
+        }
+        let relation = if source_work.referenced_work_ids.contains(&work.id) {
+            DiscoveryRelation::Reference
+        } else {
+            DiscoveryRelation::Citing
+        };
+        let collected_item_id = items
+            .iter()
+            .find(|item| item_matches_external_work(item, work))
+            .map(|item| item.id);
+        let has_been_read = collected_item_id.is_some_and(|item_id| {
+            workspaces.iter().any(|workspace| {
+                workspace.reading_queue.iter().any(|entry| {
+                    entry.item_id == item_id
+                        && matches!(
+                            entry.status,
+                            studium_core::ReadingStatus::Read
+                                | studium_core::ReadingStatus::Skimmed
+                        )
+                })
+            })
+        });
+        if has_been_read {
+            continue;
+        }
+        let topic_overlap = work
+            .topics
+            .iter()
+            .filter(|topic| source_work.topics.contains(*topic))
+            .count();
+        candidates.push(DiscoveryCandidateView {
+            score: discovery_score(
+                relation,
+                work.cited_by_count,
+                topic_overlap,
+                source_work.topics.len(),
+                collected_item_id.is_none(),
+            ),
+            work: work.clone(),
+            relation,
+            collected_item_id,
+        });
+    }
+    candidates.sort_by(|left, right| {
+        right
+            .score
+            .cmp(&left.score)
+            .then_with(|| left.work.title.cmp(&right.work.title))
+    });
+    candidates
+}
+
 impl State {
     fn with_db(db: &PathBuf) -> Self {
         if let Some(parent) = db.parent() {
@@ -444,6 +572,7 @@ impl State {
             enriching_item: None,
             graph_nodes: Vec::new(),
             selected_graph_edges: Vec::new(),
+            discovery_candidates: Vec::new(),
             related_items: Vec::new(),
             selected_attachments: Vec::new(),
             selected_notes: Vec::new(),
@@ -538,14 +667,16 @@ impl State {
     fn refresh_graph_context(&mut self) {
         self.graph_nodes.clear();
         self.selected_graph_edges.clear();
+        self.discovery_candidates.clear();
         self.related_items.clear();
         self.related_item_input = TextEdit::default();
         self.sync_metadata_editor();
         self.sync_creator_editor();
         self.sync_tag_editor();
-        let Some(item_id) = self.items.get(self.selected).map(|item| item.id) else {
+        let Some(selected_item) = self.items.get(self.selected).cloned() else {
             return;
         };
+        let item_id = selected_item.id;
         let Ok(store) = Store::open(self.db_path.clone()) else {
             return;
         };
@@ -598,14 +729,24 @@ impl State {
                 item_doi.is_some_and(|doi| work.doi.as_deref().map(str::to_lowercase) == Some(doi))
             })
             .or_else(|| external_works.first());
-        for work in external_works.iter().take(3) {
-            self.graph_nodes.push(GraphNodeView {
+        self.discovery_candidates = rank_discovery_candidates(
+            &selected_item,
+            &self.items,
+            &self.workspaces,
+            &external_works,
+        );
+        let discovery_nodes = self
+            .discovery_candidates
+            .iter()
+            .take(3)
+            .map(|candidate| GraphNodeView {
                 item_id: None,
-                external_work_id: Some(work.id.clone()),
-                title: work.title.clone(),
+                external_work_id: Some(candidate.work.id.clone()),
+                title: candidate.work.title.clone(),
                 kind: GraphNodeKind::ExternalWork,
-            });
-        }
+            })
+            .collect::<Vec<_>>();
+        self.graph_nodes.extend(discovery_nodes);
         if let Some(work) = source_work {
             for author in work.authorships.iter().take(2) {
                 self.graph_nodes.push(GraphNodeView {
@@ -5968,17 +6109,11 @@ fn collect_external_work(s: &mut State, external_work_id: String) {
         s.status = "External work is no longer cached".to_owned();
         return;
     };
-    if let Some(index) = s.items.iter().position(|item| {
-        item.fields
-            .get("_openAlexId")
-            .is_some_and(|value| value.as_text() == work.id)
-            || work.doi.as_ref().is_some_and(|doi| {
-                item.fields
-                    .get("DOI")
-                    .or_else(|| item.fields.get("doi"))
-                    .is_some_and(|value| value.as_text().eq_ignore_ascii_case(doi))
-            })
-    }) {
+    if let Some(index) = s
+        .items
+        .iter()
+        .position(|item| item_matches_external_work(item, &work))
+    {
         s.selected = index;
         s.selected_workspace = None;
         s.refresh_graph_context();
@@ -6201,6 +6336,73 @@ fn graph_relationship_panel(
                 secondary,
             ));
         }
+    }
+    panel
+}
+
+fn discovery_candidates_panel(
+    state: &State,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+) -> El {
+    let mut panel = col()
+        .key("discovery-candidates")
+        .w_full()
+        .gap(4.0)
+        .padding(5.0)
+        .radius(radius::SM)
+        .border(1.0, border)
+        .child(
+            text("Ranked research gaps")
+                .font(type_::LABEL)
+                .color(secondary),
+        );
+    if state.discovery_candidates.is_empty() {
+        return panel.child(
+            text("Discover related research to rank unread and missing work.")
+                .font(type_::LABEL)
+                .color(secondary),
+        );
+    }
+    for (index, candidate) in state.discovery_candidates.iter().take(5).enumerate() {
+        let external_work_id = candidate.work.id.clone();
+        let relation = match candidate.relation {
+            DiscoveryRelation::Reference => "reference",
+            DiscoveryRelation::Citing => "citing work",
+        };
+        let availability = if candidate.collected_item_id.is_some() {
+            "unread in library"
+        } else {
+            "not in library"
+        };
+        panel = panel.child(
+            col()
+                .key(format!("discovery-candidate-{index}"))
+                .role("button")
+                .label(format!("Collect {}", candidate.work.title))
+                .w_full()
+                .gap(2.0)
+                .padding(4.0)
+                .radius(radius::SM)
+                .border(1.0, border.alpha(0.55))
+                .on_press(move |s: &mut State| collect_external_work(s, external_work_id.clone()))
+                .child(
+                    text(candidate.work.title.clone())
+                        .font(type_::LABEL)
+                        .color(text_color)
+                        .truncate(),
+                )
+                .child(
+                    text(format!(
+                        "score {} · {} · {} · cited {}",
+                        candidate.score, relation, availability, candidate.work.cited_by_count
+                    ))
+                    .font(type_::LABEL)
+                    .color(secondary)
+                    .truncate(),
+                ),
+        );
     }
     panel
 }
@@ -7429,6 +7631,9 @@ fn detail_pane(
         .child(graph_map(&item.title(), graph_nodes, text_color, secondary))
         .child(graph_relationship_panel(
             state, item.id, text_color, secondary, border,
+        ))
+        .child(discovery_candidates_panel(
+            state, text_color, secondary, border,
         ));
     let mut related = col()
         .key("detail-related")
@@ -11481,6 +11686,113 @@ second"
         );
         let _ = std::fs::remove_file(&path);
     }
+    fn discovery_work(id: &str, doi: &str, cited_by_count: u64, topics: &[&str]) -> ExternalWork {
+        ExternalWork {
+            id: id.into(),
+            title: format!("Work {id}"),
+            doi: Some(doi.into()),
+            work_type: Some("article".into()),
+            publication_year: Some(2024),
+            cited_by_count,
+            authorships: vec![],
+            topics: topics.iter().map(|topic| topic.to_string()).collect(),
+            referenced_work_ids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn discovery_candidates_rank_unread_and_missing_work() {
+        let library = studium_core::LibraryId::new();
+        let mut center = Item::new(library, ItemKind::JournalArticle);
+        center.set_field("title", "Center").unwrap();
+        center.set_field("DOI", "10.1/source").unwrap();
+        let mut source = discovery_work("W-source", "10.1/source", 100, &["memory", "systems"]);
+        source.referenced_work_ids = vec!["W-reference".into()];
+        let reference =
+            discovery_work("W-reference", "10.1/reference", 999, &["memory", "systems"]);
+        let citing = discovery_work("W-citing", "10.1/citing", 2, &[]);
+        let read_work = discovery_work("W-read", "10.1/read", 999, &["memory", "systems"]);
+        let mut unread_item = Item::new(library, ItemKind::JournalArticle);
+        unread_item.set_field("DOI", "10.1/citing").unwrap();
+        let mut read_item = Item::new(library, ItemKind::JournalArticle);
+        read_item.set_field("DOI", "10.1/read").unwrap();
+        let read_item_id = read_item.id;
+        let workspace = Workspace {
+            id: studium_core::WorkspaceId::new(),
+            library_id: library,
+            name: "Project".into(),
+            questions: vec![],
+            hypotheses: vec![],
+            reading_queue: vec![studium_core::ReadingQueueEntry {
+                item_id: read_item_id,
+                status: studium_core::ReadingStatus::Read,
+                position: 0,
+                priority: 1,
+            }],
+            evidence_board: vec![],
+            notes: Default::default(),
+        };
+        let items = vec![center.clone(), unread_item, read_item];
+        let candidates = rank_discovery_candidates(
+            &center,
+            &items,
+            &[workspace],
+            &[source, reference, citing, read_work],
+        );
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].work.id, "W-reference");
+        assert_eq!(candidates[0].relation, DiscoveryRelation::Reference);
+        assert_eq!(candidates[0].collected_item_id, None);
+        assert!(candidates[0].score > candidates[1].score);
+        assert_eq!(candidates[1].work.id, "W-citing");
+        assert_eq!(candidates[1].relation, DiscoveryRelation::Citing);
+        assert!(candidates[1].collected_item_id.is_some());
+    }
+
+    #[test]
+    fn discovery_candidate_panel_collects_ranked_missing_work() {
+        let (path, _) = isolated_test_state("discovery-candidates");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut center = Item::new(library, ItemKind::JournalArticle);
+        center.set_field("title", "Center").unwrap();
+        center.set_field("DOI", "10.1/source").unwrap();
+        let mut source = discovery_work("W-source", "10.1/source", 10, &["memory"]);
+        source.referenced_work_ids = vec!["W-gap".into()];
+        let gap = discovery_work("W-gap", "10.1/gap", 500, &["memory"]);
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&center).unwrap();
+            store.upsert_external_work(&source).unwrap();
+            store.upsert_external_work(&gap).unwrap();
+            store.link_external_work(center.id, &source.id).unwrap();
+            store.link_external_work(center.id, &gap.id).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.selected = state
+            .items
+            .iter()
+            .position(|item| item.id == center.id)
+            .unwrap();
+        state.refresh_graph_context();
+        assert_eq!(state.discovery_candidates.len(), 1);
+        assert_eq!(state.discovery_candidates[0].work.id, "W-gap");
+        let mut rt = Runtime::new(state, view, (1400.0, 1600.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let candidate_at = rt
+            .find("discovery-candidate-0")
+            .expect("ranked discovery candidate");
+        rt.pointer_down(candidate_at.0, candidate_at.1);
+        rt.pointer_up(candidate_at.0, candidate_at.1);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.items.len(), 2);
+        assert_eq!(rt.state.items[rt.state.selected].title(), "Work W-gap");
+        assert!(rt.state.status.contains("Collected discovered work"));
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn detail_note_rows_select_backing_note_and_sync_editor() {
         let (path, _) = isolated_test_state("detail-note-open");

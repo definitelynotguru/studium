@@ -56,6 +56,9 @@ Behavioral fixtures extending this baseline:
 - `item_table_sorts_columns_in_both_directions` verifies title, creator and date ordering semantics.
 - `attachment_rows_open_pdf_with_saved_position_from_active_database` verifies attachment-driven reader entry and persisted position restoration.
 - `discovered_external_work_collects_once_with_metadata` verifies explicit collection of external graph discoveries with metadata and deduplication.
+- `discovery-candidates` / `discovery-candidate-N`: ranked research-gap candidates with score, direction, availability and citation-impact context
+- `discovery_candidates_rank_unread_and_missing_work` verifies deterministic gap scoring, read-work exclusion and unread/missing classification
+- `discovery_candidate_panel_collects_ranked_missing_work` verifies clicking a ranked gap collects it through the existing external-work path
 - `detail_note_rows_select_backing_note_and_sync_editor` verifies note-row navigation into autosaving note editing.
 - `workspace_shell_renders_research_state` verifies research workspace questions, hypotheses, evidence cards, source-opening controls, removal controls, question/hypothesis creation inputs, enqueue controls, and queue state.
 - `workspace_editors_add_question_hypothesis_and_queue_entry` verifies shell-driven workspace editing and queue idempotence.

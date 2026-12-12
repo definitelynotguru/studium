@@ -80,6 +80,10 @@ The ordered collection of evidence cards in a workspace. It is a project view ov
 
 Whether evidence supports, contradicts or is neutral toward a hypothesis.
 
+## Research gap candidate
+
+A relevant external or collected work ranked for attention because it is absent from the library or has not yet been read. Ranking considers citation impact, relationship direction, topical overlap and library availability.
+
 ## Parity scenario
 
 An executable comparison against the reference behavior or appearance. It includes initial data, actions, expected visible state and expected persistent effects.
