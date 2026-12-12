@@ -137,7 +137,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 
 | Area | Behavior | Status |
 | --- | --- | --- |
-| Bibliographic export | BibTeX, CSL JSON and RIS exports preserve stable ids, fields, creators and unknown source fields, and the shell writes them through a native save dialog; collection-scoped export, BibLaTeX and RDF remain inventory | scenario |
+| Bibliographic export | BibTeX, CSL JSON and RIS exports preserve stable ids, fields, creators and unknown source fields, and the shell writes them through a native save dialog; BibLaTeX and RDF remain inventory; collection-scoped export resolves collections by name or id | scenario |
 | Bibliography copy | Selected items copy APA bibliography entries with plaintext fallback; configurable style/locale remains inventory | scenario |
 | Citation copy | Selected items copy APA in-text citations with plaintext fallback; ordering, locators and configurable style remain inventory | scenario |
 | Quick copy | Configurable quick-copy format works from keyboard and drag/drop | inventory |

@@ -132,6 +132,13 @@ citation=$($BIN --db "$DB" cite --style apa "$item_id")
 need "$citation" "Memory safety" "APA citation smoke check"
 exported=$($BIN --db "$DB" export --format json)
 need "$exported" "Memory safety in systems research" "JSON export"
+$BIN --db "$DB" collection add "$collection_id" "$item_id" >/dev/null
+scoped_export=$($BIN --db "$DB" export --format json --collection Systems)
+need "$scoped_export" "Memory safety in systems research" "collection-scoped export includes members"
+empty_scoped=$($BIN --db "$DB" collection create "Empty scope")
+empty_scoped_id=$(cut -f1 <<<"$empty_scoped")
+empty_export=$($BIN --db "$DB" export --format json --collection "$empty_scoped_id")
+need_not "$empty_export" "Memory safety in systems research" "collection-scoped export excludes non-members"
 
 step "trash excludes items from search and restore brings them back"
 $BIN --db "$DB" item trash "$item_id" >/dev/null

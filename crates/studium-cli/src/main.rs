@@ -88,6 +88,9 @@ enum Commands {
         /// Output file; stdout when omitted
         #[arg(short, long)]
         output: Option<PathBuf>,
+        /// Restrict export to a collection by name or id
+        #[arg(long)]
+        collection: Option<String>,
     },
     /// Create, edit, inspect, tag, trash, or restore items
     Item {
@@ -625,8 +628,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{reference}");
             }
         }
-        Commands::Export { format, output } => {
-            let items = store.list_items(100_000)?;
+        Commands::Export {
+            format,
+            output,
+            collection,
+        } => {
+            let items = if let Some(collection) = collection {
+                let collections = store.list_collections(library)?;
+                let resolved = collections
+                    .iter()
+                    .find(|entry| entry.id.to_string() == collection || entry.name == collection)
+                    .ok_or_else(|| format!("no collection matched '{collection}'"))?;
+                store.items_in_collection(resolved.id)?
+            } else {
+                store.list_items(100_000)?
+            };
             let rendered = match format {
                 ExportFormat::Bibtex => export_bibtex(&items),
                 ExportFormat::Json => serde_json::to_string_pretty(&items)?,
