@@ -13,10 +13,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use studium_cite::{fallback_reference, format_bibliography, format_citations};
 use studium_core::{
     AdvancedSearchQuery, Annotation, AnnotationKind, Attachment, ChildItemLink, Collection,
-    EvidenceId, ExternalWork, Feed, FeedEntry, FeedEntryId, FeedId, GraphEdge, Item, ItemId,
-    ItemKind, LibraryCommand, MetadataValue, Note, Provenance, ReaderScrollMode, ReaderViewState,
-    RelationshipKind, SavedSearch, SavedSearchId, SearchClause, SearchField, SearchJoinMode,
-    SearchOperator, Workspace, WorkspaceId,
+    Creator, EvidenceId, ExternalWork, Feed, FeedEntry, FeedEntryId, FeedId, GraphEdge, Item,
+    ItemId, ItemKind, LibraryCommand, MetadataValue, Note, Provenance, ReaderScrollMode,
+    ReaderViewState, RelationshipKind, SavedSearch, SavedSearchId, SearchClause, SearchField,
+    SearchJoinMode, SearchOperator, Workspace, WorkspaceId,
 };
 use studium_formats::{export_bibtex, export_csl_json, export_ris};
 use studium_graph::{
@@ -196,6 +196,8 @@ struct State {
     context_menu: Option<ItemContextMenu>,
     empty_trash_armed: bool,
     selection: BTreeSet<ItemId>,
+    undo_stack: Vec<UndoEntry>,
+    redo_stack: Vec<UndoEntry>,
     selected_tags: BTreeSet<String>,
     sort_column: LibrarySortColumn,
     sort_ascending: bool,
@@ -765,6 +767,8 @@ impl State {
             context_menu: None,
             empty_trash_armed: false,
             selection: BTreeSet::new(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         };
         if let Ok(store) = Store::open(db) {
             for feed in &state.feeds {
@@ -2345,17 +2349,31 @@ fn trash_selected_item(s: &mut State) {
     }
     let mut trashed = 0;
     if let Ok(mut store) = Store::open(s.db_path.clone()) {
+        let mut inverses = Vec::new();
         for item_id in &targets {
-            if store
-                .apply(studium_core::LibraryCommand::TrashItem { item_id: *item_id })
-                .is_ok()
-            {
+            let command = studium_core::LibraryCommand::TrashItem { item_id: *item_id };
+            if store.apply(command.clone()).is_ok() {
+                if let Some(mut inversion) = invert_command(&store, &command) {
+                    // inversion captured after apply mirrors pre-trash state for restore
+                    inverses.append(&mut inversion);
+                }
                 if let Some(index) = s.items.iter().position(|item| item.id == *item_id) {
                     s.items[index].deleted = true;
                     s.items[index].modified_at = studium_core::time::now_iso8601();
                 }
                 trashed += 1;
             }
+        }
+        if trashed > 0 {
+            s.undo_stack.push(UndoEntry {
+                label: if trashed == 1 {
+                    "item trashing".to_owned()
+                } else {
+                    format!("trashing {trashed} items")
+                },
+                inverses,
+            });
+            s.redo_stack.clear();
         }
     }
     if trashed > 0 {
@@ -2497,10 +2515,12 @@ fn restore_selected_item(s: &mut State) {
         s.status = "Could not open library".to_owned();
         return;
     };
-    if store
-        .apply(studium_core::LibraryCommand::RestoreItem { item_id })
-        .is_err()
-    {
+    if !apply_undoable(
+        s,
+        &mut store,
+        studium_core::LibraryCommand::RestoreItem { item_id },
+        "item restoration",
+    ) {
         s.status = "Could not restore item".to_owned();
         return;
     }
@@ -8829,7 +8849,12 @@ fn persist_creator_rows(s: &mut State) {
         item.modified_at = studium_core::time::now_iso8601();
     }
     if let Ok(mut store) = Store::open(s.db_path.clone()) {
-        let _ = store.apply(studium_core::LibraryCommand::UpdateItemCreators { item_id, creators });
+        apply_undoable(
+            s,
+            &mut store,
+            studium_core::LibraryCommand::UpdateItemCreators { item_id, creators },
+            "creator editing",
+        );
     }
 }
 
@@ -9054,10 +9079,15 @@ fn add_tag_to_selected(s: &mut State) {
         item.modified_at = studium_core::time::now_iso8601();
     }
     if let Ok(mut store) = Store::open(s.db_path.clone()) {
-        let _ = store.apply(studium_core::LibraryCommand::AddTag {
-            item_id,
-            tag: tag.clone(),
-        });
+        apply_undoable(
+            s,
+            &mut store,
+            studium_core::LibraryCommand::AddTag {
+                item_id,
+                tag: tag.clone(),
+            },
+            "tag addition",
+        );
     }
     s.tag_editor.new_tag = TextEdit::default();
 }
@@ -9068,7 +9098,12 @@ fn remove_tag_from_item(s: &mut State, item_id: ItemId, tag: String) {
         item.modified_at = studium_core::time::now_iso8601();
     }
     if let Ok(mut store) = Store::open(s.db_path.clone()) {
-        let _ = store.apply(studium_core::LibraryCommand::RemoveTag { item_id, tag });
+        apply_undoable(
+            s,
+            &mut store,
+            studium_core::LibraryCommand::RemoveTag { item_id, tag },
+            "tag removal",
+        );
     }
 }
 
@@ -10426,7 +10461,12 @@ fn persist_metadata_field(s: &mut State, key: &'static str) {
         let fields = [(key.to_owned(), MetadataValue::Text(value))]
             .into_iter()
             .collect();
-        let _ = store.apply(studium_core::LibraryCommand::UpdateItemFields { item_id, fields });
+        apply_undoable(
+            s,
+            &mut store,
+            studium_core::LibraryCommand::UpdateItemFields { item_id, fields },
+            "metadata editing",
+        );
     }
 }
 
@@ -12990,6 +13030,205 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+#[derive(Debug, Clone)]
+enum InverseCommand {
+    TrashItem {
+        item_id: ItemId,
+    },
+    RestoreItem {
+        item_id: ItemId,
+    },
+    UpdateItemFields {
+        item_id: ItemId,
+        fields: BTreeMap<String, MetadataValue>,
+    },
+    UpdateItemCreators {
+        item_id: ItemId,
+        creators: Vec<Creator>,
+    },
+    AddTag {
+        item_id: ItemId,
+        tag: String,
+    },
+    RemoveTag {
+        item_id: ItemId,
+        tag: String,
+    },
+}
+
+impl InverseCommand {
+    fn item_id(&self) -> ItemId {
+        match self {
+            Self::TrashItem { item_id }
+            | Self::RestoreItem { item_id }
+            | Self::UpdateItemFields { item_id, .. }
+            | Self::UpdateItemCreators { item_id, .. }
+            | Self::AddTag { item_id, .. }
+            | Self::RemoveTag { item_id, .. } => *item_id,
+        }
+    }
+
+    fn forward(&self) -> LibraryCommand {
+        match self {
+            Self::TrashItem { item_id } => LibraryCommand::TrashItem { item_id: *item_id },
+            Self::RestoreItem { item_id } => LibraryCommand::RestoreItem { item_id: *item_id },
+            Self::UpdateItemFields { item_id, fields } => LibraryCommand::UpdateItemFields {
+                item_id: *item_id,
+                fields: fields.clone(),
+            },
+            Self::UpdateItemCreators { item_id, creators } => LibraryCommand::UpdateItemCreators {
+                item_id: *item_id,
+                creators: creators.clone(),
+            },
+            Self::AddTag { item_id, tag } => LibraryCommand::AddTag {
+                item_id: *item_id,
+                tag: tag.clone(),
+            },
+            Self::RemoveTag { item_id, tag } => LibraryCommand::RemoveTag {
+                item_id: *item_id,
+                tag: tag.clone(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct UndoEntry {
+    label: String,
+    inverses: Vec<InverseCommand>,
+}
+
+/// Capture the inversion of a typed command against current store state.
+fn invert_command(store: &Store, command: &LibraryCommand) -> Option<Vec<InverseCommand>> {
+    match command {
+        LibraryCommand::TrashItem { item_id } => {
+            Some(vec![InverseCommand::RestoreItem { item_id: *item_id }])
+        }
+        LibraryCommand::RestoreItem { item_id } => {
+            Some(vec![InverseCommand::TrashItem { item_id: *item_id }])
+        }
+        LibraryCommand::UpdateItemFields { item_id, fields } => {
+            let current = store.item(*item_id).ok()??;
+            let inverses = fields
+                .keys()
+                .map(|key| {
+                    (
+                        key.clone(),
+                        current
+                            .fields
+                            .get(key)
+                            .cloned()
+                            .unwrap_or(MetadataValue::Text(String::new())),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>();
+            Some(vec![InverseCommand::UpdateItemFields {
+                item_id: *item_id,
+                fields: inverses,
+            }])
+        }
+        LibraryCommand::UpdateItemCreators { item_id, .. } => {
+            let current = store.item(*item_id).ok()??;
+            Some(vec![InverseCommand::UpdateItemCreators {
+                item_id: *item_id,
+                creators: current.creators,
+            }])
+        }
+        LibraryCommand::AddTag { item_id, tag } => Some(vec![InverseCommand::RemoveTag {
+            item_id: *item_id,
+            tag: tag.clone(),
+        }]),
+        LibraryCommand::RemoveTag { item_id, tag } => Some(vec![InverseCommand::AddTag {
+            item_id: *item_id,
+            tag: tag.clone(),
+        }]),
+        _ => None,
+    }
+}
+
+fn reload_item_state(s: &mut State, item_id: ItemId) {
+    let Some(store) = open_store(s) else {
+        return;
+    };
+    let Ok(Some(fresh)) = store.item(item_id) else {
+        return;
+    };
+    if let Some(existing) = s.items.iter_mut().find(|item| item.id == item_id) {
+        *existing = fresh;
+    } else {
+        s.items.push(fresh);
+    }
+}
+
+fn run_undo_entry(s: &mut State, entry: UndoEntry, redo: bool) {
+    let Some(mut store) = open_store(s) else {
+        s.status = "Could not open library".to_owned();
+        return;
+    };
+    let mut counter_inverses = Vec::new();
+    let mut affected = BTreeSet::new();
+    for inverse in entry.inverses.iter().rev() {
+        let forward = inverse.forward();
+        if let Some(mut inversion) = invert_command(&store, &forward) {
+            counter_inverses.append(&mut inversion);
+        }
+        if store.apply(forward).is_ok() {
+            affected.insert(inverse.item_id());
+        }
+    }
+    counter_inverses.reverse();
+    for item_id in affected {
+        reload_item_state(s, item_id);
+    }
+    s.refresh_graph_context();
+    let entry_label = entry.label.clone();
+    if redo {
+        s.undo_stack.push(UndoEntry {
+            label: entry.label,
+            inverses: counter_inverses,
+        });
+        s.status = format!("Redid {entry_label}");
+    } else {
+        s.redo_stack.push(UndoEntry {
+            label: entry.label,
+            inverses: counter_inverses,
+        });
+        s.status = format!("Undid {entry_label}");
+    }
+}
+
+fn undo_last(s: &mut State) {
+    let Some(entry) = s.undo_stack.pop() else {
+        s.status = "Nothing to undo".to_owned();
+        return;
+    };
+    run_undo_entry(s, entry, false);
+}
+
+fn redo_last(s: &mut State) {
+    let Some(entry) = s.redo_stack.pop() else {
+        s.status = "Nothing to redo".to_owned();
+        return;
+    };
+    run_undo_entry(s, entry, true);
+}
+
+/// Apply a typed command while capturing its inversion for undo.
+fn apply_undoable(s: &mut State, store: &mut Store, command: LibraryCommand, label: &str) -> bool {
+    let inverses = invert_command(store, &command);
+    if store.apply(command).is_err() {
+        return false;
+    }
+    if let Some(inverses) = inverses {
+        s.undo_stack.push(UndoEntry {
+            label: label.to_owned(),
+            inverses,
+        });
+        s.redo_stack.clear();
+    }
+    true
+}
+
 fn open_store(s: &State) -> Option<Store> {
     Store::open(&s.db_path).ok()
 }
@@ -13848,6 +14087,16 @@ fn command_key_action(s: &State, key: &Key) -> CommandKeyAction {
 }
 
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if event.mods.cmd {
+        if let Key::Command('z') = event.key {
+            if event.mods.shift {
+                redo_last(s);
+            } else {
+                undo_last(s);
+            }
+            return true;
+        }
+    }
     if handle_reader_key(s, &event.key) || handle_library_key(s, &event.key) {
         return true;
     }
@@ -18526,6 +18775,111 @@ second"
             "cleared selection exports the whole library"
         );
         let _ = std::fs::remove_file(&export_path);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn undo_and_redo_restore_trashed_items() {
+        let (path, mut state) = isolated_test_state("undo-trash");
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Undoable paper").unwrap();
+        let item_id = item.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+        }
+        state.items = vec![item];
+
+        trash_selected_item(&mut state);
+        assert!(state.items[0].deleted, "item trashed");
+        assert_eq!(state.undo_stack.len(), 1);
+
+        undo_last(&mut state);
+        assert!(!state.items[0].deleted, "undo restores the item");
+        assert!(
+            state.status.contains("Undid"),
+            "status reports undo: {}",
+            state.status
+        );
+        assert_eq!(state.redo_stack.len(), 1);
+        {
+            let store = Store::open(&path).unwrap();
+            assert!(
+                !store.item(item_id).unwrap().unwrap().deleted,
+                "store reflects restoration"
+            );
+        }
+
+        redo_last(&mut state);
+        assert!(state.items[0].deleted, "redo trashes again");
+        assert_eq!(state.undo_stack.len(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn undo_reverts_metadata_and_tag_edits() {
+        let (path, mut state) = isolated_test_state("undo-metadata");
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Original title").unwrap();
+        let item_id = item.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+        }
+        state.items = vec![item];
+
+        // metadata edit through the undoable command path
+        {
+            let mut store = Store::open(&path).unwrap();
+            let fields = [(
+                "title".to_owned(),
+                MetadataValue::Text("Edited title".to_owned()),
+            )]
+            .into_iter()
+            .collect();
+            assert!(apply_undoable(
+                &mut state,
+                &mut store,
+                studium_core::LibraryCommand::UpdateItemFields { item_id, fields },
+                "metadata editing",
+            ));
+        }
+        undo_last(&mut state);
+        assert_eq!(
+            state.items[0]
+                .fields
+                .get("title")
+                .map(|v| v.as_text())
+                .as_deref(),
+            Some("Original title"),
+            "undo reverts the field edit"
+        );
+
+        // tag addition and removal both invert
+        {
+            let mut store = Store::open(&path).unwrap();
+            assert!(apply_undoable(
+                &mut state,
+                &mut store,
+                studium_core::LibraryCommand::AddTag {
+                    item_id,
+                    tag: "systems".to_owned(),
+                },
+                "tag addition",
+            ));
+        }
+        undo_last(&mut state);
+        assert!(
+            !state.items[0].tags.contains("systems"),
+            "undo removes the added tag"
+        );
+        redo_last(&mut state);
+        assert!(
+            state.items[0].tags.contains("systems"),
+            "redo re-adds the tag"
+        );
         let _ = std::fs::remove_file(&path);
     }
 

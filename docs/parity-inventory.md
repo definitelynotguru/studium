@@ -13,7 +13,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Menus | File, Edit, View, Go, Tools, Window and Help commands match platform conventions and enablement | inventory |
 | Keyboard | Arrow-key row navigation with collapse skipping, Left/Right expand/collapse, Enter opens the selected PDF, Delete trashes selections, Cmd/Ctrl+W closes the active reader tab and Cmd/Ctrl+F focuses the library or reader search field through application key fallbacks; new tab/window, advanced search, import and copy shortcuts remain inventory | scenario |
 | Command state | Commands disable when selection, editable state or active tab makes them invalid | inventory |
-| Undo | Item, collection, tag, note and metadata mutations participate in undo where reference behavior does | inventory |
+| Undo | Trash/restore, metadata field edits, creator edits and tag add/remove participate in undo/redo with batch-trash grouping and Cmd/Ctrl+Z / Cmd/Ctrl+Shift+Z shortcuts; note text, collections, annotations and structural operations remain inventory | partial |
 | Localization | Strings are externalized, plural-aware and layout-safe in long translations | inventory |
 | Accessibility | Every interactive control has role, label, focus order, keyboard path and screen-reader state | inventory |
 
