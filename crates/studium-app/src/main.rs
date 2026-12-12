@@ -13,9 +13,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use studium_cite::{fallback_reference, format_bibliography, format_citations};
 use studium_core::{
     AdvancedSearchQuery, Annotation, AnnotationKind, Attachment, ChildItemLink, Collection,
-    EvidenceId, ExternalWork, GraphEdge, Item, ItemId, ItemKind, MetadataValue, Note, Provenance,
-    ReaderScrollMode, ReaderViewState, RelationshipKind, SavedSearch, SavedSearchId, SearchClause,
-    SearchField, SearchJoinMode, SearchOperator, Workspace, WorkspaceId,
+    EvidenceId, ExternalWork, Feed, FeedEntry, FeedEntryId, FeedId, GraphEdge, Item, ItemId,
+    ItemKind, LibraryCommand, MetadataValue, Note, Provenance, ReaderScrollMode, ReaderViewState,
+    RelationshipKind, SavedSearch, SavedSearchId, SearchClause, SearchField, SearchJoinMode,
+    SearchOperator, Workspace, WorkspaceId,
 };
 use studium_formats::{export_bibtex, export_csl_json, export_ris};
 use studium_graph::{
@@ -153,6 +154,13 @@ struct State {
     workspaces: Vec<Workspace>,
     collections: Vec<Collection>,
     saved_searches: Vec<SavedSearch>,
+    feeds: Vec<Feed>,
+    feed_entries: Vec<FeedEntry>,
+    feed_unread_counts: BTreeMap<FeedId, usize>,
+    selected_feed: Option<usize>,
+    selected_feed_entry: Option<usize>,
+    feed_url_input: TextEdit,
+    feed_results: Latest<Result<(String, studium_feed::ParsedFeed), String>>,
     selected_workspace: Option<usize>,
     selected_collection: Option<usize>,
     selected_saved_search: Option<usize>,
@@ -622,55 +630,73 @@ impl State {
         if let Some(parent) = db.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let (items, workspaces, collections, saved_searches, note_texts, child_links, status) =
-            match Store::open(db) {
-                Ok(store) => {
-                    let mut items = store.list_items(10_000).unwrap_or_default();
-                    let mut trashed = store.list_trash_items(10_000).unwrap_or_default();
-                    items.append(&mut trashed);
-                    let child_links = store.child_item_links().unwrap_or_default();
-                    let note_texts = store
-                        .all_notes()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|note| (note.item_id, note.plain_text))
-                        .collect::<BTreeMap<_, _>>();
-                    let (workspaces, collections, saved_searches) = store
-                        .ensure_library("My Library")
-                        .and_then(|library_id| {
-                            Ok::<_, studium_store::StoreError>((
-                                store.workspaces(library_id)?,
-                                store.list_collections(library_id)?,
-                                store.saved_searches(library_id)?,
-                            ))
-                        })
-                        .unwrap_or_default();
-                    let count = items.len();
-                    (
-                        items,
-                        workspaces,
-                        collections,
-                        saved_searches,
-                        note_texts,
-                        child_links,
-                        format!("{count} items"),
-                    )
-                }
-                Err(error) => (
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    BTreeMap::new(),
-                    Vec::new(),
-                    format!("Could not open library: {error}"),
-                ),
-            };
+        let (
+            items,
+            workspaces,
+            collections,
+            saved_searches,
+            feeds,
+            note_texts,
+            child_links,
+            status,
+        ) = match Store::open(db) {
+            Ok(store) => {
+                let mut items = store.list_items(10_000).unwrap_or_default();
+                let mut trashed = store.list_trash_items(10_000).unwrap_or_default();
+                items.append(&mut trashed);
+                let child_links = store.child_item_links().unwrap_or_default();
+                let note_texts = store
+                    .all_notes()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|note| (note.item_id, note.plain_text))
+                    .collect::<BTreeMap<_, _>>();
+                let (workspaces, collections, saved_searches, feeds) = store
+                    .ensure_library("My Library")
+                    .and_then(|library_id| {
+                        Ok::<_, studium_store::StoreError>((
+                            store.workspaces(library_id)?,
+                            store.list_collections(library_id)?,
+                            store.saved_searches(library_id)?,
+                            store.list_feeds(library_id)?,
+                        ))
+                    })
+                    .unwrap_or_default();
+                let count = items.len();
+                (
+                    items,
+                    workspaces,
+                    collections,
+                    saved_searches,
+                    feeds,
+                    note_texts,
+                    child_links,
+                    format!("{count} items"),
+                )
+            }
+            Err(error) => (
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                BTreeMap::new(),
+                Vec::new(),
+                format!("Could not open library: {error}"),
+            ),
+        };
         let mut state = Self {
             items,
             workspaces,
             collections,
             saved_searches,
+            feeds,
+            feed_entries: Vec::new(),
+            feed_unread_counts: BTreeMap::new(),
+            selected_feed: None,
+            selected_feed_entry: None,
+            feed_url_input: TextEdit::default(),
+            feed_results: Latest::default(),
             selected_workspace: None,
             selected_collection: None,
             selected_saved_search: None,
@@ -741,6 +767,12 @@ impl State {
             selection: BTreeSet::new(),
         };
         if let Ok(store) = Store::open(db) {
+            for feed in &state.feeds {
+                if let Ok(entries) = store.feed_entries(feed.id) {
+                    let unread = entries.iter().filter(|entry| !entry.read).count();
+                    state.feed_unread_counts.insert(feed.id, unread);
+                }
+            }
             if let Ok(Some(json)) = store.ui_state("reader.tabs") {
                 if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&json) {
                     state.reader_tabs = payload
@@ -2979,6 +3011,191 @@ fn item_context_menu_overlay(s: &State, dark: bool) -> El {
         )
 }
 
+fn feed_entry_detail_pane(s: &State, t: tok::Theme, accent: Color) -> El {
+    let mut pane = col()
+        .key("details")
+        .w(300.0)
+        .h_full()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .padding(14.0)
+        .gap(10.0)
+        .fill(t.card)
+        .border(1.0, t.card_border);
+    let Some(entry) = s
+        .selected_feed_entry
+        .and_then(|index| s.feed_entries.get(index))
+    else {
+        return pane.child(
+            text("Select a feed entry")
+                .font(type_::BODY)
+                .color(t.text_secondary),
+        );
+    };
+    let converted = entry.item_id.is_some();
+    let entry_index = s.selected_feed_entry.unwrap_or(0);
+    pane = pane
+        .child(text(entry.title.clone()).font(type_::TITLE).color(t.text))
+        .child(
+            text(entry.published.clone().unwrap_or_default())
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+    if let Some(url) = &entry.url {
+        pane = pane.child(
+            text(url.clone())
+                .font(type_::LABEL)
+                .color(accent)
+                .truncate(),
+        );
+    }
+    if !entry.summary.is_empty() {
+        pane = pane.child(
+            text(entry.summary.clone())
+                .font(type_::BODY)
+                .color(t.text_secondary),
+        );
+    }
+    pane.child(
+        row()
+            .key("feed-entry-convert")
+            .role("button")
+            .label("Convert entry to library item")
+            .h(28.0)
+            .px(10.0)
+            .center()
+            .radius(radius::SM)
+            .fill(if converted { t.control_off } else { accent })
+            .child(
+                text(if converted {
+                    "In library"
+                } else {
+                    "Convert to item"
+                })
+                .font(type_::LABEL)
+                .color(if converted {
+                    t.text_secondary
+                } else {
+                    Color::WHITE
+                }),
+            )
+            .on_press(move |s: &mut State| convert_feed_entry(s, entry_index)),
+    )
+}
+
+fn feed_entries_pane(s: &State, feed_index: usize, t: tok::Theme, accent: Color) -> El {
+    let feed_title = s
+        .feeds
+        .get(feed_index)
+        .map(|feed| feed.title.clone())
+        .unwrap_or_default();
+    let mut entries_col = col()
+        .key("feed-entries")
+        .w_full()
+        .growth(GrowthSpec::default());
+    let entry_count = s.feed_entries.len();
+    for (entry_index, entry) in s.feed_entries.iter().enumerate() {
+        let selected = s.selected_feed_entry == Some(entry_index);
+        let title = entry.title.clone();
+        let date = entry
+            .published
+            .as_deref()
+            .map(|published| published.get(..10).unwrap_or(published).to_owned())
+            .unwrap_or_default();
+        entries_col = entries_col.child(
+            row()
+                .key(format!("feed-entry-{entry_index}"))
+                .role("button")
+                .label(title.clone())
+                .w_full()
+                .h(30.0)
+                .px(10.0)
+                .gap(8.0)
+                .center_y()
+                .fill(if selected {
+                    accent.alpha(0.18)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |s: &mut State| {
+                    s.selected_feed_entry = Some(entry_index);
+                    mark_feed_entry_read(s, entry_index);
+                })
+                .child(
+                    text(title)
+                        .font(if entry.read {
+                            type_::BODY
+                        } else {
+                            type_::TITLE
+                        })
+                        .color(if entry.read { t.text_secondary } else { t.text })
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(text(date).font(type_::LABEL).color(t.text_secondary)),
+        );
+    }
+    if entry_count == 0 {
+        entries_col = entries_col.child(
+            el().key("feed-entries-empty")
+                .w_full()
+                .h(160.0)
+                .center()
+                .child(
+                    text("No entries; right-click the feed to refresh")
+                        .font(type_::BODY)
+                        .color(t.text_secondary),
+                ),
+        );
+    }
+    col()
+        .key("feed-pane")
+        .grow(1.0)
+        .shrink()
+        .h_full()
+        .fill(t.bg)
+        .child(
+            row()
+                .key("feed-pane-header")
+                .w_full()
+                .h(36.0)
+                .px(10.0)
+                .center_y()
+                .gap(8.0)
+                .child(
+                    text(feed_title)
+                        .font(type_::TITLE)
+                        .color(t.text)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(
+                    row()
+                        .key("feed-refresh")
+                        .role("button")
+                        .label("Refresh feed")
+                        .h(24.0)
+                        .px(8.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(t.control_off)
+                        .child(text("Refresh").font(type_::LABEL).color(t.text))
+                        .on_press(move |s: &mut State| refresh_feed(s, feed_index)),
+                ),
+        )
+        .child(
+            col()
+                .key("feed-entries-scroll")
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .grow(1.0)
+                .min_h(0.0)
+                .child(entries_col),
+        )
+}
+
 fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
@@ -3339,6 +3556,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 })
                 .on_press(|s: &mut State| {
                     s.special_view = Some(LibrarySpecialView::Unfiled);
+                    s.selected_feed = None;
                     s.selected_workspace = None;
                     s.selected_collection = None;
                     s.selected_saved_search = None;
@@ -3373,6 +3591,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 })
                 .on_press(|s: &mut State| {
                     s.special_view = Some(LibrarySpecialView::Duplicates);
+                    s.selected_feed = None;
                     s.selected_workspace = None;
                     s.selected_collection = None;
                     s.selected_saved_search = None;
@@ -3407,6 +3626,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 })
                 .on_press(|s: &mut State| {
                     s.special_view = Some(LibrarySpecialView::Trash);
+                    s.selected_feed = None;
                     s.selected_workspace = None;
                     s.selected_collection = None;
                     s.selected_saved_search = None;
@@ -3537,6 +3757,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 })
                 .on_press(move |s: &mut State| {
                     s.selected_collection = Some(collection_index);
+                    s.selected_feed = None;
                     s.selected_saved_search = None;
                     s.selected_workspace = None;
                     s.special_view = None;
@@ -3627,6 +3848,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 })
                 .on_press(move |s: &mut State| {
                     s.selected_saved_search = Some(search_index);
+                    s.selected_feed = None;
                     if let Some(search) = s.saved_searches.get(search_index) {
                         s.advanced_join_any = search.query.join == SearchJoinMode::Any;
                         s.advanced_clauses = search
@@ -3684,6 +3906,95 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     .on_press(|s: &mut State| delete_selected_saved_search(s)),
             ),
     );
+    collections = collections
+        .child(
+            text("Feeds")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .px(8.0)
+                .py(6.0),
+        )
+        .child(
+            row()
+                .key("feed-subscribe-row")
+                .w_full()
+                .h(30.0)
+                .px(4.0)
+                .gap(4.0)
+                .center_y()
+                .child(
+                    text_input(&s.feed_url_input, type_::BODY)
+                        .key("feed-url-input")
+                        .label("Feed URL")
+                        .placeholder("Feed URL", t.text_secondary)
+                        .color(t.text)
+                        .w(150.0)
+                        .h(26.0)
+                        .px(6.0)
+                        .radius(radius::SM)
+                        .fill(t.card)
+                        .border(1.0, t.card_border)
+                        .single_line()
+                        .on_edit(|s: &mut State| &mut s.feed_url_input)
+                        .on_submit(|s: &mut State, _| subscribe_to_feed(s)),
+                )
+                .child(
+                    row()
+                        .key("feed-subscribe")
+                        .role("button")
+                        .label("Subscribe to feed")
+                        .h(24.0)
+                        .px(6.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(t.control_off)
+                        .child(text("Add").font(type_::LABEL).color(t.text))
+                        .on_press(|s: &mut State| subscribe_to_feed(s)),
+                ),
+        );
+    for (feed_index, feed) in s.feeds.iter().enumerate() {
+        let selected = s.selected_feed == Some(feed_index);
+        let unread = s.feed_entries.iter().filter(|entry| !entry.read).count();
+        let unread = if selected {
+            unread
+        } else {
+            s.feed_unread_counts.get(&feed.id).copied().unwrap_or(0)
+        };
+        collections = collections.child(
+            row()
+                .key(format!("feed-{feed_index}"))
+                .role("button")
+                .label(feed.title.clone())
+                .w_full()
+                .h(28.0)
+                .px(8.0)
+                .radius(radius::SM)
+                .center_y()
+                .fill(if selected {
+                    accent.alpha(0.18)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |s: &mut State| select_feed(s, feed_index))
+                .on_secondary_press(move |s: &mut State, _, _| refresh_feed(s, feed_index))
+                .child(
+                    text(feed.title.clone())
+                        .font(type_::BODY)
+                        .color(if selected { t.text } else { t.text_secondary })
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(
+                    text(if unread > 0 {
+                        unread.to_string()
+                    } else {
+                        String::new()
+                    })
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+                ),
+        );
+    }
     collections = collections
         .child(
             text("Workspaces")
@@ -3753,6 +4064,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         s.workspace_hypothesis = TextEdit::default();
                     }
                     s.selected_workspace = Some(workspace_index);
+                    s.selected_feed = None;
                     s.selected_collection = None;
                     s.special_view = None;
                 })
@@ -3946,18 +4258,24 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             accent,
         ));
     }
-    center = center.child(header).child(
-        col()
-            .key("items-scroll")
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .grow(1.0)
-            .min_h(0.0)
-            .child(rows),
-    );
+    if let Some(feed_index) = s.selected_feed {
+        center = center.child(feed_entries_pane(s, feed_index, t, accent));
+    } else {
+        center = center.child(header).child(
+            col()
+                .key("items-scroll")
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .grow(1.0)
+                .min_h(0.0)
+                .child(rows),
+        );
+    }
 
-    let detail = if let Some(workspace_index) = s.selected_workspace {
+    let detail = if s.selected_feed.is_some() {
+        feed_entry_detail_pane(s, t, accent)
+    } else if let Some(workspace_index) = s.selected_workspace {
         workspace_pane(
             workspace_index,
             s,
@@ -12662,10 +12980,222 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     if let Some(result) = pdf_import {
         changed |= apply_pdf_import_results(s, result);
     }
+    let feed_result = s.feed_results.take();
+    if let Some(result) = feed_result {
+        changed |= apply_feed_result(s, result);
+    }
     if changed {
         tx.instant();
     }
     changed
+}
+
+fn open_store(s: &State) -> Option<Store> {
+    Store::open(&s.db_path).ok()
+}
+
+fn load_feed_entries(s: &mut State, feed_index: usize) {
+    let entries = s
+        .feeds
+        .get(feed_index)
+        .and_then(|feed| open_store(s).map(|store| (feed.id, store)))
+        .and_then(|(feed_id, store)| store.feed_entries(feed_id).ok())
+        .unwrap_or_default();
+    if let Some(feed) = s.feeds.get(feed_index) {
+        let unread = entries.iter().filter(|entry| !entry.read).count();
+        s.feed_unread_counts.insert(feed.id, unread);
+    }
+    s.feed_entries = entries;
+    s.selected_feed_entry = None;
+}
+
+fn select_feed(s: &mut State, feed_index: usize) {
+    s.selected_feed = Some(feed_index);
+    s.selected_collection = None;
+    s.selected_saved_search = None;
+    s.selected_workspace = None;
+    s.special_view = None;
+    s.selection.clear();
+    load_feed_entries(s, feed_index);
+}
+
+fn subscribe_to_feed(s: &mut State) {
+    let url = s.feed_url_input.text.trim().to_owned();
+    if url.is_empty() {
+        s.status = "Enter a feed URL first".to_owned();
+        return;
+    }
+    if s.feeds.iter().any(|feed| feed.url == url) {
+        s.status = "Already subscribed to this feed".to_owned();
+        return;
+    }
+    s.status = format!("Fetching feed {url}…");
+    s.feed_results.request(url.clone(), |url| {
+        studium_feed::fetch_feed(&url)
+            .map(|parsed| (url, parsed))
+            .map_err(|e| e.to_string())
+    });
+}
+
+fn refresh_feed(s: &mut State, feed_index: usize) {
+    let Some(feed) = s.feeds.get(feed_index) else {
+        return;
+    };
+    let url = feed.url.clone();
+    s.status = format!("Refreshing {}…", feed.title);
+    s.feed_results.request(url.clone(), |url| {
+        studium_feed::fetch_feed(&url)
+            .map(|parsed| (url, parsed))
+            .map_err(|e| e.to_string())
+    });
+}
+
+fn apply_feed_result(
+    s: &mut State,
+    result: Result<(String, studium_feed::ParsedFeed), String>,
+) -> bool {
+    match result {
+        Ok((url, parsed)) => {
+            let Some(mut store) = open_store(s) else {
+                s.status = "Could not open the library database".to_owned();
+                return true;
+            };
+            let library = match store.ensure_library("My Library") {
+                Ok(id) => id,
+                Err(error) => {
+                    s.status = format!("Could not load library: {error}");
+                    return true;
+                }
+            };
+            let existing = s.feeds.iter().position(|feed| feed.url == url);
+            let feed = match existing {
+                Some(index) => {
+                    let mut feed = s.feeds[index].clone();
+                    feed.title = parsed.title.clone();
+                    feed.last_refreshed = Some(studium_core::time::now_iso8601());
+                    feed
+                }
+                None => Feed {
+                    id: FeedId::new(),
+                    library_id: library,
+                    url: url.clone(),
+                    title: parsed.title.clone(),
+                    last_refreshed: Some(studium_core::time::now_iso8601()),
+                },
+            };
+            if let Err(error) = store.upsert_feed(&feed) {
+                s.status = format!("Could not save feed: {error}");
+                return true;
+            }
+            let known: BTreeSet<String> = store
+                .feed_entries(feed.id)
+                .unwrap_or_default()
+                .iter()
+                .map(|entry| entry.guid.clone())
+                .collect();
+            let mut added = 0usize;
+            for entry in &parsed.entries {
+                if entry.guid.is_empty() || known.contains(&entry.guid) {
+                    continue;
+                }
+                let _ = store.upsert_feed_entry(&FeedEntry {
+                    id: FeedEntryId::new(),
+                    feed_id: feed.id,
+                    guid: entry.guid.clone(),
+                    title: entry.title.clone(),
+                    url: entry.url.clone(),
+                    summary: entry.summary.clone(),
+                    published: entry.published.clone(),
+                    read: false,
+                    item_id: None,
+                });
+                added += 1;
+            }
+            match existing {
+                Some(index) => {
+                    s.feeds[index] = feed.clone();
+                    if s.selected_feed == Some(index) {
+                        load_feed_entries(s, index);
+                    }
+                }
+                None => {
+                    s.feeds.push(feed.clone());
+                    s.feeds.sort_by(|a, b| a.title.cmp(&b.title));
+                    s.feed_url_input = TextEdit::default();
+                }
+            }
+            s.status = format!("{}: {added} new entries", parsed.title);
+        }
+        Err(error) => {
+            s.status = format!("Could not fetch feed: {error}");
+        }
+    }
+    true
+}
+
+fn mark_feed_entry_read(s: &mut State, entry_index: usize) {
+    let Some(entry) = s.feed_entries.get(entry_index) else {
+        return;
+    };
+    if entry.read {
+        return;
+    }
+    if let Some(store) = open_store(s) {
+        let _ = store.mark_feed_entry_read(entry.id, true);
+    }
+    if let Some(entry) = s.feed_entries.get_mut(entry_index) {
+        entry.read = true;
+    }
+    if let Some(index) = s.selected_feed {
+        if let Some(feed) = s.feeds.get(index) {
+            let unread = s.feed_entries.iter().filter(|entry| !entry.read).count();
+            s.feed_unread_counts.insert(feed.id, unread);
+        }
+    }
+}
+
+fn convert_feed_entry(s: &mut State, entry_index: usize) {
+    let Some(entry) = s.feed_entries.get(entry_index).cloned() else {
+        return;
+    };
+    if entry.item_id.is_some() {
+        s.status = "Entry already converted".to_owned();
+        return;
+    }
+    let Some(mut store) = open_store(s) else {
+        return;
+    };
+    let library = match store.ensure_library("My Library") {
+        Ok(id) => id,
+        Err(_) => return,
+    };
+    let mut item = Item::new(library, ItemKind::Webpage);
+    let _ = item.set_field("title", entry.title.clone());
+    if let Some(url) = &entry.url {
+        let _ = item.set_field("url", url.clone());
+    }
+    if let Some(published) = &entry.published {
+        let _ = item.set_field("date", published.clone());
+    }
+    if !entry.summary.is_empty() {
+        let _ = item.set_field("abstract", entry.summary.clone());
+    }
+    if store
+        .apply(LibraryCommand::CreateItem { item: item.clone() })
+        .is_err()
+    {
+        s.status = "Could not create item from entry".to_owned();
+        return;
+    }
+    let item_id = item.id;
+    let _ = store.set_feed_entry_item(entry.id, item_id);
+    let _ = store.mark_feed_entry_read(entry.id, true);
+    s.items.push(item);
+    if let Some(entry) = s.feed_entries.get_mut(entry_index) {
+        entry.item_id = Some(item_id);
+        entry.read = true;
+    }
+    s.status = "Converted feed entry to a library item".to_owned();
 }
 
 fn request_pdf_rotation(s: &mut State, degrees: u16) {
@@ -17996,6 +18526,94 @@ second"
             "cleared selection exports the whole library"
         );
         let _ = std::fs::remove_file(&export_path);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn feed_selection_loads_entries_and_interactions_persist() {
+        let path =
+            std::env::temp_dir().join(format!("studium-app-test-{}-feeds.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let (feed_id, entry_id) = {
+            let store = Store::open(&path).unwrap();
+            let library = store.ensure_library("My Library").unwrap();
+            let feed = Feed {
+                id: FeedId::new(),
+                library_id: library,
+                url: "https://example.com/feed.xml".to_owned(),
+                title: "Systems feed".to_owned(),
+                last_refreshed: None,
+            };
+            store.upsert_feed(&feed).unwrap();
+            let entry = FeedEntry {
+                id: FeedEntryId::new(),
+                feed_id: feed.id,
+                guid: "g1".to_owned(),
+                title: "Feed paper".to_owned(),
+                url: Some("https://example.com/p1".to_owned()),
+                summary: "Summary text".to_owned(),
+                published: Some("2024-01-01".to_owned()),
+                read: false,
+                item_id: None,
+            };
+            store.upsert_feed_entry(&entry).unwrap();
+            (feed.id, entry.id)
+        };
+        let mut state = State::with_db(&path);
+        assert_eq!(state.feeds.len(), 1, "feeds load at startup");
+        assert_eq!(
+            state.feed_unread_counts.get(&feed_id).copied(),
+            Some(1),
+            "unread counts populate"
+        );
+
+        select_feed(&mut state, 0);
+        assert_eq!(state.feed_entries.len(), 1);
+        assert_eq!(state.feed_entries[0].title, "Feed paper");
+        assert!(!state.feed_entries[0].read);
+
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+        let row = rt.find("feed-entry-0").expect("feed entry row");
+        rt.pointer_down(row.0, row.1);
+        rt.pointer_up(row.0, row.1);
+        rt.frame(1.0 / 60.0);
+
+        assert!(rt.state.feed_entries[0].read, "press marks entries read");
+        assert_eq!(
+            rt.state.feed_unread_counts.get(&feed_id).copied(),
+            Some(0),
+            "unread count syncs"
+        );
+        {
+            let store = Store::open(&path).unwrap();
+            let entries = store.feed_entries(feed_id).unwrap();
+            assert!(entries[0].read, "read state persists");
+        }
+
+        convert_feed_entry(&mut rt.state, 0);
+        assert!(
+            rt.state.items.iter().any(|item| {
+                item.fields
+                    .get("title")
+                    .map(|value| value.as_text())
+                    .as_deref()
+                    == Some("Feed paper")
+            }),
+            "conversion creates a library item"
+        );
+        {
+            let store = Store::open(&path).unwrap();
+            let entries = store.feed_entries(feed_id).unwrap();
+            assert!(
+                entries[0].item_id.is_some(),
+                "conversion links the entry to its item"
+            );
+        }
+        let _ = entry_id;
         let _ = std::fs::remove_file(&path);
     }
 

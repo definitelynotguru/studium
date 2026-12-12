@@ -4448,6 +4448,7 @@ dependencies = [
  "serde_json",
  "studium-cite",
  "studium-core",
+ "studium-feed",
  "studium-formats",
  "studium-graph",
  "studium-import",
