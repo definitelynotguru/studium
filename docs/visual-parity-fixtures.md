@@ -41,6 +41,7 @@ Behavioral fixtures extending this baseline:
 - `permanent_delete_removes_parent_and_child_backing_items` verifies trash-scoped permanent deletion and backing-child cleanup.
 - `advanced_builder_composes_filters_and_saves_typed_query` verifies live boolean composition and persistence from the visual builder.
 - `item_type_editor_changes_bibliographic_kind_through_command` verifies typed item-kind mutation and persistence.
+- `item_table_sorts_columns_in_both_directions` verifies title, creator and date ordering semantics.
 - `workspace_shell_renders_research_state` verifies research workspace questions, hypotheses, evidence cards, source-opening controls, removal controls, question/hypothesis creation inputs, enqueue controls, and queue state.
 - `workspace_editors_add_question_hypothesis_and_queue_entry` verifies shell-driven workspace editing and queue idempotence.
 - `workspace-new-name`/`workspace-create` verify native workspace creation controls.

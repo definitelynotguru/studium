@@ -114,6 +114,13 @@ impl Default for AdvancedClauseEditor {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LibrarySortColumn {
+    Title,
+    Creator,
+    Date,
+}
+
 struct State {
     items: Vec<Item>,
     workspaces: Vec<Workspace>,
@@ -143,6 +150,8 @@ struct State {
     child_links: Vec<ChildItemLink>,
     expanded_items: BTreeSet<ItemId>,
     selected_tags: BTreeSet<String>,
+    sort_column: LibrarySortColumn,
+    sort_ascending: bool,
     metadata: MetadataEditorState,
     creator_editor: CreatorEditorState,
     tag_editor: TagEditorState,
@@ -391,6 +400,8 @@ impl State {
             note_texts,
             expanded_items: child_links.iter().map(|link| link.parent_item_id).collect(),
             selected_tags: BTreeSet::new(),
+            sort_column: LibrarySortColumn::Title,
+            sort_ascending: true,
             child_links,
             metadata: MetadataEditorState::default(),
             creator_editor: CreatorEditorState::default(),
@@ -696,6 +707,7 @@ fn unfiled_item_ids(items: &[Item], collections: &[Collection]) -> BTreeSet<Item
         .collect()
 }
 
+#[cfg(test)]
 fn library_rows(
     items: &[Item],
     links: &[ChildItemLink],
@@ -706,8 +718,76 @@ fn library_rows(
     required_tags: &BTreeSet<String>,
     note_texts: &BTreeMap<ItemId, String>,
 ) -> Vec<LibraryRow> {
+    library_rows_ordered(
+        items,
+        links,
+        collection_items,
+        query,
+        expanded,
+        advanced_query,
+        required_tags,
+        note_texts,
+        None,
+    )
+}
+
+fn library_rows_ordered(
+    items: &[Item],
+    links: &[ChildItemLink],
+    collection_items: Option<&BTreeSet<ItemId>>,
+    query: &str,
+    expanded: &BTreeSet<ItemId>,
+    advanced_query: Option<&AdvancedSearchQuery>,
+    required_tags: &BTreeSet<String>,
+    note_texts: &BTreeMap<ItemId, String>,
+    sort: Option<(LibrarySortColumn, bool)>,
+) -> Vec<LibraryRow> {
     let mut rows = Vec::new();
-    for (item_index, item) in items.iter().enumerate() {
+    let mut item_indices = (0..items.len()).collect::<Vec<_>>();
+    if let Some((column, ascending)) = sort {
+        item_indices.sort_by(|left, right| {
+            let left_item = &items[*left];
+            let right_item = &items[*right];
+            let ordering = match column {
+                LibrarySortColumn::Title => left_item
+                    .title()
+                    .to_lowercase()
+                    .cmp(&right_item.title().to_lowercase()),
+                LibrarySortColumn::Creator => left_item
+                    .creators
+                    .first()
+                    .map(|creator| creator.name.display().to_lowercase())
+                    .unwrap_or_default()
+                    .cmp(
+                        &right_item
+                            .creators
+                            .first()
+                            .map(|creator| creator.name.display().to_lowercase())
+                            .unwrap_or_default(),
+                    ),
+                LibrarySortColumn::Date => {
+                    let left = left_item
+                        .fields
+                        .get("date")
+                        .map(|value| value.as_text())
+                        .unwrap_or_default();
+                    let right = right_item
+                        .fields
+                        .get("date")
+                        .map(|value| value.as_text())
+                        .unwrap_or_default();
+                    left.cmp(&right)
+                }
+            };
+            if ascending {
+                ordering
+            } else {
+                ordering.reverse()
+            }
+        });
+    }
+    for item_index in item_indices {
+        let item = &items[item_index];
         if item.deleted {
             continue;
         }
@@ -1716,6 +1796,45 @@ fn advanced_search_panel(
     panel
 }
 
+fn toggle_item_sort(s: &mut State, column: LibrarySortColumn) {
+    if s.sort_column == column {
+        s.sort_ascending = !s.sort_ascending;
+    } else {
+        s.sort_column = column;
+        s.sort_ascending = true;
+    }
+}
+
+fn item_sort_button(
+    key: &'static str,
+    label: &'static str,
+    column: LibrarySortColumn,
+    active_column: LibrarySortColumn,
+    ascending: bool,
+    color: Color,
+    grow_width: Option<f32>,
+) -> El {
+    let active = active_column == column;
+    let label = if active {
+        format!("{} {}", label, if ascending { "↑" } else { "↓" })
+    } else {
+        label.to_owned()
+    };
+    let button = row()
+        .key(key)
+        .role("button")
+        .label(format!("Sort by {label}"))
+        .h_full()
+        .center_y()
+        .on_press(move |s: &mut State| toggle_item_sort(s, column))
+        .child(text(label).font(type_::LABEL).color(color));
+    if let Some(width) = grow_width {
+        button.w(width)
+    } else {
+        button.grow(1.0)
+    }
+}
+
 fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
@@ -1739,7 +1858,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         if s.special_view == Some(LibrarySpecialView::Trash) {
             trash_rows(&s.items, &query, &s.note_texts)
         } else {
-            library_rows(
+            library_rows_ordered(
                 &s.items,
                 &s.child_links,
                 special_items.as_ref().or(collection_items),
@@ -1748,6 +1867,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 advanced_query,
                 required_tags,
                 &s.note_texts,
+                Some((s.sort_column, s.sort_ascending)),
             )
         }
     };
@@ -2575,24 +2695,33 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(10.0)
         .center_y()
         .fill(t.card)
-        .child(
-            text("Title")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .grow(1.0),
-        )
-        .child(
-            text("Creator")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .w(180.0),
-        )
-        .child(
-            text("Date")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .w(72.0),
-        );
+        .child(item_sort_button(
+            "sort-title",
+            "Title",
+            LibrarySortColumn::Title,
+            s.sort_column,
+            s.sort_ascending,
+            t.text_secondary,
+            None,
+        ))
+        .child(item_sort_button(
+            "sort-creator",
+            "Creator",
+            LibrarySortColumn::Creator,
+            s.sort_column,
+            s.sort_ascending,
+            t.text_secondary,
+            Some(180.0),
+        ))
+        .child(item_sort_button(
+            "sort-date",
+            "Date",
+            LibrarySortColumn::Date,
+            s.sort_column,
+            s.sort_ascending,
+            t.text_secondary,
+            Some(72.0),
+        ));
 
     let mut rows = col().key("items").w_full().gap(1.0);
     for (row_index, library_row) in visible_rows.iter().enumerate() {
@@ -8007,5 +8136,66 @@ second"
         assert!(rt.find("item-type-editor").is_some());
         assert!(rt.find("item-type-journalArticle").is_some());
         assert!(rt.find("item-type-book").is_some());
+    }
+    #[test]
+    fn item_table_sorts_columns_in_both_directions() {
+        let library = studium_core::LibraryId::new();
+        let mut zed = Item::new(library, ItemKind::JournalArticle);
+        zed.set_field("title", "Zebra").unwrap();
+        zed.set_field("date", "2020").unwrap();
+        zed.creators
+            .push(studium_core::Creator::person("Zed", "Alpha", 0));
+        let mut alpha = Item::new(library, ItemKind::JournalArticle);
+        alpha.set_field("title", "Alpha").unwrap();
+        alpha.set_field("date", "2024").unwrap();
+        alpha
+            .creators
+            .push(studium_core::Creator::person("Amy", "Beta", 0));
+        let items = vec![zed, alpha];
+        let rows = library_rows_ordered(
+            &items,
+            &[],
+            None,
+            "",
+            &BTreeSet::new(),
+            None,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            Some((LibrarySortColumn::Title, true)),
+        );
+        assert_eq!(items[rows[0].item_index].title(), "Alpha");
+        let rows = library_rows_ordered(
+            &items,
+            &[],
+            None,
+            "",
+            &BTreeSet::new(),
+            None,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            Some((LibrarySortColumn::Date, false)),
+        );
+        assert_eq!(items[rows[0].item_index].title(), "Alpha");
+        let rows = library_rows_ordered(
+            &items,
+            &[],
+            None,
+            "",
+            &BTreeSet::new(),
+            None,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            Some((LibrarySortColumn::Creator, true)),
+        );
+        assert_eq!(items[rows[0].item_index].title(), "Zebra");
+    }
+
+    #[test]
+    fn item_table_sort_controls_are_structurally_present() {
+        let mut rt = Runtime::new(State::default(), view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("sort-title").is_some());
+        assert!(rt.find("sort-creator").is_some());
+        assert!(rt.find("sort-date").is_some());
     }
 }
