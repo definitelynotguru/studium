@@ -205,6 +205,11 @@ enum FeedCommands {
     },
     /// List subscribed feeds with unread counts
     List,
+    /// Unsubscribe from a feed and discard its entries
+    Remove {
+        /// Feed id or URL
+        feed: String,
+    },
     /// Refresh feeds, fetching new entries
     Refresh {
         /// Feed id or URL; omit to refresh all
@@ -1039,6 +1044,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     store.upsert_feed(&updated)?;
                     println!("{}: {} new entries", parsed.title, count);
                 }
+            }
+            FeedCommands::Remove { feed: feed_arg } => {
+                let feeds = store.list_feeds(library)?;
+                let feed = feeds
+                    .into_iter()
+                    .find(|f| f.id.to_string() == feed_arg || f.url == feed_arg)
+                    .ok_or("no matching feed")?;
+                store.delete_feed(feed.id)?;
+                println!("Unsubscribed from {}", feed.title);
             }
             FeedCommands::Entries {
                 feed: feed_arg,

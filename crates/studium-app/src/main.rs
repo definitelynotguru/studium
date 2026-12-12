@@ -4368,6 +4368,15 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     })
                     .font(type_::LABEL)
                     .color(t.text_secondary),
+                )
+                .child(
+                    text("x")
+                        .font(type_::LABEL)
+                        .color(t.text_secondary)
+                        .key(format!("feed-delete-{feed_index}"))
+                        .role("button")
+                        .label(format!("Unsubscribe from {}", feed.title))
+                        .on_press(move |s: &mut State| unsubscribe_feed(s, feed_index)),
                 ),
         );
     }
@@ -14320,6 +14329,32 @@ fn apply_sync_result(s: &mut State, result: Result<String, String>) -> bool {
     true
 }
 
+fn unsubscribe_feed(s: &mut State, feed_index: usize) {
+    let Some(feed) = s.feeds.get(feed_index) else {
+        return;
+    };
+    let feed_id = feed.id;
+    let title = feed.title.clone();
+    if let Ok(store) = Store::open(s.db_path.clone()) {
+        if store.delete_feed(feed_id).is_err() {
+            s.status = "Could not unsubscribe".to_owned();
+            return;
+        }
+    }
+    s.feeds.remove(feed_index);
+    s.feed_unread_counts.remove(&feed_id);
+    if s.selected_feed == Some(feed_index) {
+        s.selected_feed = None;
+        s.feed_entries.clear();
+        s.selected_feed_entry = None;
+    } else if let Some(selected) = s.selected_feed {
+        if selected > feed_index {
+            s.selected_feed = Some(selected - 1);
+        }
+    }
+    s.status = format!("Unsubscribed from {title}");
+}
+
 fn subscribe_to_feed(s: &mut State) {
     let url = s.feed_url_input.text.trim().to_owned();
     if url.is_empty() {
@@ -20161,6 +20196,56 @@ second"
             Some(0.5),
             "reopening queues position restoration"
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn unsubscribing_removes_feeds_and_entries() {
+        let (path, mut state) = isolated_test_state("feed-remove");
+        let library = studium_core::LibraryId::new();
+        let feed = studium_core::Feed {
+            id: studium_core::FeedId::new(),
+            library_id: library,
+            url: "http://example.com/feed".into(),
+            title: "Removable feed".into(),
+            last_refreshed: None,
+        };
+        let feed_id = feed.id;
+        {
+            let store = Store::open(&path).unwrap();
+            store.upsert_feed(&feed).unwrap();
+            store
+                .upsert_feed_entry(&studium_core::FeedEntry {
+                    id: studium_core::FeedEntryId::new(),
+                    feed_id,
+                    guid: "g1".into(),
+                    title: "Entry".into(),
+                    url: None,
+                    summary: String::new(),
+                    published: None,
+                    read: false,
+                    item_id: None,
+                })
+                .unwrap();
+        }
+        state.feeds = vec![feed];
+        state.selected_feed = Some(0);
+
+        unsubscribe_feed(&mut state, 0);
+        assert!(state.feeds.is_empty(), "feed leaves memory");
+        assert!(state.selected_feed.is_none(), "selection clears");
+        assert!(state.status.contains("Unsubscribed"));
+        {
+            let store = Store::open(&path).unwrap();
+            assert!(
+                store.list_feeds(library).unwrap().is_empty(),
+                "feed row deleted"
+            );
+            assert!(
+                store.feed_entries(feed_id).unwrap().is_empty(),
+                "entries cascade away"
+            );
+        }
         let _ = std::fs::remove_file(&path);
     }
 
