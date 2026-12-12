@@ -90,6 +90,8 @@ Behavioral fixtures extending this baseline:
 - `pdf_outline_results_populate_sidebar_model_and_navigate_active_pane` verifies outline application and destination navigation
 - the same reader model test verifies asynchronous thumbnail bitmaps enter state and navigate pages
 - `reader_keyboard_navigation_and_zoom_shortcuts_update_active_pane` verifies keyboard page navigation, zoom shortcuts, actual-size reset and annotation-placement cancellation
+- `reader-search-previous` / `reader-search-next`: bidirectional document-match navigation controls
+- `document_search_navigation_wraps_forward_and_backward` verifies forward/backward wraparound navigation
 - `local_attachment_rows_queue_open_and_reveal_system_path_requests` verifies native open/reveal path requests
 - `dropping_pdf_files_on_library_starts_batch_import` verifies drag-and-drop PDF import starts from the library surface
 - `batch_pdf_import_results_create_all_hierarchical_items` verifies multi-file import results all persist as parent/attachment hierarchies

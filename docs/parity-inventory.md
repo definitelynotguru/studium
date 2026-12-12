@@ -96,7 +96,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Zoom | Toolbar and command-key zoom in/out/reset preserve per-attachment state; fit width, fit page, actual size and smooth focal trackpad zoom remain inventory | scenario |
 | Scrolling | Arrow/PageUp/PageDown/Home/End keyboard navigation and split panes behave consistently; continuous scroll and page-scroll modes remain inventory | scenario |
 | Text layer | Selection, copying and search align with rendered glyphs | inventory |
-| PDF search | Visible matches paint byte-accurately and document-wide asynchronous search navigates matching pages | scenario |
+| PDF search | Visible matches paint byte-accurately and document-wide asynchronous search navigates matching pages forward and backward with wraparound; persistent document text indexing remains inventory | scenario |
 
 | Outline | Hierarchical document outlines load asynchronously, render with depth, navigate destinations and reflect the current page | scenario |
 | Thumbnails | Page thumbnails render asynchronously around the active page, cache through the byte-budgeted page cache and navigate on click; complete-document strip virtualization remains inventory | scenario |

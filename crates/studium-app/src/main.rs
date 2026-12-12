@@ -3348,6 +3348,15 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                 .on_press(|s: &mut State| request_pdf_document_search(s)),
         )
         .child(
+            reader_button(
+                "reader-search-previous",
+                "Previous hit",
+                t.control_off,
+                t.text,
+            )
+            .on_press(|s: &mut State| go_to_previous_search_match(s)),
+        )
+        .child(
             reader_button("reader-search-next", "Next hit", t.control_off, t.text)
                 .on_press(|s: &mut State| go_to_next_search_match(s)),
         )
@@ -4359,7 +4368,7 @@ fn search_pdf_document(
     })
 }
 
-fn go_to_next_search_match(s: &mut State) {
+fn go_to_search_match(s: &mut State, direction: i32) {
     let Some((pane_kind, current_page, pages)) = s.reader.as_ref().and_then(|reader| {
         let query = reader.search.text.trim();
         if reader.document_search_query.as_deref() != Some(query)
@@ -4375,12 +4384,21 @@ fn go_to_next_search_match(s: &mut State) {
     }) else {
         return;
     };
-    let Some(target_page) = pages
-        .iter()
-        .copied()
-        .find(|page| *page > current_page)
-        .or_else(|| pages.first().copied())
-    else {
+    let target_page = if direction < 0 {
+        pages
+            .iter()
+            .rev()
+            .copied()
+            .find(|page| *page < current_page)
+            .or_else(|| pages.last().copied())
+    } else {
+        pages
+            .iter()
+            .copied()
+            .find(|page| *page > current_page)
+            .or_else(|| pages.first().copied())
+    };
+    let Some(target_page) = target_page else {
         return;
     };
     let mut should_request = false;
@@ -4400,6 +4418,14 @@ fn go_to_next_search_match(s: &mut State) {
         request_pdf_thumbnails(s);
         persist_reader_view_state(s);
     }
+}
+
+fn go_to_next_search_match(s: &mut State) {
+    go_to_search_match(s, 1);
+}
+
+fn go_to_previous_search_match(s: &mut State) {
+    go_to_search_match(s, -1);
 }
 
 fn change_reader_page(s: &mut State, delta: i32) {
@@ -8592,6 +8618,30 @@ second"
         assert!(!reader.searching_document);
         assert_eq!(reader.document_matches.len(), 1);
         assert_eq!(reader.document_search_query.as_deref(), Some("memory"));
+    }
+
+    #[test]
+    fn document_search_navigation_wraps_forward_and_backward() {
+        let (path, _) = isolated_test_state("pdf-search-navigation");
+        let item_id = ItemId::new();
+        let mut state = State::with_db(&path);
+        let mut reader = ReaderState::new(item_id, ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.search = TextEdit::new("memory");
+        reader.document_search_query = Some("memory".into());
+        reader.document_matches = [(0u32, vec![0..6]), (2u32, vec![3..9])]
+            .into_iter()
+            .collect();
+        reader.primary.page_count = 3;
+        state.reader = Some(reader);
+        go_to_next_search_match(&mut state);
+        assert_eq!(state.reader.as_ref().unwrap().primary.page, 2);
+        go_to_next_search_match(&mut state);
+        assert_eq!(state.reader.as_ref().unwrap().primary.page, 0);
+        go_to_previous_search_match(&mut state);
+        assert_eq!(state.reader.as_ref().unwrap().primary.page, 2);
+        go_to_previous_search_match(&mut state);
+        assert_eq!(state.reader.as_ref().unwrap().primary.page, 0);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
