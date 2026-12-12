@@ -29,6 +29,12 @@ use studium_pdf::{
 use studium_store::Store;
 
 const PDF_RENDER_WIDTH: u32 = 1400;
+const PDF_MAX_RENDER_SCALE: f32 = 2.0;
+
+fn pdf_render_width_for_zoom(zoom: f32) -> u32 {
+    let bucket = ((zoom * 2.0).ceil() / 2.0).clamp(1.0, PDF_MAX_RENDER_SCALE);
+    (PDF_RENDER_WIDTH as f32 * bucket) as u32
+}
 const PDF_DISPLAY_WIDTH: f32 = 720.0;
 const PDF_THUMBNAIL_WIDTH: u32 = 160;
 
@@ -254,6 +260,7 @@ struct ContinuousPdfPage {
     glyphs: Vec<PdfTextGlyph>,
     page_width: f32,
     page_height: f32,
+    render_width: u32,
 }
 
 struct PdfPaneState {
@@ -454,6 +461,7 @@ struct LoadedPdfPage {
     page_height: f32,
     image: PdfPageImage,
     glyphs: Vec<PdfTextGlyph>,
+    render_width: u32,
 }
 
 fn item_matches_external_work(item: &Item, work: &ExternalWork) -> bool {
@@ -3661,23 +3669,23 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         }
     });
     let zoom_out = reader_button("reader-zoom-out", "−", t.control_off, t.text).on_press(
-        |s: &mut State, tx: &mut Tx| {
-            if let Some(reader) = s.reader.as_mut() {
-                let pane = reader.active_mut();
-                pane.zoom.set((pane.zoom.get() - 0.25).max(0.5));
-                tx.live_only();
-            }
-            persist_reader_view_state(s);
+        |s: &mut State, _: &mut Tx| {
+            let zoom = s
+                .reader
+                .as_ref()
+                .map(|reader| reader.active().zoom.get() - 0.25)
+                .unwrap_or(1.0);
+            set_active_reader_zoom(s, zoom);
         },
     );
     let zoom_in = reader_button("reader-zoom-in", "+", t.control_off, t.text).on_press(
-        |s: &mut State, tx: &mut Tx| {
-            if let Some(reader) = s.reader.as_mut() {
-                let pane = reader.active_mut();
-                pane.zoom.set((pane.zoom.get() + 0.25).min(4.0));
-                tx.live_only();
-            }
-            persist_reader_view_state(s);
+        |s: &mut State, _: &mut Tx| {
+            let zoom = s
+                .reader
+                .as_ref()
+                .map(|reader| reader.active().zoom.get() + 0.25)
+                .unwrap_or(1.0);
+            set_active_reader_zoom(s, zoom);
         },
     );
     let title = s
@@ -3848,9 +3856,29 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
     };
 
     let width = if split { 510.0 } else { PDF_DISPLAY_WIDTH };
+    let primary_width = width * reader.primary.zoom.get();
+    let secondary_width = reader
+        .secondary
+        .as_ref()
+        .map(|pane| width * pane.zoom.get());
+    let mut content_width = primary_width + secondary_width.unwrap_or(0.0);
+    let mut panel_count = 1usize + usize::from(secondary_width.is_some());
+    if active.page_count > 1 {
+        content_width += 112.0;
+        panel_count += 1;
+    }
+    if !reader.outline.is_empty() {
+        content_width += 190.0;
+        panel_count += 1;
+    }
+    if !reader.document_annotations.is_empty() {
+        content_width += 240.0;
+        panel_count += 1;
+    }
+    content_width += 16.0 * panel_count.saturating_sub(1) as f32;
     let mut pages = row()
         .key("reader-pages")
-        .w_full()
+        .w(content_width)
         .gap(16.0)
         .justify_center()
         .items_start();
@@ -3917,6 +3945,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        .scroll_xy()
         .on_scroll_offset(move |pos: rune::ScrollPos| {
             continuous_scroll_offset.set(pos.offset[1]);
             continuous_scroll_source.set(match pos.source {
@@ -4012,8 +4041,6 @@ fn continuous_pdf_page_view(
     let mut page = el()
         .key(page_key)
         .size(width, height)
-        .origin(0.0, 0.0)
-        .live_scale(&pane.zoom)
         .fill(Color::WHITE)
         .child({
             let mut layer = positioned_text(positioned)
@@ -4266,6 +4293,8 @@ fn continuous_pdf_pane_view(
     let pane = reader.pane(pane_kind);
     let suffix = pane_kind.suffix();
     let active = reader.active_pane == pane_kind;
+    let zoom = pane.zoom.get();
+    let width = width * zoom;
     let estimated_height = continuous_page_height(pane, width);
     let continuous = col()
         .key(format!("continuous-pages-{suffix}"))
@@ -4295,6 +4324,7 @@ fn continuous_pdf_pane_view(
     col()
         .key(format!("pdf-pane-{suffix}"))
         .w(width)
+        .shrink_by(0.0)
         .gap(6.0)
         .child(
             row()
@@ -4349,6 +4379,8 @@ fn pdf_pane_view(
     } else {
         612.0 / 792.0
     };
+    let zoom = pane.zoom.get();
+    let width = width * zoom;
     let height = width / ratio.max(0.1);
     let active = reader.active_pane == pane_kind;
     let current_page_number = pane.page;
@@ -4358,8 +4390,6 @@ fn pdf_pane_view(
     let mut page = el()
         .key(format!("pdf-page-{suffix}"))
         .size(width, height)
-        .origin(0.0, 0.0)
-        .live_scale(&pane.zoom)
         .fill(Color::WHITE)
         .pixels(&pane.bitmap)
         .child({
@@ -4561,6 +4591,7 @@ fn pdf_pane_view(
     col()
         .key(format!("pdf-pane-{suffix}"))
         .w(width)
+        .shrink_by(0.0)
         .gap(6.0)
         .child(
             row()
@@ -4744,7 +4775,9 @@ fn thumbnail_sidebar(
     panel = panel.child(
         col()
             .key("reader-thumbnails-scroll")
-            .scroll(ScrollSpec { stick_bottom: false })
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
             .grow(1.0)
             .min_h(0.0)
             .child(rows),
@@ -9223,6 +9256,10 @@ fn request_pdf_outline(s: &mut State) {
         });
 }
 
+fn continuous_page_render_stale(content: Option<&ContinuousPdfPage>, render_width: u32) -> bool {
+    content.is_none_or(|content| content.render_width != render_width)
+}
+
 fn continuous_page_from_loaded(loaded: &LoadedPdfPage) -> ContinuousPdfPage {
     let bitmap = Pixels::new();
     bitmap.set(
@@ -9239,6 +9276,7 @@ fn continuous_page_from_loaded(loaded: &LoadedPdfPage) -> ContinuousPdfPage {
         glyphs: loaded.glyphs.clone(),
         page_width: loaded.page_width,
         page_height: loaded.page_height,
+        render_width: loaded.render_width,
     }
 }
 
@@ -9268,8 +9306,17 @@ fn request_pdf_page_number(s: &mut State, pane: ReaderPane, page: u32, continuou
     } else {
         reader.pane_mut(pane).continuous_loading_page = None;
     }
-    let request = (reader.path.clone(), page, reader.item_id, pane);
-    let requester = |(path, page, item_id, pane)| load_pdf_page(path, page, item_id, pane);
+    let render_width = pdf_render_width_for_zoom(reader.pane(pane).zoom.get());
+    let request = (
+        reader.path.clone(),
+        page,
+        reader.item_id,
+        pane,
+        render_width,
+    );
+    let requester = |(path, page, item_id, pane, render_width)| {
+        load_pdf_page(path, page, item_id, pane, render_width)
+    };
     match pane {
         ReaderPane::Primary => s.primary_pdf_results.request(request, requester),
         ReaderPane::Secondary => s.secondary_pdf_results.request(request, requester),
@@ -9294,10 +9341,10 @@ fn request_continuous_fill(s: &mut State) {
                 continue;
             }
             let desired = continuous_desired_pages(pane.page, pane.page_count);
-            let missing = desired
-                .iter()
-                .copied()
-                .find(|page| !pane.continuous_pages.contains_key(page));
+            let render_width = pdf_render_width_for_zoom(pane.zoom.get());
+            let missing = desired.iter().copied().find(|page| {
+                continuous_page_render_stale(pane.continuous_pages.get(page), render_width)
+            });
             let Some(missing) = missing else {
                 continue;
             };
@@ -9375,6 +9422,22 @@ fn copy_continuous_page_into_pane(pane: &mut PdfPaneState, page: u32) -> bool {
     true
 }
 
+fn set_active_reader_zoom(s: &mut State, zoom: f32) {
+    let Some(reader) = s.reader.as_mut() else {
+        return;
+    };
+    let pane_kind = reader.active_pane;
+    let pane = reader.active_mut();
+    pane.zoom.set(zoom.clamp(0.5, 4.0));
+    pane.scroll_synced_page = None;
+    let continuous = reader.scroll_mode == ReaderScrollMode::Continuous;
+    if continuous {
+        request_continuous_fill(s);
+    }
+    request_pdf_page(s, pane_kind);
+    persist_reader_view_state(s);
+}
+
 fn sync_continuous_scroll(s: &mut State, tx: &mut Tx) -> bool {
     struct UserScrollChange {
         pane: ReaderPane,
@@ -9389,7 +9452,7 @@ fn sync_continuous_scroll(s: &mut State, tx: &mut Tx) -> bool {
     let offset = reader.continuous_scroll_offset.get();
     let source = reader.continuous_scroll_source.get();
     let user_driven = source > 0.0;
-    let width = continuous_display_width(reader);
+    let width = continuous_display_width(reader) * reader.active().zoom.get();
     let mut programmatic = Vec::new();
     let mut user_changes = Vec::new();
     for pane_kind in [reader.active_pane] {
@@ -9503,6 +9566,7 @@ fn load_pdf_page(
     page: u32,
     item_id: ItemId,
     pane: ReaderPane,
+    render_width: u32,
 ) -> Result<LoadedPdfPage, String> {
     let mut engine = PdfiumEngine;
     let page_count = engine
@@ -9512,7 +9576,7 @@ fn load_pdf_page(
     let size = engine
         .page_size(&path, page)
         .map_err(|error| error.to_string())?;
-    let image = render_page_cached(&mut engine, &path, page, PDF_RENDER_WIDTH)
+    let image = render_page_cached(&mut engine, &path, page, render_width)
         .map_err(|error| error.to_string())?;
     let glyphs = engine
         .extract_text_positions(&path, page)
@@ -9526,6 +9590,7 @@ fn load_pdf_page(
         page_height: size.height,
         image,
         glyphs,
+        render_width,
     })
 }
 
@@ -10968,9 +11033,9 @@ fn apply_pdf_thumbnail_result(s: &mut State, result: Result<PdfThumbnailStrip, S
             let (first, end) = reader.thumbnail_visible;
             if first < end {
                 let (keep_start, keep_end) = thumbnail_keep_window(first, end, page_count);
-                reader
-                    .thumbnails
-                    .retain(|page, _| (*page as usize) >= keep_start && (*page as usize) < keep_end);
+                reader.thumbnails.retain(|page, _| {
+                    (*page as usize) >= keep_start && (*page as usize) < keep_end
+                });
             }
         }
         Ok(_) => return false,
@@ -11139,24 +11204,23 @@ fn handle_reader_key(s: &mut State, key: &Key) -> bool {
             }
         }
         Key::Command('=') | Key::Command('+') => {
-            if let Some(reader) = s.reader.as_mut() {
-                let pane = reader.active_mut();
-                pane.zoom.set((pane.zoom.get() + 0.25).min(4.0));
-            }
-            persist_reader_view_state(s);
+            let zoom = s
+                .reader
+                .as_ref()
+                .map(|reader| reader.active().zoom.get() + 0.25)
+                .unwrap_or(1.0);
+            set_active_reader_zoom(s, zoom);
         }
         Key::Command('-') => {
-            if let Some(reader) = s.reader.as_mut() {
-                let pane = reader.active_mut();
-                pane.zoom.set((pane.zoom.get() - 0.25).max(0.5));
-            }
-            persist_reader_view_state(s);
+            let zoom = s
+                .reader
+                .as_ref()
+                .map(|reader| reader.active().zoom.get() - 0.25)
+                .unwrap_or(1.0);
+            set_active_reader_zoom(s, zoom);
         }
         Key::Command('0') => {
-            if let Some(reader) = s.reader.as_mut() {
-                reader.active_mut().zoom.set(1.0);
-            }
-            persist_reader_view_state(s);
+            set_active_reader_zoom(s, 1.0);
         }
         Key::Escape => {
             if let Some(reader) = s.reader.as_mut() {
@@ -11211,6 +11275,13 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&path);
         (path.clone(), State::with_db(&path))
+    }
+
+    fn element_rect(rt: &Runtime<State>, key: &str) -> Option<[f32; 4]> {
+        rt.elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(key))
+            .map(|element| element.rect)
     }
 
     #[test]
@@ -12521,7 +12592,14 @@ second"
             .canonicalize()
             .unwrap();
         let item_id = ItemId::new();
-        let loaded = load_pdf_page(path.clone(), 0, item_id, ReaderPane::Primary).unwrap();
+        let loaded = load_pdf_page(
+            path.clone(),
+            0,
+            item_id,
+            ReaderPane::Primary,
+            PDF_RENDER_WIDTH,
+        )
+        .unwrap();
         let mut state = State::default();
         state.reader = Some(ReaderState::new(item_id, ItemId::new(), path));
         assert!(apply_pdf_result(
@@ -12574,6 +12652,7 @@ second"
                 width: 3.0,
                 height: 4.0,
             }],
+            render_width: PDF_RENDER_WIDTH,
         };
         assert!(apply_pdf_result(
             &mut state,
@@ -12606,6 +12685,7 @@ second"
                 glyphs: vec![],
                 page_width: 612.0,
                 page_height: 792.0,
+                render_width: 1400,
             },
         );
         let width = continuous_display_width(&reader);
@@ -12643,6 +12723,7 @@ second"
                     glyphs: vec![],
                     page_width: 6120.0,
                     page_height: 792.0,
+                    render_width: 1400,
                 },
             );
             offset += continuous_page_height_for(&pane, page, width) + CONTINUOUS_PAGE_GAP;
@@ -12703,6 +12784,81 @@ second"
     }
 
     #[test]
+    fn zoom_buckets_render_width_in_half_steps_capped() {
+        assert_eq!(pdf_render_width_for_zoom(1.0), 1400);
+        assert_eq!(pdf_render_width_for_zoom(0.5), 1400);
+        assert_eq!(pdf_render_width_for_zoom(1.25), 2100);
+        assert_eq!(pdf_render_width_for_zoom(1.5), 2100);
+        assert_eq!(pdf_render_width_for_zoom(2.0), 2800);
+        assert_eq!(pdf_render_width_for_zoom(4.0), 2800);
+    }
+
+    #[test]
+    fn continuous_pages_are_stale_when_zoom_render_width_changes() {
+        let content = ContinuousPdfPage {
+            bitmap: Pixels::new(),
+            positioned: PositionedText::new("", Vec::new()),
+            page_text: String::new(),
+            glyphs: vec![],
+            page_width: 612.0,
+            page_height: 792.0,
+            render_width: 1400,
+        };
+        assert!(!continuous_page_render_stale(Some(&content), 1400));
+        assert!(continuous_page_render_stale(Some(&content), 2100));
+        assert!(continuous_page_render_stale(None, 1400));
+    }
+
+    #[test]
+    fn zooming_scales_paginated_page_layout_width() {
+        let mut state = State::default();
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.primary.loading = false;
+        reader.primary.page_count = 3;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        reader.scroll_mode = ReaderScrollMode::Paginated;
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let before = element_rect(&rt, "pdf-page-frame-primary").expect("frame");
+        rt.update(|s, _| set_active_reader_zoom(s, 2.0));
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        let after = element_rect(&rt, "pdf-page-frame-primary").expect("frame");
+        assert!(
+            after[2] >= before[2] * 1.9,
+            "zoom 2 should double frame width: {before:?} -> {after:?}"
+        );
+    }
+
+    #[test]
+    fn zooming_scales_continuous_page_layout_width() {
+        let mut state = State::default();
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.primary.loading = false;
+        reader.primary.page_count = 5;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        reader.scroll_mode = ReaderScrollMode::Continuous;
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+        let before = element_rect(&rt, "pdf-page-primary").expect("page");
+        rt.update(|s, _| set_active_reader_zoom(s, 2.0));
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        let after = element_rect(&rt, "pdf-page-primary").expect("page");
+        assert!(
+            after[2] >= before[2] * 1.9,
+            "zoom 2 should double continuous page width: {before:?} -> {after:?}"
+        );
+    }
+
+    #[test]
     fn continuous_navigation_reaches_virtualized_variable_height_pages() {
         let mut state = State::default();
         let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
@@ -12720,6 +12876,7 @@ second"
                     glyphs: vec![],
                     page_width: 6120.0,
                     page_height: 792.0,
+                    render_width: 1400,
                 },
             );
         }
@@ -12822,6 +12979,7 @@ second"
                 glyphs: vec![],
                 page_width: 612.0,
                 page_height: 792.0,
+                render_width: 1400,
             },
         );
         reader.document_matches.insert(0, vec![0..1]);
@@ -13499,6 +13657,7 @@ second"
                 rgba: vec![255, 255, 255, 255],
             },
             glyphs: Vec::new(),
+            render_width: PDF_RENDER_WIDTH,
         };
         assert!(apply_pdf_result(
             &mut state,

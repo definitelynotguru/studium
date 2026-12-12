@@ -120,6 +120,8 @@ Behavioral fixtures extending this baseline:
 - `pdf_outline_results_populate_sidebar_model_and_navigate_active_pane` verifies outline application and destination navigation
 - the same reader model test verifies asynchronous thumbnail bitmaps enter state and navigate pages
 - `reader_keyboard_navigation_and_zoom_shortcuts_update_active_pane` verifies keyboard page navigation, zoom shortcuts, actual-size reset and annotation-placement cancellation
+- `zooming_scales_paginated_page_layout_width` / `zooming_scales_continuous_page_layout_width` verify zoom doubles laid-out page width in both modes
+- `zoom_buckets_render_width_in_half_steps_capped` / `continuous_pages_are_stale_when_zoom_render_width_changes` verify zoom-resolution re-render keys and continuous cache invalidation
 - `reader-search-previous` / `reader-search-next`: bidirectional document-match navigation controls
 - `document_search_navigation_wraps_forward_and_backward` verifies forward/backward wraparound navigation
 - `reader-scroll-mode`: persistent continuous/single-page mode toggle
