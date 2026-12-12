@@ -4454,6 +4454,7 @@ dependencies = [
  "studium-import",
  "studium-pdf",
  "studium-store",
+ "uuid",
 ]
 
 [[package]]

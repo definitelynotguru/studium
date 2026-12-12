@@ -183,7 +183,16 @@ struct State {
     rotating_pdf: bool,
     enrichment_results: Latest<Result<ItemEnrichment, String>>,
     identifier_lookup_results: Latest<Result<ExternalWork, String>>,
-    webpage_import_results: Latest<Result<(String, studium_import::WebpageMetadata), String>>,
+    webpage_import_results: Latest<
+        Result<
+            (
+                String,
+                studium_import::WebpageMetadata,
+                Option<PreparedPdfImport>,
+            ),
+            String,
+        >,
+    >,
     enriching_item: Option<ItemId>,
     graph_nodes: Vec<GraphNodeView>,
     selected_graph_edges: Vec<GraphEdge>,
@@ -6528,11 +6537,27 @@ fn request_identifier_lookup(s: &mut State) {
     }
     if identifier.starts_with("http://") || identifier.starts_with("https://") {
         s.status = format!("Importing webpage {identifier}…");
-        s.webpage_import_results.request(identifier.clone(), |url| {
-            studium_import::fetch_webpage_metadata(&url)
-                .map(|meta| (url, meta))
-                .map_err(|error| error.to_string())
-        });
+        let db_path = s.db_path.clone();
+        s.webpage_import_results
+            .request(identifier.clone(), move |url| {
+                let meta = studium_import::fetch_webpage_metadata(&url)
+                    .map_err(|error| error.to_string())?;
+                let pdf = meta.pdf_url.as_ref().and_then(|pdf_url| {
+                    let files_dir = db_path
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new("."))
+                        .join("files");
+                    let target = files_dir.join(format!("web-{}.pdf", uuid::Uuid::now_v7()));
+                    if pdf_url.starts_with("http") {
+                        studium_import::download_pdf(pdf_url, &target)
+                            .ok()
+                            .and_then(|_| studium_import::prepare_pdf_import(&target).ok())
+                    } else {
+                        None
+                    }
+                });
+                Ok((url, meta, pdf))
+            });
         return;
     }
     s.status = format!("Looking up {identifier}…");
@@ -6544,9 +6569,16 @@ fn request_identifier_lookup(s: &mut State) {
 
 fn apply_webpage_import(
     s: &mut State,
-    result: Result<(String, studium_import::WebpageMetadata), String>,
+    result: Result<
+        (
+            String,
+            studium_import::WebpageMetadata,
+            Option<PreparedPdfImport>,
+        ),
+        String,
+    >,
 ) -> bool {
-    let (url, meta) = match result {
+    let (url, meta, prepared_pdf) = match result {
         Ok(pair) => pair,
         Err(error) => {
             s.status = format!("Webpage import failed: {error}");
@@ -6585,6 +6617,22 @@ fn apply_webpage_import(
         return true;
     }
     let title = item.title();
+    let mut attached_pdf = false;
+    if let Some(prepared) = prepared_pdf {
+        if let Ok(mut store) = Store::open(s.db_path.clone()) {
+            if let Ok((attachment_item, _attachment)) =
+                studium_import::attach_pdf_to_item(&mut store, &item, prepared)
+            {
+                s.child_links.push(ChildItemLink {
+                    parent_item_id: item.id,
+                    child_item_id: attachment_item.id,
+                    kind: studium_core::ChildItemKind::Attachment,
+                });
+                s.items.push(attachment_item);
+                attached_pdf = true;
+            }
+        }
+    }
     s.items.insert(0, item);
     s.selected = 0;
     s.selected_workspace = None;
@@ -6593,7 +6641,11 @@ fn apply_webpage_import(
     s.special_view = None;
     s.identifier_input = TextEdit::default();
     s.refresh_graph_context();
-    s.status = format!("Imported '{title}' from webpage");
+    s.status = if attached_pdf {
+        format!("Imported '{title}' with its PDF")
+    } else {
+        format!("Imported '{title}' from webpage")
+    };
     true
 }
 
@@ -18904,7 +18956,7 @@ second"
         };
         assert!(apply_webpage_import(
             &mut state,
-            Ok(("https://example.com/paper".to_owned(), meta)),
+            Ok(("https://example.com/paper".to_owned(), meta, None)),
         ));
         assert_eq!(state.items.len(), 1, "import creates the item");
         assert_eq!(
@@ -18933,10 +18985,64 @@ second"
         };
         apply_webpage_import(
             &mut state,
-            Ok(("https://example.com/paper".to_owned(), meta2)),
+            Ok(("https://example.com/paper".to_owned(), meta2, None)),
         );
         assert_eq!(state.items.len(), 1, "duplicate urls do not re-import");
         assert!(state.status.contains("already in the library"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn webpage_import_attaches_prepared_pdfs() {
+        let (path, mut state) = isolated_test_state("webpage-pdf");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-pdf/tests/fixtures/text.pdf");
+        let Some(prepared) = studium_import::prepare_pdf_import(&fixture).ok() else {
+            let _ = std::fs::remove_file(&path);
+            return; // pdfium unavailable; covered by import-crate tests
+        };
+        let meta = studium_import::WebpageMetadata {
+            title: Some("Web paper with pdf".into()),
+            kind: Some(ItemKind::JournalArticle),
+            ..Default::default()
+        };
+        assert!(apply_webpage_import(
+            &mut state,
+            Ok(("https://example.com/wp".to_owned(), meta, Some(prepared))),
+        ));
+        assert!(
+            state.status.contains("with its PDF"),
+            "status: {}",
+            state.status
+        );
+        let parent = state
+            .items
+            .iter()
+            .find(|item| item.kind == ItemKind::JournalArticle)
+            .expect("parent item");
+        let attachment_item = state
+            .items
+            .iter()
+            .find(|item| item.kind == ItemKind::Attachment)
+            .expect("attachment item in memory");
+        assert!(
+            state
+                .child_links
+                .iter()
+                .any(|link| link.parent_item_id == parent.id
+                    && link.child_item_id == attachment_item.id),
+            "child link connects parent and attachment"
+        );
+        {
+            let store = Store::open(&path).unwrap();
+            assert!(
+                store
+                    .attachment_by_item_id(attachment_item.id)
+                    .unwrap()
+                    .is_some(),
+                "attachment persists"
+            );
+        }
         let _ = std::fs::remove_file(&path);
     }
 

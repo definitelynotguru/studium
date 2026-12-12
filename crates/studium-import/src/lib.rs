@@ -86,6 +86,54 @@ pub fn persist_pdf_import(
     })
 }
 
+/// Attach a prepared PDF beneath an existing parent item, returning the new
+/// attachment item and attachment rows. The caller is responsible for
+/// duplicate detection and for the parent already being persisted.
+pub fn attach_pdf_to_item(
+    store: &mut Store,
+    parent_item: &Item,
+    prepared: PreparedPdfImport,
+) -> Result<(Item, Attachment), ImportError> {
+    let mut attachment_item = Item::new(parent_item.library_id, ItemKind::Attachment);
+    attachment_item.set_field("title", prepared.title.clone())?;
+    let attachment = Attachment {
+        id: AttachmentId::new(),
+        item_id: attachment_item.id,
+        parent_item_id: Some(parent_item.id),
+        link_mode: AttachmentLinkMode::LinkedFile,
+        content_type: "application/pdf".to_owned(),
+        path: prepared.path.to_string_lossy().into_owned(),
+        content_hash: Some(prepared.content_hash),
+        title: prepared.title,
+    };
+    store.apply(LibraryCommand::CreateAttachment {
+        parent_item: parent_item.clone(),
+        attachment_item: attachment_item.clone(),
+        attachment: attachment.clone(),
+    })?;
+    Ok((attachment_item, attachment))
+}
+
+/// Download a PDF to a target file path, returning the bytes length written.
+pub fn download_pdf(url: &str, target: &Path) -> Result<u64, ImportError> {
+    let bytes = ureq::get(url)
+        .call()
+        .map_err(|error| ImportError::Fetch(error.to_string()))?
+        .into_body()
+        .read_to_vec()
+        .map_err(|error| ImportError::Fetch(error.to_string()))?;
+    if bytes.len() < 5 || !bytes.starts_with(b"%PDF-") {
+        return Err(ImportError::Fetch(format!(
+            "{url} did not return a PDF document"
+        )));
+    }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(target, &bytes)?;
+    Ok(bytes.len() as u64)
+}
+
 fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
