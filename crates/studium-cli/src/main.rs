@@ -420,6 +420,21 @@ enum CollectionCommands {
         /// Collection ID
         collection_id: String,
     },
+    /// Rename a collection
+    Rename {
+        /// Collection ID
+        collection_id: String,
+        /// New collection name
+        name: String,
+    },
+    /// Delete a collection and descendant collections
+    Delete {
+        /// Collection ID
+        collection_id: String,
+        /// Move member items to trash instead of only removing the collections
+        #[arg(long)]
+        with_items: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -894,6 +909,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     println!("{}\t{}", item.id, item.title());
                 }
+            }
+            CollectionCommands::Rename {
+                collection_id,
+                name,
+            } => {
+                let collection_id = studium_core::CollectionId::parse(&collection_id)?;
+                store.apply(LibraryCommand::RenameCollection {
+                    collection_id,
+                    name: name.clone(),
+                })?;
+                println!("renamed\t{collection_id}\t{name}");
+            }
+            CollectionCommands::Delete {
+                collection_id,
+                with_items,
+            } => {
+                let collection_id = studium_core::CollectionId::parse(&collection_id)?;
+                store.apply(LibraryCommand::DeleteCollection {
+                    collection_id,
+                    trash_items: with_items,
+                })?;
+                println!("deleted\t{collection_id}\twith_items={with_items}");
             }
         },
         Commands::Serve { addr } => {

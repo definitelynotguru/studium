@@ -24,6 +24,8 @@ pub enum StoreError {
     InvalidEnum(String),
     #[error("item `{0}` does not exist")]
     MissingItem(String),
+    #[error("collection `{0}` does not exist")]
+    MissingCollection(String),
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -164,6 +166,20 @@ impl Store {
                     collection_id,
                     item_id,
                 })
+            }
+            LibraryCommand::RenameCollection {
+                collection_id,
+                name,
+            } => {
+                self.rename_collection(collection_id, &name)?;
+                Ok(LibraryEvent::CollectionUpdated { collection_id })
+            }
+            LibraryCommand::DeleteCollection {
+                collection_id,
+                trash_items,
+            } => {
+                self.delete_collection(collection_id, trash_items)?;
+                Ok(LibraryEvent::CollectionDeleted { collection_id })
             }
             LibraryCommand::AddGraphEdge { edge } => {
                 let event = LibraryEvent::GraphEdgeAdded {
@@ -542,6 +558,86 @@ impl Store {
         Ok(items)
     }
 
+    pub fn rename_collection(&mut self, collection_id: CollectionId, name: &str) -> Result<()> {
+        if name.trim().is_empty() {
+            return Err(studium_core::Error::invalid("collection", "name cannot be empty").into());
+        }
+        let changed = self.conn.execute(
+            "UPDATE collections SET name = ?1 WHERE id = ?2",
+            params![name.trim(), collection_id.to_string()],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::MissingCollection(collection_id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Delete a collection and its descendant collections without destroying library items.
+    /// With `trash_items`, member items are moved to trash first, matching the explicit
+    /// destructive collection action in the reference interaction model.
+    pub fn delete_collection(
+        &mut self,
+        collection_id: CollectionId,
+        trash_items: bool,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let mut descendants = vec![collection_id];
+        let mut cursor = 0usize;
+        while cursor < descendants.len() {
+            let current = descendants[cursor];
+            cursor += 1;
+            let mut stmt = tx.prepare("SELECT id FROM collections WHERE parent_id = ?1")?;
+            let children =
+                stmt.query_map(params![current.to_string()], |row| row.get::<_, String>(0))?;
+            for child in children {
+                let child = CollectionId::parse(&child?)
+                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+                if !descendants.contains(&child) {
+                    descendants.push(child);
+                }
+            }
+        }
+        if descendants.len() == 1 {
+            let exists: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM collections WHERE id = ?1",
+                    params![collection_id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if exists.is_none() {
+                return Err(StoreError::MissingCollection(collection_id.to_string()));
+            }
+        }
+        for chunk in descendants.chunks(500) {
+            let placeholders = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+            let ids = chunk
+                .iter()
+                .map(|id| rusqlite::types::Value::Text(id.to_string()))
+                .collect::<Vec<_>>();
+            if trash_items {
+                tx.execute(
+                    &format!(
+                        "UPDATE items SET deleted = 1 WHERE id IN (
+                           SELECT item_id FROM collection_items WHERE collection_id IN ({placeholders})
+                         )"
+                    ),
+                    rusqlite::params_from_iter(ids.iter().cloned()),
+                )?;
+            }
+            tx.execute(
+                &format!("DELETE FROM collection_items WHERE collection_id IN ({placeholders})"),
+                rusqlite::params_from_iter(ids.iter().cloned()),
+            )?;
+            tx.execute(
+                &format!("DELETE FROM collections WHERE id IN ({placeholders})"),
+                rusqlite::params_from_iter(ids.iter().cloned()),
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn upsert_collection(&mut self, collection: &Collection) -> Result<()> {
         if collection.name.trim().is_empty() {
             return Err(studium_core::Error::invalid("collection", "name cannot be empty").into());
@@ -677,14 +773,6 @@ impl Store {
             }
         }
         Ok(items)
-    }
-
-    pub fn delete_collection(&self, collection_id: CollectionId) -> Result<()> {
-        self.conn.execute(
-            "DELETE FROM collections WHERE id = ?1",
-            params![collection_id.to_string()],
-        )?;
-        Ok(())
     }
 
     pub fn add_attachment(&self, attachment: &Attachment) -> Result<()> {
@@ -1544,7 +1632,7 @@ mod tests {
             store.item(item.id).unwrap().is_some(),
             "collection membership never owns the item"
         );
-        store.delete_collection(child).unwrap();
+        store.delete_collection(child, false).unwrap();
         assert_eq!(store.list_collections(library).unwrap().len(), 1);
     }
 
@@ -1835,5 +1923,62 @@ mod tests {
             })
             .unwrap();
         assert_eq!(store.saved_search(search.id).unwrap(), None);
+    }
+
+    #[test]
+    fn collection_rename_and_delete_preserve_items_unless_requested() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("Test").unwrap();
+        let root = store.create_collection(library, "Systems", None).unwrap();
+        let child = store
+            .create_collection(library, "Memory", Some(root))
+            .unwrap();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        store.upsert_item(&item).unwrap();
+        store.add_item_to_collection(child, item.id).unwrap();
+
+        let event = store
+            .apply(LibraryCommand::RenameCollection {
+                collection_id: root,
+                name: "Renamed systems".into(),
+            })
+            .unwrap();
+        assert!(matches!(event, LibraryEvent::CollectionUpdated { .. }));
+        assert!(
+            store
+                .list_collections(library)
+                .unwrap()
+                .iter()
+                .any(|collection| collection.name == "Renamed systems")
+        );
+
+        store
+            .apply(LibraryCommand::DeleteCollection {
+                collection_id: root,
+                trash_items: false,
+            })
+            .unwrap();
+        assert!(store.list_collections(library).unwrap().is_empty());
+        assert!(!store.item(item.id).unwrap().unwrap().deleted);
+    }
+
+    #[test]
+    fn collection_delete_with_items_moves_member_items_to_trash() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("Test").unwrap();
+        let root = store.create_collection(library, "Systems", None).unwrap();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        store.upsert_item(&item).unwrap();
+        store.add_item_to_collection(root, item.id).unwrap();
+        store
+            .apply(LibraryCommand::DeleteCollection {
+                collection_id: root,
+                trash_items: true,
+            })
+            .unwrap();
+        assert!(store.item(item.id).unwrap().unwrap().deleted);
+        assert!(store.search("Paper", 10).unwrap().is_empty());
     }
 }

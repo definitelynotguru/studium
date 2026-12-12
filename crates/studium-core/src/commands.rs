@@ -39,6 +39,14 @@ pub enum LibraryCommand {
         item_id: ItemId,
         collection_id: CollectionId,
     },
+    RenameCollection {
+        collection_id: CollectionId,
+        name: String,
+    },
+    DeleteCollection {
+        collection_id: CollectionId,
+        trash_items: bool,
+    },
     AddGraphEdge {
         edge: GraphEdge,
     },
@@ -94,6 +102,12 @@ pub enum LibraryEvent {
     CollectionMembershipChanged {
         collection_id: CollectionId,
         item_id: ItemId,
+    },
+    CollectionUpdated {
+        collection_id: CollectionId,
+    },
+    CollectionDeleted {
+        collection_id: CollectionId,
     },
     GraphEdgeAdded {
         source: ItemId,

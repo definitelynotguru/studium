@@ -729,6 +729,98 @@ fn create_collection_from_editor(s: &mut State) {
     s.status = format!("Created collection {name}");
 }
 
+fn rename_selected_collection(s: &mut State) {
+    let Some(index) = s.selected_collection else {
+        s.status = "Select a collection before renaming".to_owned();
+        return;
+    };
+    let name = s.collection_name.text.trim().to_owned();
+    if name.is_empty() {
+        s.status = "Enter the new collection name".to_owned();
+        return;
+    }
+    let Some(collection_id) = s.collections.get(index).map(|collection| collection.id) else {
+        return;
+    };
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library".to_owned();
+        return;
+    };
+    if store
+        .apply(studium_core::LibraryCommand::RenameCollection {
+            collection_id,
+            name: name.clone(),
+        })
+        .is_err()
+    {
+        s.status = "Could not rename collection".to_owned();
+        return;
+    }
+    s.collections[index].name = name.clone();
+    s.collections
+        .sort_by_key(|collection| collection.name.to_lowercase());
+    s.selected_collection = s
+        .collections
+        .iter()
+        .position(|collection| collection.id == collection_id);
+    s.collection_name = TextEdit::default();
+    s.status = format!("Renamed collection {name}");
+}
+
+fn delete_selected_collection(s: &mut State) {
+    let Some(index) = s.selected_collection else {
+        s.status = "Select a collection before deleting".to_owned();
+        return;
+    };
+    let Some(collection) = s.collections.get(index).cloned() else {
+        return;
+    };
+    let mut descendants = BTreeSet::from([collection.id]);
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for candidate in &s.collections {
+            if candidate
+                .parent_id
+                .is_some_and(|parent| descendants.contains(&parent))
+                && descendants.insert(candidate.id)
+            {
+                changed = true;
+            }
+        }
+    }
+    let descendant_count = descendants.len().saturating_sub(1);
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library".to_owned();
+        return;
+    };
+    if store
+        .apply(studium_core::LibraryCommand::DeleteCollection {
+            collection_id: collection.id,
+            trash_items: false,
+        })
+        .is_err()
+    {
+        s.status = "Could not delete collection".to_owned();
+        return;
+    }
+    s.collections
+        .retain(|candidate| !descendants.contains(&candidate.id));
+    s.selected_collection = None;
+    s.collection_name = TextEdit::default();
+    s.status = if descendant_count == 0 {
+        format!(
+            "Deleted collection {}; items remain in the library",
+            collection.name
+        )
+    } else {
+        format!(
+            "Deleted collection {} and {descendant_count} subcollections; items remain in the library",
+            collection.name
+        )
+    };
+}
+
 fn selected_collection_target_item(s: &State) -> Option<ItemId> {
     let item = s.items.get(s.selected)?;
     if matches!(
@@ -1089,6 +1181,41 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .fill(t.control_off)
                         .child(text("New").font(type_::LABEL).color(t.text))
                         .on_press(|s: &mut State| create_collection_from_editor(s)),
+                ),
+        )
+        .child(
+            row()
+                .key("collection-manage-row")
+                .w_full()
+                .h(28.0)
+                .px(4.0)
+                .gap(4.0)
+                .center_y()
+                .child(
+                    row()
+                        .key("collection-rename")
+                        .role("button")
+                        .label("Rename selected collection")
+                        .h(24.0)
+                        .px(7.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(t.control_off)
+                        .child(text("Rename").font(type_::LABEL).color(t.text))
+                        .on_press(|s: &mut State| rename_selected_collection(s)),
+                )
+                .child(
+                    row()
+                        .key("collection-delete")
+                        .role("button")
+                        .label("Delete selected collection")
+                        .h(24.0)
+                        .px(7.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(t.control_off)
+                        .child(text("Delete").font(type_::LABEL).color(t.text))
+                        .on_press(|s: &mut State| delete_selected_collection(s)),
                 ),
         );
     for (collection_index, collection) in s.collections.iter().enumerate() {
@@ -4278,6 +4405,49 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn isolated_test_state(name: &str) -> (std::path::PathBuf, State) {
+        static NEXT_DB: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "studium-app-test-{}-{}-{name}.db",
+            std::process::id(),
+            NEXT_DB.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_file(&path);
+        (path.clone(), State::with_db(&path))
+    }
+
+    #[test]
+    fn collection_rename_and_delete_controls_update_persisted_hierarchy() {
+        let (path, mut state) = isolated_test_state("collections");
+        state.collection_name = TextEdit::new("Systems".to_owned());
+        create_collection_from_editor(&mut state);
+        assert_eq!(state.collections.len(), 1);
+        assert_eq!(state.status, "Created collection Systems");
+
+        state.collection_name = TextEdit::new("Renamed systems".to_owned());
+        rename_selected_collection(&mut state);
+        assert_eq!(state.collections[0].name, "Renamed systems");
+        assert_eq!(state.status, "Renamed collection Renamed systems");
+
+        state.collection_name = TextEdit::new("Memory".to_owned());
+        create_collection_from_editor(&mut state);
+        assert_eq!(state.collections.len(), 2);
+        let parent_index = state
+            .collections
+            .iter()
+            .position(|collection| collection.name == "Renamed systems")
+            .unwrap();
+        state.selected_collection = Some(parent_index);
+        delete_selected_collection(&mut state);
+        assert!(state.collections.is_empty());
+        assert!(state.status.contains("items remain in the library"));
+        let store = Store::open(&path).unwrap();
+        let library = store.ensure_library("My Library").unwrap();
+        assert!(store.list_collections(library).unwrap().is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
     use rune::{Env, Runtime};
 
     #[test]
@@ -5087,5 +5257,14 @@ second"
         assert!(rt.find("pdf-text-layer-secondary").is_some());
         assert!(rt.find("reader-focus-primary").is_some());
         assert!(rt.find("reader-focus-secondary").is_some());
+    }
+
+    #[test]
+    fn collection_management_controls_are_structurally_present() {
+        let state = State::default();
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("collection-rename").is_some());
+        assert!(rt.find("collection-delete").is_some());
     }
 }

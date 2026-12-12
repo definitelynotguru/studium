@@ -74,6 +74,20 @@ collection_items=$($BIN --db "$DB" collection items "$collection_id")
 need "$collection_items" "$item_id" "collection membership"
 collections=$($BIN --db "$DB" collection list)
 need "$collections" "Systems" "collection listing"
+$BIN --db "$DB" collection rename "$collection_id" "Systems renamed" >/dev/null
+collections=$($BIN --db "$DB" collection list)
+need "$collections" "Systems renamed" "collection rename"
+child_collection=$($BIN --db "$DB" collection create "Memory systems" --parent "$collection_id")
+child_collection_id=$(cut -f1 <<<"$child_collection")
+$BIN --db "$DB" collection delete "$collection_id" >/dev/null
+collections=$($BIN --db "$DB" collection list)
+need_not "$collections" "Systems renamed" "collection deletion"
+need_not "$collections" "$child_collection_id" "descendant collection deletion"
+search_after_collection_delete=$($BIN --db "$DB" search memory)
+need "$search_after_collection_delete" "Memory safety" "collection deletion preserves items"
+# Recreate the collection for subsequent membership-independent scenarios.
+collection=$($BIN --db "$DB" collection create "Systems")
+collection_id=$(cut -f1 <<<"$collection")
 
 step "notes attach to items without replacing them"
 $BIN --db "$DB" note create "$item_id" --title "Evidence" --text "Important note body" >/dev/null

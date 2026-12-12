@@ -23,7 +23,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | --- | --- | --- |
 | Collection tree | Shows personal library, collections, subcollections, saved searches, feeds, duplicates, trash and group sections | inventory |
 | Collection creation/membership | Create root or nested collections in the shell and add/remove the selected item through typed commands | scenario |
-| Collection operations | Rename, delete, drag, expand/collapse persistence and complete context actions | inventory |
+| Collection operations | Rename/delete run through typed commands and native sidebar controls, including descendant deletion and optional item trashing; drag, expand/collapse persistence and complete context actions remain inventory | scenario |
 | Membership | One item can belong to multiple collections; child items do not acquire incorrect independent membership | inventory |
 | Saved searches | Named advanced searches can be created, replaced, listed, run and deleted through the shared command path | scenario |
 | Trash | Deleted items move to trash, restore correctly and retain relationships | inventory |
