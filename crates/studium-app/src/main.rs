@@ -178,6 +178,11 @@ struct State {
     selected_feed: Option<usize>,
     selected_feed_entry: Option<usize>,
     feed_url_input: TextEdit,
+    sync_server_input: TextEdit,
+    sync_user_input: TextEdit,
+    sync_key_input: TextEdit,
+    sync_results: Latest<Result<String, String>>,
+    syncing: bool,
     feed_results: Latest<Result<(String, studium_feed::ParsedFeed), String>>,
     selected_workspace: Option<usize>,
     selected_collection: Option<usize>,
@@ -732,6 +737,11 @@ impl State {
             selected_feed: None,
             selected_feed_entry: None,
             feed_url_input: TextEdit::default(),
+            sync_server_input: TextEdit::default(),
+            sync_user_input: TextEdit::default(),
+            sync_key_input: TextEdit::default(),
+            sync_results: Latest::default(),
+            syncing: false,
             feed_results: Latest::default(),
             selected_workspace: None,
             selected_collection: None,
@@ -814,6 +824,15 @@ impl State {
                     let unread = entries.iter().filter(|entry| !entry.read).count();
                     state.feed_unread_counts.insert(feed.id, unread);
                 }
+            }
+            if let Ok(Some(server)) = store.ui_state("sync.server") {
+                state.sync_server_input.text = server;
+            }
+            if let Ok(Some(user)) = store.ui_state("sync.user") {
+                state.sync_user_input.text = user;
+            }
+            if let Ok(Some(key)) = store.ui_state("sync.key") {
+                state.sync_key_input.text = key;
             }
             if let Ok(Some(json)) = store.ui_state("reader.tabs") {
                 if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&json) {
@@ -4352,6 +4371,83 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
     }
+    collections = collections
+        .child(
+            text("Sync")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .px(8.0)
+                .py(6.0),
+        )
+        .child(
+            col()
+                .key("sync-settings")
+                .w_full()
+                .px(4.0)
+                .gap(4.0)
+                .child(
+                    text_input(&s.sync_server_input, type_::BODY)
+                        .key("sync-server-input")
+                        .label("Sync server")
+                        .placeholder("Server URL", t.text_secondary)
+                        .color(t.text)
+                        .w_full()
+                        .h(24.0)
+                        .px(6.0)
+                        .radius(radius::SM)
+                        .fill(t.card)
+                        .border(1.0, t.card_border)
+                        .single_line()
+                        .on_edit(|s: &mut State| &mut s.sync_server_input),
+                )
+                .child(
+                    text_input(&s.sync_user_input, type_::BODY)
+                        .key("sync-user-input")
+                        .label("Sync user id")
+                        .placeholder("User id", t.text_secondary)
+                        .color(t.text)
+                        .w_full()
+                        .h(24.0)
+                        .px(6.0)
+                        .radius(radius::SM)
+                        .fill(t.card)
+                        .border(1.0, t.card_border)
+                        .single_line()
+                        .on_edit(|s: &mut State| &mut s.sync_user_input),
+                )
+                .child(
+                    text_input(&s.sync_key_input, type_::BODY)
+                        .key("sync-key-input")
+                        .label("Sync API key")
+                        .placeholder("API key", t.text_secondary)
+                        .color(t.text)
+                        .w_full()
+                        .h(24.0)
+                        .px(6.0)
+                        .radius(radius::SM)
+                        .fill(t.card)
+                        .border(1.0, t.card_border)
+                        .single_line()
+                        .on_edit(|s: &mut State| &mut s.sync_key_input),
+                )
+                .child(
+                    row()
+                        .key("sync-run")
+                        .role("button")
+                        .label("Synchronize library")
+                        .h(26.0)
+                        .w_full()
+                        .center()
+                        .radius(radius::SM)
+                        .fill(t.control_off)
+                        .child(
+                            text(if s.syncing { "Syncing…" } else { "Sync now" })
+                                .font(type_::LABEL)
+                                .color(t.text),
+                        )
+                        .on_press(|s: &mut State| request_sync(s)),
+                ),
+        );
     collections = collections
         .child(
             text("Workspaces")
@@ -13812,6 +13908,10 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     if let Some(result) = feed_result {
         changed |= apply_feed_result(s, result);
     }
+    let sync_result = s.sync_results.take();
+    if let Some(result) = sync_result {
+        changed |= apply_sync_result(s, result);
+    }
     if changed {
         tx.instant();
     }
@@ -14146,6 +14246,78 @@ fn select_feed(s: &mut State, feed_index: usize) {
     s.special_view = None;
     s.selection.clear();
     load_feed_entries(s, feed_index);
+}
+
+fn request_sync(s: &mut State) {
+    let server = s.sync_server_input.text.trim().to_owned();
+    let user = s.sync_user_input.text.trim().to_owned();
+    let key = s.sync_key_input.text.trim().to_owned();
+    if server.is_empty() || user.is_empty() {
+        s.status = "Enter a sync server and user id first".to_owned();
+        return;
+    }
+    let Some(library) = state_library_id(s) else {
+        s.status = "Could not determine library for sync".to_owned();
+        return;
+    };
+    if let Ok(store) = Store::open(s.db_path.clone()) {
+        let _ = store.set_ui_state("sync.server", &server);
+        let _ = store.set_ui_state("sync.user", &user);
+        let _ = store.set_ui_state("sync.key", &key);
+    }
+    s.syncing = true;
+    s.status = "Syncing library…".to_owned();
+    let db_path = s.db_path.clone();
+    s.sync_results.request(
+        (server, user, key, library),
+        move |(server, user, key, library)| {
+            let mut store = Store::open(&db_path).map_err(|error| error.to_string())?;
+            let mut transport = studium_sync::HttpTransport {
+                base_url: server.trim_end_matches('/').to_string(),
+                user_id: user,
+                api_key: key,
+                extra_headers: Vec::new(),
+            };
+            let outcome = studium_sync::sync_cycle(&mut store, &mut transport, library)
+                .map_err(|error| error.to_string())?;
+            Ok(format!(
+                "Synced: pushed {}+{}, pulled {}+{}, {} deletions, {} conflicts",
+                outcome.pushed_items,
+                outcome.pushed_collections,
+                outcome.pulled_items,
+                outcome.pulled_collections,
+                outcome.deletions_applied,
+                outcome.conflicts
+            ))
+        },
+    );
+}
+
+fn apply_sync_result(s: &mut State, result: Result<String, String>) -> bool {
+    s.syncing = false;
+    match result {
+        Ok(summary) => {
+            s.status = summary;
+            if let Some(library) = state_library_id(s) {
+                if let Ok(store) = Store::open(s.db_path.clone()) {
+                    if let Ok(mut items) = store.list_items(10_000) {
+                        if let Ok(mut trashed) = store.list_trash_items(10_000) {
+                            items.append(&mut trashed);
+                            s.items = items;
+                        }
+                    }
+                    if let Ok(collections) = store.list_collections(library) {
+                        s.collections = collections;
+                    }
+                }
+            }
+            s.refresh_graph_context();
+        }
+        Err(error) => {
+            s.status = format!("Sync failed: {error}");
+        }
+    }
+    true
 }
 
 fn subscribe_to_feed(s: &mut State) {
@@ -19989,6 +20161,58 @@ second"
             Some(0.5),
             "reopening queues position restoration"
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sync_settings_persist_and_validate() {
+        let (path, mut state) = isolated_test_state("sync-settings");
+        // validation: missing config reports instead of requesting
+        request_sync(&mut state);
+        assert!(
+            state.status.contains("sync server and user id"),
+            "status: {}",
+            state.status
+        );
+        assert!(!state.syncing, "no request without config");
+
+        // configured values persist into ui_state
+        state.sync_server_input = TextEdit::new("http://127.0.0.1:9".to_owned());
+        state.sync_user_input = TextEdit::new("1".to_owned());
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Syncable").unwrap();
+        state.items = vec![item];
+        request_sync(&mut state);
+        {
+            let store = Store::open(&path).unwrap();
+            assert_eq!(
+                store.ui_state("sync.server").unwrap().as_deref(),
+                Some("http://127.0.0.1:9"),
+                "server persists"
+            );
+            assert_eq!(
+                store.ui_state("sync.user").unwrap().as_deref(),
+                Some("1"),
+                "user persists"
+            );
+        }
+        assert!(state.syncing, "request in flight");
+
+        // applying the (failed, unreachable server) result settles state
+        let result = state.sync_results.take();
+        for _ in 0..100 {
+            if state.sync_results.take().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let outcome = state
+            .sync_results
+            .take()
+            .unwrap_or_else(|| result.unwrap_or(Err("never completed".to_owned())));
+        apply_sync_result(&mut state, outcome);
+        assert!(!state.syncing, "sync settles");
         let _ = std::fs::remove_file(&path);
     }
 

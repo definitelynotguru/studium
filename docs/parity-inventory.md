@@ -160,7 +160,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Area | Behavior | Status |
 | --- | --- | --- |
 | Account state | Sign-in, key validation and permission errors surface clearly | inventory |
-| Object sync | Items and collections sync through the reference protocol: version-numbered envelopes, since-pulls, conditional pushes, deletion tombstones and conflict counting via `studium sync`, verified live against a protocol-implementing HTTP server; notes/attachment objects, server-compatible key mapping, deletion pushing and interactive conflict resolution remain inventory | partial |
+| Object sync | Items and collections sync through the reference protocol: version-numbered envelopes, since-pulls, conditional pushes, deletion tombstones and conflict counting via `studium sync` and a native sidebar surface with persisted server settings, background execution and outcome reporting, verified live against a protocol-implementing HTTP server; notes/attachment objects, server-compatible key mapping, deletion pushing and interactive conflict resolution remain inventory | partial |
 | File sync | Storage upload/download, hash verification and partial progress are recoverable | inventory |
 | Groups | Roles, editable state, membership and shared library semantics | inventory |
 | Offline | Offline changes queue and reconcile explicitly after reconnect | inventory |

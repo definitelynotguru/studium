@@ -4552,6 +4552,7 @@ dependencies = [
  "studium-import",
  "studium-pdf",
  "studium-store",
+ "studium-sync",
  "uuid",
 ]
 
