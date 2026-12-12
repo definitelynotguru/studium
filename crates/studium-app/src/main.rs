@@ -5881,19 +5881,46 @@ fn detail_pane(
         pane = pane.child(section);
     }
     if !notes.is_empty() {
-        pane = pane.child(detail_section(
-            "Notes",
-            notes
-                .iter()
-                .map(|note| {
-                    let preview = note.plain_text.chars().take(120).collect::<String>();
-                    format!("• {} — {preview}", note.title)
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-            text_color,
-            secondary,
-        ));
+        let mut section = col()
+            .key("detail-notes")
+            .w_full()
+            .gap(4.0)
+            .child(text("Notes").font(type_::LABEL).color(secondary));
+        for (index, note) in notes.iter().enumerate() {
+            let note_item_id = note.item_id;
+            let preview = note.plain_text.chars().take(72).collect::<String>();
+            section = section.child(
+                row()
+                    .key(format!("detail-note-{index}"))
+                    .role("button")
+                    .label(format!("Open note {}", note.title))
+                    .w_full()
+                    .min_h(30.0)
+                    .px(6.0)
+                    .py(4.0)
+                    .center_y()
+                    .gap(6.0)
+                    .radius(radius::SM)
+                    .fill(Color::TRANSPARENT)
+                    .border(1.0, border)
+                    .on_press(move |s: &mut State| select_item_by_id(s, note_item_id))
+                    .child(
+                        col()
+                            .key(format!("detail-note-text-{index}"))
+                            .grow(1.0)
+                            .gap(1.0)
+                            .child(
+                                text(note.title.clone())
+                                    .font(type_::LABEL)
+                                    .color(text_color)
+                                    .truncate(),
+                            )
+                            .child(text(preview).font(type_::LABEL).color(secondary).truncate()),
+                    )
+                    .child(text("Open").font(type_::LABEL).color(secondary)),
+            );
+        }
+        pane = pane.child(section);
     }
     pane = pane.child(creator_editor_section(state, text_color, secondary, border));
     for (key, value) in &item.fields {
@@ -6830,7 +6857,8 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("detail-attachments").is_some());
         assert!(rt.find("detail-attachment-0").is_some());
-        assert!(rt.find("detail-Notes").is_some());
+        assert!(rt.find("detail-notes").is_some());
+        assert!(rt.find("detail-note-0").is_some());
         assert!(rt.find("metadata-title").is_some());
         assert!(rt.find("metadata-date").is_some());
         assert!(rt.find("metadata-DOI").is_some());
@@ -8438,6 +8466,46 @@ second"
             store.external_works_for_item(collected_id).unwrap()[0].id,
             work.id
         );
+        let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn detail_note_rows_select_backing_note_and_sync_editor() {
+        let (path, _) = isolated_test_state("detail-note-open");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let parent = Item::new(library, ItemKind::JournalArticle);
+        let mut note_item = Item::new(library, ItemKind::Note);
+        note_item.set_field("title", "Evidence note").unwrap();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&parent).unwrap();
+            store
+                .apply(studium_core::LibraryCommand::CreateNote {
+                    item: note_item.clone(),
+                    note: Note {
+                        id: studium_core::NoteId::new(),
+                        item_id: note_item.id,
+                        parent_item_id: Some(parent.id),
+                        title: "Evidence note".into(),
+                        html: "<p>Important evidence</p>".into(),
+                        plain_text: "Important evidence".into(),
+                    },
+                })
+                .unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.selected = state
+            .items
+            .iter()
+            .position(|item| item.id == parent.id)
+            .unwrap();
+        state.refresh_graph_context();
+        select_item_by_id(&mut state, note_item.id);
+        assert_eq!(state.items[state.selected].id, note_item.id);
+        assert_eq!(state.note_editor.note_item_id, Some(note_item.id));
+        assert_eq!(state.note_editor.body.text, "Important evidence");
         let _ = std::fs::remove_file(&path);
     }
 }
