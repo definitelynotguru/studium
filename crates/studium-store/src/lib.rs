@@ -90,6 +90,20 @@ impl Store {
                 self.upsert_item(&item)?;
                 Ok(LibraryEvent::ItemUpdated { item_id })
             }
+            LibraryCommand::UpdateItemCreators { item_id, creators } => {
+                let Some(mut item) = self.item(item_id)? else {
+                    return Err(StoreError::MissingItem(item_id.to_string()));
+                };
+                let mut creators = creators;
+                for (order, creator) in creators.iter_mut().enumerate() {
+                    creator.order = order as u32;
+                    creator.validate()?;
+                }
+                item.creators = creators;
+                item.modified_at = studium_core::time::now_iso8601();
+                self.upsert_item(&item)?;
+                Ok(LibraryEvent::ItemUpdated { item_id })
+            }
             LibraryCommand::AddTag { item_id, tag } => {
                 let Some(mut item) = self.item(item_id)? else {
                     return Err(StoreError::MissingItem(item_id.to_string()));
@@ -1460,6 +1474,16 @@ mod tests {
                     .collect(),
             })
             .unwrap();
+        store
+            .apply(LibraryCommand::UpdateItemCreators {
+                item_id: item.id,
+                creators: vec![Creator::person("Ada", "Lovelace", 99)],
+            })
+            .unwrap();
+        let loaded = store.item(item.id).unwrap().unwrap();
+        assert_eq!(loaded.creators.len(), 1);
+        assert_eq!(loaded.creators[0].order, 0);
+        assert_eq!(loaded.creators[0].name.display(), "Lovelace, Ada");
         store
             .apply(LibraryCommand::AddTag {
                 item_id: item.id,

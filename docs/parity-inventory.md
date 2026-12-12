@@ -50,8 +50,10 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | --- | --- | --- |
 | Inline metadata editing | Title, date, publication, DOI and abstract edit in-place and autosave through the shared command executor | scenario |
 | Metadata editor | Type-aware field list updates on item-kind changes and validates input | inventory |
-| Creator editor | Add, remove, reorder, switch role and switch person/organization modes | inventory |
-| Tags | Add, remove, autocomplete, color assignment and filtering interactions | inventory |
+| Creator editing | Add/remove creators and edit person names, organization names and roles in-place through the shared command executor | scenario |
+| Creator ordering/modes | Reorder creators and switch person/organization modes without manual field rewriting | inventory |
+| Tag editing | Add, deduplicate and remove tags in-place through the shared command executor | scenario |
+| Tag autocomplete/colors | Autocomplete, color assignment and filtering interactions | inventory |
 | Notes list | Child notes display, open, create and update ordering | inventory |
 | Attachments list | Files, links and snapshots display type-specific icons and actions | inventory |
 | Related items | User-created and imported relationships navigate both directions | inventory |

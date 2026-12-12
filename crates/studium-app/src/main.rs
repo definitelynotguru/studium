@@ -37,6 +37,53 @@ struct NoteEditorState {
     body: TextEdit,
 }
 
+struct CreatorRowEditor {
+    first: TextEdit,
+    last: TextEdit,
+    organization: TextEdit,
+    role: TextEdit,
+}
+
+impl CreatorRowEditor {
+    fn from_creator(creator: &studium_core::Creator) -> Self {
+        let (first, last, organization) = match &creator.name {
+            studium_core::CreatorName::Person { first, last } => {
+                (first.clone(), last.clone(), String::new())
+            }
+            studium_core::CreatorName::Organization { name } => {
+                (String::new(), String::new(), name.clone())
+            }
+        };
+        Self {
+            first: TextEdit::new(first),
+            last: TextEdit::new(last),
+            organization: TextEdit::new(organization),
+            role: TextEdit::new(creator.role.as_str()),
+        }
+    }
+
+    fn blank() -> Self {
+        Self {
+            first: TextEdit::default(),
+            last: TextEdit::default(),
+            organization: TextEdit::default(),
+            role: TextEdit::new("author"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct CreatorEditorState {
+    item_id: Option<ItemId>,
+    rows: Vec<CreatorRowEditor>,
+}
+
+#[derive(Default)]
+struct TagEditorState {
+    item_id: Option<ItemId>,
+    new_tag: TextEdit,
+}
+
 struct State {
     items: Vec<Item>,
     workspaces: Vec<Workspace>,
@@ -58,6 +105,8 @@ struct State {
     child_links: Vec<ChildItemLink>,
     expanded_items: BTreeSet<ItemId>,
     metadata: MetadataEditorState,
+    creator_editor: CreatorEditorState,
+    tag_editor: TagEditorState,
     note_editor: NoteEditorState,
     annotation_comments: BTreeMap<ItemId, TextEdit>,
     evidence_quotes: BTreeMap<EvidenceId, TextEdit>,
@@ -262,6 +311,8 @@ impl State {
             expanded_items: child_links.iter().map(|link| link.parent_item_id).collect(),
             child_links,
             metadata: MetadataEditorState::default(),
+            creator_editor: CreatorEditorState::default(),
+            tag_editor: TagEditorState::default(),
             note_editor: NoteEditorState::default(),
             annotation_comments: BTreeMap::new(),
             evidence_quotes: BTreeMap::new(),
@@ -297,6 +348,8 @@ impl State {
     fn refresh_graph_context(&mut self) {
         self.graph_nodes.clear();
         self.sync_metadata_editor();
+        self.sync_creator_editor();
+        self.sync_tag_editor();
         let Some(item_id) = self.items.get(self.selected).map(|item| item.id) else {
             return;
         };
@@ -359,6 +412,34 @@ impl State {
         self.note_editor.note_item_id = Some(item.id);
         self.note_editor.title = TextEdit::new(note.title.clone());
         self.note_editor.body = TextEdit::new(note.plain_text.clone());
+    }
+
+    fn sync_creator_editor(&mut self) {
+        let Some(item) = self.items.get(self.selected) else {
+            self.creator_editor = CreatorEditorState::default();
+            return;
+        };
+        if self.creator_editor.item_id == Some(item.id) {
+            return;
+        }
+        self.creator_editor.item_id = Some(item.id);
+        self.creator_editor.rows = item
+            .creators
+            .iter()
+            .map(CreatorRowEditor::from_creator)
+            .collect();
+    }
+
+    fn sync_tag_editor(&mut self) {
+        let Some(item) = self.items.get(self.selected) else {
+            self.tag_editor = TagEditorState::default();
+            return;
+        };
+        if self.tag_editor.item_id == Some(item.id) {
+            return;
+        }
+        self.tag_editor.item_id = Some(item.id);
+        self.tag_editor.new_tag = TextEdit::default();
     }
 
     fn sync_metadata_editor(&mut self) {
@@ -435,6 +516,9 @@ fn library_rows(
 ) -> Vec<LibraryRow> {
     let mut rows = Vec::new();
     for (item_index, item) in items.iter().enumerate() {
+        if item.deleted {
+            continue;
+        }
         if matches!(
             item.kind,
             ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
@@ -546,6 +630,66 @@ fn item_matches_query(item: &Item, query: &str) -> bool {
             .any(|tag| tag.to_lowercase().contains(query))
 }
 
+fn create_library_item(s: &mut State) {
+    let Ok(mut store) = Store::open(default_db_path()) else {
+        s.status = "Could not open library".to_owned();
+        return;
+    };
+    let library_id = match s
+        .items
+        .first()
+        .map(|item| item.library_id)
+        .or_else(|| store.ensure_library("My Library").ok())
+    {
+        Some(library_id) => library_id,
+        None => {
+            s.status = "Could not create library".to_owned();
+            return;
+        }
+    };
+    let mut item = Item::new(library_id, ItemKind::JournalArticle);
+    if item.set_field("title", "Untitled").is_err() {
+        return;
+    }
+    let item_id = item.id;
+    if store
+        .apply(studium_core::LibraryCommand::CreateItem { item: item.clone() })
+        .is_err()
+    {
+        s.status = "Could not create item".to_owned();
+        return;
+    }
+    s.items.insert(0, item);
+    s.selected = 0;
+    s.selected_workspace = None;
+    s.refresh_graph_context();
+    s.status = format!("Created item {item_id}");
+}
+
+fn trash_selected_item(s: &mut State) {
+    let Some(item_index) = s
+        .items
+        .get(s.selected)
+        .map(|item| item.id)
+        .and_then(|item_id| s.items.iter().position(|item| item.id == item_id))
+    else {
+        return;
+    };
+    let item_id = s.items[item_index].id;
+    if let Ok(mut store) = Store::open(default_db_path()) {
+        if store
+            .apply(studium_core::LibraryCommand::TrashItem { item_id })
+            .is_ok()
+        {
+            s.items[item_index].deleted = true;
+            s.items[item_index].modified_at = studium_core::time::now_iso8601();
+            s.selected = s.selected.saturating_sub(1);
+            s.refresh_graph_context();
+            s.status = "Moved item to trash".to_owned();
+        }
+    }
+}
+
 fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
@@ -581,6 +725,30 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             &mut s.filter
         });
 
+    let new_item_button = row()
+        .key("new-item")
+        .role("button")
+        .label("New item")
+        .h(32.0)
+        .px(10.0)
+        .center()
+        .radius(radius::SM)
+        .fill(t.control_off)
+        .child(text("New item").font(type_::LABEL).color(t.text))
+        .on_press(|s: &mut State| create_library_item(s));
+
+    let trash_button = row()
+        .key("trash-selected")
+        .role("button")
+        .label("Move selected item to trash")
+        .h(32.0)
+        .px(10.0)
+        .center()
+        .radius(radius::SM)
+        .fill(t.control_off)
+        .child(text("Trash").font(type_::LABEL).color(t.text))
+        .on_press(|s: &mut State| trash_selected_item(s));
+
     let read_button = row()
         .key("read-selected")
         .role("button")
@@ -611,6 +779,8 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 .grow(1.0),
         )
         .child(search)
+        .child(new_item_button)
+        .child(trash_button)
         .child(read_button);
 
     let mut collections = col()
@@ -2385,6 +2555,327 @@ fn graph_node(
         )
 }
 
+fn creator_edit_for_key<'a>(s: &'a mut State, index: usize, key: &str) -> &'a mut TextEdit {
+    let row = &mut s.creator_editor.rows[index];
+    match key {
+        "first" => &mut row.first,
+        "last" => &mut row.last,
+        "organization" => &mut row.organization,
+        "role" => &mut row.role,
+        _ => unreachable!("unknown creator editor key"),
+    }
+}
+
+fn creator_input(
+    index: usize,
+    key: &'static str,
+    placeholder: &'static str,
+    edit: &TextEdit,
+    width: f32,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+) -> El {
+    text_input(edit, type_::BODY)
+        .key(format!("creator-{index}-{key}"))
+        .label(placeholder)
+        .placeholder(placeholder, secondary)
+        .color(text_color)
+        .w(width)
+        .h(28.0)
+        .px(6.0)
+        .py(3.0)
+        .radius(radius::SM)
+        .fill(Color::TRANSPARENT)
+        .border(1.0, border)
+        .single_line()
+        .on_edit(move |s: &mut State| creator_edit_for_key(s, index, key))
+        .on_input_change(move |s: &mut State, _| persist_creator_rows(s))
+}
+
+fn editor_creators(s: &State) -> Result<Vec<studium_core::Creator>, String> {
+    let mut creators = Vec::new();
+    for row in &s.creator_editor.rows {
+        let organization = row.organization.text.trim();
+        let first = row.first.text.trim();
+        let last = row.last.text.trim();
+        if organization.is_empty() && first.is_empty() && last.is_empty() {
+            continue;
+        }
+        let name = if !organization.is_empty() {
+            studium_core::CreatorName::Organization {
+                name: organization.to_owned(),
+            }
+        } else {
+            studium_core::CreatorName::Person {
+                first: first.to_owned(),
+                last: last.to_owned(),
+            }
+        };
+        name.validate().map_err(|error| error.to_string())?;
+        let role_text = row.role.text.trim();
+        let role = if role_text.is_empty() {
+            studium_core::CreatorRole::Author
+        } else {
+            studium_core::CreatorRole::parse(role_text).map_err(|error| error.to_string())?
+        };
+        creators.push(studium_core::Creator {
+            name,
+            role,
+            order: creators.len() as u32,
+        });
+    }
+    Ok(creators)
+}
+
+fn persist_creator_rows(s: &mut State) {
+    let Some(item_id) = s.creator_editor.item_id else {
+        return;
+    };
+    let creators = match editor_creators(s) {
+        Ok(creators) => creators,
+        Err(error) => {
+            s.status = format!("Creator not saved: {error}");
+            return;
+        }
+    };
+    if let Some(item) = s.items.iter_mut().find(|item| item.id == item_id) {
+        item.creators = creators.clone();
+        item.modified_at = studium_core::time::now_iso8601();
+    }
+    if let Ok(mut store) = Store::open(default_db_path()) {
+        let _ = store.apply(studium_core::LibraryCommand::UpdateItemCreators { item_id, creators });
+    }
+}
+
+fn add_creator_row(s: &mut State) {
+    s.creator_editor.rows.push(CreatorRowEditor::blank());
+}
+
+fn remove_creator_row(s: &mut State, index: usize) {
+    if index < s.creator_editor.rows.len() {
+        s.creator_editor.rows.remove(index);
+        persist_creator_rows(s);
+    }
+}
+
+fn creator_editor_section(state: &State, text_color: Color, secondary: Color, border: Color) -> El {
+    let mut section = col()
+        .key("detail-Creators")
+        .w_full()
+        .gap(4.0)
+        .child(text("Creators").font(type_::LABEL).color(secondary));
+    for (index, row_state) in state.creator_editor.rows.iter().enumerate() {
+        section = section.child(
+            col()
+                .key(format!("creator-row-{index}"))
+                .w_full()
+                .gap(3.0)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(4.0)
+                        .child(creator_input(
+                            index,
+                            "first",
+                            "First",
+                            &row_state.first,
+                            88.0,
+                            text_color,
+                            secondary,
+                            border,
+                        ))
+                        .child(creator_input(
+                            index,
+                            "last",
+                            "Last",
+                            &row_state.last,
+                            88.0,
+                            text_color,
+                            secondary,
+                            border,
+                        ))
+                        .child(creator_input(
+                            index,
+                            "role",
+                            "Role",
+                            &row_state.role,
+                            70.0,
+                            text_color,
+                            secondary,
+                            border,
+                        )),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(4.0)
+                        .center_y()
+                        .child(creator_input(
+                            index,
+                            "organization",
+                            "Organization (overrides person)",
+                            &row_state.organization,
+                            194.0,
+                            text_color,
+                            secondary,
+                            border,
+                        ))
+                        .child(
+                            row()
+                                .key(format!("creator-remove-{index}"))
+                                .role("button")
+                                .label("Remove creator")
+                                .h(24.0)
+                                .px(7.0)
+                                .center()
+                                .radius(radius::SM)
+                                .fill(secondary.alpha(0.12))
+                                .child(text("Remove").font(type_::LABEL).color(text_color))
+                                .on_press(move |s: &mut State| remove_creator_row(s, index)),
+                        ),
+                ),
+        );
+    }
+    section.child(
+        row()
+            .key("creator-add")
+            .role("button")
+            .label("Add creator")
+            .h(26.0)
+            .px(8.0)
+            .center()
+            .radius(radius::SM)
+            .fill(secondary.alpha(0.12))
+            .child(text("Add creator").font(type_::LABEL).color(text_color))
+            .on_press(|s: &mut State| add_creator_row(s)),
+    )
+}
+
+fn add_tag_to_selected(s: &mut State) {
+    let Some(item_id) = s.tag_editor.item_id else {
+        return;
+    };
+    let tag = s.tag_editor.new_tag.text.trim().to_owned();
+    if tag.is_empty() {
+        return;
+    }
+    if s.items
+        .iter()
+        .find(|item| item.id == item_id)
+        .is_some_and(|item| item.tags.contains(&tag))
+    {
+        s.status = format!("Tag '{tag}' already exists");
+        return;
+    }
+    if let Some(item) = s.items.iter_mut().find(|item| item.id == item_id) {
+        let _ = item.add_tag(tag.clone());
+        item.modified_at = studium_core::time::now_iso8601();
+    }
+    if let Ok(mut store) = Store::open(default_db_path()) {
+        let _ = store.apply(studium_core::LibraryCommand::AddTag {
+            item_id,
+            tag: tag.clone(),
+        });
+    }
+    s.tag_editor.new_tag = TextEdit::default();
+}
+
+fn remove_tag_from_item(s: &mut State, item_id: ItemId, tag: String) {
+    if let Some(item) = s.items.iter_mut().find(|item| item.id == item_id) {
+        item.tags.remove(&tag);
+        item.modified_at = studium_core::time::now_iso8601();
+    }
+    if let Ok(mut store) = Store::open(default_db_path()) {
+        let _ = store.apply(studium_core::LibraryCommand::RemoveTag { item_id, tag });
+    }
+}
+
+fn tag_editor_section(
+    state: &State,
+    item: &Item,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+) -> El {
+    let mut section = col()
+        .key("detail-Tags")
+        .w_full()
+        .gap(4.0)
+        .child(text("Tags").font(type_::LABEL).color(secondary));
+    for tag in &item.tags {
+        let tag_value = tag.clone();
+        let item_id = item.id;
+        section = section.child(
+            row()
+                .key(format!("tag-chip-{tag}"))
+                .w_full()
+                .h(24.0)
+                .gap(5.0)
+                .center_y()
+                .child(
+                    text(tag.clone())
+                        .font(type_::BODY)
+                        .color(text_color)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(
+                    row()
+                        .key(format!("tag-remove-{tag}"))
+                        .role("button")
+                        .label(format!("Remove tag {tag}"))
+                        .h(22.0)
+                        .px(6.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(secondary.alpha(0.12))
+                        .child(text("Remove").font(type_::LABEL).color(text_color))
+                        .on_press(move |s: &mut State| {
+                            remove_tag_from_item(s, item_id, tag_value.clone())
+                        }),
+                ),
+        );
+    }
+    section.child(
+        row()
+            .key("tag-add-row")
+            .w_full()
+            .gap(5.0)
+            .center_y()
+            .child(
+                text_input(&state.tag_editor.new_tag, type_::BODY)
+                    .key("tag-new")
+                    .label("Add tag")
+                    .placeholder("Add tag", secondary)
+                    .color(text_color)
+                    .w(190.0)
+                    .h(28.0)
+                    .px(6.0)
+                    .py(3.0)
+                    .radius(radius::SM)
+                    .fill(Color::TRANSPARENT)
+                    .border(1.0, border)
+                    .single_line()
+                    .on_edit(|s: &mut State| &mut s.tag_editor.new_tag)
+                    .on_submit(|s: &mut State, _| add_tag_to_selected(s)),
+            )
+            .child(
+                row()
+                    .key("tag-add")
+                    .role("button")
+                    .label("Add tag")
+                    .h(26.0)
+                    .px(8.0)
+                    .center()
+                    .radius(radius::SM)
+                    .fill(secondary.alpha(0.12))
+                    .child(text("Add").font(type_::LABEL).color(text_color))
+                    .on_press(|s: &mut State| add_tag_to_selected(s)),
+            ),
+    )
+}
+
 fn detail_pane(
     state: &State,
     text_color: Color,
@@ -2544,15 +3035,7 @@ fn detail_pane(
             secondary,
         ));
     }
-    if !item.creators.is_empty() {
-        let creators = item
-            .creators
-            .iter()
-            .map(|creator| format!("{} ({})", creator.name.display(), creator.role.as_str()))
-            .collect::<Vec<_>>()
-            .join("\n");
-        pane = pane.child(detail_section("Creators", creators, text_color, secondary));
-    }
+    pane = pane.child(creator_editor_section(state, text_color, secondary, border));
     for (key, value) in &item.fields {
         if matches!(
             key.as_str(),
@@ -2563,14 +3046,9 @@ fn detail_pane(
         }
         pane = pane.child(detail_section(key, value.as_text(), text_color, secondary));
     }
-    if !item.tags.is_empty() {
-        pane = pane.child(detail_section(
-            "Tags",
-            item.tags.iter().cloned().collect::<Vec<_>>().join(", "),
-            text_color,
-            secondary,
-        ));
-    }
+    pane = pane.child(tag_editor_section(
+        state, item, text_color, secondary, border,
+    ));
     pane
 }
 
@@ -3201,6 +3679,8 @@ mod tests {
         assert!(rt.find("details").is_some());
         assert!(rt.find("search").is_some());
         assert!(rt.find("read-selected").is_some());
+        assert!(rt.find("new-item").is_some());
+        assert!(rt.find("trash-selected").is_some());
     }
 
     #[test]
@@ -3315,6 +3795,60 @@ mod tests {
         assert!(rt.find("metadata-date").is_some());
         assert!(rt.find("metadata-DOI").is_some());
         assert!(rt.find("detail-discover").is_some());
+        assert!(rt.find("creator-add").is_some());
+        assert!(rt.find("tag-new").is_some());
+        assert!(rt.find("tag-add").is_some());
+    }
+
+    #[test]
+    fn creator_editor_syncs_and_persists_people_and_organizations() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        item.creators
+            .push(studium_core::Creator::person("Ada", "Lovelace", 0));
+        let item_id = item.id;
+        state.items = vec![item];
+        state.selected = 0;
+        state.sync_creator_editor();
+        assert_eq!(state.creator_editor.rows.len(), 1);
+        assert_eq!(state.creator_editor.rows[0].first.text, "Ada");
+        state.creator_editor.rows[0].first.text = "Grace".into();
+        state.creator_editor.rows[0].last.text = "Hopper".into();
+        persist_creator_rows(&mut state);
+        assert_eq!(state.items[0].creators[0].name.display(), "Hopper, Grace");
+        add_creator_row(&mut state);
+        state.creator_editor.rows[1].organization.text = "ACM".into();
+        persist_creator_rows(&mut state);
+        assert_eq!(state.items[0].creators.len(), 2);
+        assert_eq!(state.items[0].creators[1].name.display(), "ACM");
+        assert_eq!(state.items[0].creators[1].order, 1);
+        remove_creator_row(&mut state, 0);
+        assert_eq!(state.items[0].creators.len(), 1);
+        assert_eq!(state.items[0].creators[0].name.display(), "ACM");
+        assert_eq!(state.creator_editor.item_id, Some(item_id));
+    }
+
+    #[test]
+    fn tag_editor_adds_deduplicates_and_removes_tags() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let item_id = item.id;
+        state.items = vec![item];
+        state.selected = 0;
+        state.sync_tag_editor();
+        state.tag_editor.new_tag.text = "rust".into();
+        add_tag_to_selected(&mut state);
+        assert!(state.items[0].tags.contains("rust"));
+        assert!(state.tag_editor.new_tag.text.is_empty());
+        state.tag_editor.new_tag.text = "rust".into();
+        add_tag_to_selected(&mut state);
+        assert_eq!(state.items[0].tags.len(), 1);
+        remove_tag_from_item(&mut state, item_id, "rust".into());
+        assert!(state.items[0].tags.is_empty());
     }
 
     #[test]
@@ -3416,6 +3950,19 @@ second"
         assert!(rt.find("collection-0").is_some());
         assert!(rt.find("item-0").is_some());
         assert!(rt.find("item-1").is_none());
+    }
+
+    #[test]
+    fn library_rows_exclude_deleted_items() {
+        let library = studium_core::LibraryId::new();
+        let mut live = Item::new(library, ItemKind::JournalArticle);
+        live.set_field("title", "Live").unwrap();
+        let mut deleted = Item::new(library, ItemKind::JournalArticle);
+        deleted.set_field("title", "Deleted").unwrap();
+        deleted.deleted = true;
+        let rows = library_rows(&[live, deleted], &[], None, "", &BTreeSet::new());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].item_index, 0);
     }
 
     #[test]

@@ -486,8 +486,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 };
                 item.creators.push(Creator { name, role, order });
-                touch(&mut item);
-                store.upsert_item(&item)?;
+                store.apply(LibraryCommand::UpdateItemCreators {
+                    item_id: item.id,
+                    creators: item.creators.clone(),
+                })?;
                 println!("updated\t{}", item.id);
             }
             ItemCommands::TagAdd { item_id, tag } => {
@@ -1041,10 +1043,6 @@ fn load_item(store: &Store, item_id: &str) -> Result<Item, Box<dyn std::error::E
     store
         .item(parsed)?
         .ok_or_else(|| format!("item not found: {item_id}").into())
-}
-
-fn touch(item: &mut Item) {
-    item.modified_at = studium_core::time::now_iso8601();
 }
 
 fn print_item(item: &Item) {
