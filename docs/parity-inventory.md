@@ -62,13 +62,13 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Related items | User-created relationships add, deduplicate, remove and navigate in both directions through the details pane; picker-style selection and imported relationships remain inventory | scenario |
 | Info sections | Abstract, extra, dates, identifiers, rights and library catalog fields preserve formatting | inventory |
 | Custom sections | Plugin-like sections can be added through a stable extension seam later | inventory |
-| Empty/overflow | Long titles, missing metadata, many creators and narrow panes truncate or wrap correctly | inventory |
+| Empty/overflow | Long detail panes scroll while titles and narrow metadata truncate; complete responsive wrapping parity remains inventory | scenario |
 
 ## Notes
 
 | Area | Behavior | Status |
 | --- | --- | --- |
-| Rich text | Bold, italic, underline, strike, links, lists, headings, blockquotes, code and colors | inventory |
+| Rich text | Notes load as safe rich HTML, edit with native command-key formatting and toolbar actions for bold, italic, underline, strike, lists, headings, blockquotes and code, and autosave serialized marks; links, colors, images and embedded references remain inventory | scenario |
 | Embedded references | Citations and item links survive editing and export | inventory |
 | Child notes | Notes attach to items and annotations with correct navigation | inventory |
 | Plaintext note editing | Child notes edit title/body in-place and autosave plaintext plus safe HTML representation | scenario |

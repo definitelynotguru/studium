@@ -574,7 +574,11 @@ impl State {
         };
         self.note_editor.note_item_id = Some(item.id);
         self.note_editor.title = TextEdit::new(note.title.clone());
-        self.note_editor.body = TextEdit::new(note.plain_text.clone());
+        self.note_editor.body = if note.html.trim().is_empty() {
+            TextEdit::new(note.plain_text.clone()).rich()
+        } else {
+            TextEdit::from_html(&note.html)
+        };
     }
 
     fn sync_creator_editor(&mut self) {
@@ -5826,6 +5830,9 @@ fn detail_pane(
                 secondary,
                 border,
             ))
+            .child(note_format_toolbar(
+                state, text_color, secondary, border, accent,
+            ))
             .child(note_input(
                 "body",
                 "Note",
@@ -6216,6 +6223,209 @@ fn detail_pane(
     pane
 }
 
+fn note_format_button(
+    key: &'static str,
+    label: &'static str,
+    mark: rune::edit::Mark,
+    active: bool,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+    accent: Color,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(format!("{label} selected note text"))
+        .h(26.0)
+        .px(6.0)
+        .center()
+        .radius(radius::SM)
+        .fill(if active {
+            accent.alpha(0.18)
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(1.0, border)
+        .on_press(move |s: &mut State| {
+            s.note_editor.body.toggle_mark(mark.clone());
+            persist_note_field(s, "body");
+        })
+        .child(
+            text(label)
+                .font(type_::LABEL)
+                .color(if active { text_color } else { secondary }),
+        )
+}
+
+fn note_block_button(
+    key: &'static str,
+    label: &'static str,
+    accessible: &'static str,
+    block: rune::edit::Block,
+    active: bool,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+    accent: Color,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(format!("{accessible} selected note paragraphs"))
+        .h(26.0)
+        .px(7.0)
+        .center()
+        .radius(radius::SM)
+        .fill(if active {
+            accent.alpha(0.18)
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(1.0, border)
+        .on_press(move |s: &mut State| {
+            s.note_editor.body.toggle_block(block);
+            persist_note_field(s, "body");
+        })
+        .child(
+            text(label)
+                .font(type_::LABEL)
+                .color(if active { text_color } else { secondary }),
+        )
+}
+
+fn note_format_toolbar(
+    state: &State,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+    accent: Color,
+) -> El {
+    let active = state.note_editor.body.active_marks();
+    let has = |kind: &rune::edit::Mark| active.iter().any(|mark| mark.same_kind(kind));
+    row()
+        .key("note-format-toolbar")
+        .w_full()
+        .h(30.0)
+        .gap(5.0)
+        .center_y()
+        .child(note_format_button(
+            "note-format-bold",
+            "B",
+            rune::edit::Mark::Bold,
+            has(&rune::edit::Mark::Bold),
+            text_color,
+            secondary,
+            border,
+            accent,
+        ))
+        .child(note_format_button(
+            "note-format-italic",
+            "I",
+            rune::edit::Mark::Italic,
+            has(&rune::edit::Mark::Italic),
+            text_color,
+            secondary,
+            border,
+            accent,
+        ))
+        .child(note_format_button(
+            "note-format-underline",
+            "U",
+            rune::edit::Mark::Underline,
+            has(&rune::edit::Mark::Underline),
+            text_color,
+            secondary,
+            border,
+            accent,
+        ))
+        .child(note_format_button(
+            "note-format-strike",
+            "S",
+            rune::edit::Mark::Strike,
+            has(&rune::edit::Mark::Strike),
+            text_color,
+            secondary,
+            border,
+            accent,
+        ))
+        .child(note_block_button(
+            "note-format-bullet",
+            "•",
+            "Bullet-list",
+            rune::edit::Block::Bullet(0),
+            state
+                .note_editor
+                .body
+                .active_block()
+                .same_kind(rune::edit::Block::Bullet(0)),
+            text_color,
+            secondary,
+            border,
+            accent,
+        ))
+        .child(note_block_button(
+            "note-format-numbered",
+            "1.",
+            "Numbered-list",
+            rune::edit::Block::Numbered(0),
+            state
+                .note_editor
+                .body
+                .active_block()
+                .same_kind(rune::edit::Block::Numbered(0)),
+            text_color,
+            secondary,
+            border,
+            accent,
+        ))
+        .child(note_block_button(
+            "note-format-quote",
+            "❝",
+            "Quote",
+            rune::edit::Block::Quote,
+            state
+                .note_editor
+                .body
+                .active_block()
+                .same_kind(rune::edit::Block::Quote),
+            text_color,
+            secondary,
+            border,
+            accent,
+        ))
+        .child(note_block_button(
+            "note-format-heading",
+            "H1",
+            "Heading",
+            rune::edit::Block::Heading(1),
+            state
+                .note_editor
+                .body
+                .active_block()
+                .same_kind(rune::edit::Block::Heading(1)),
+            text_color,
+            secondary,
+            border,
+            accent,
+        ))
+        .child(note_block_button(
+            "note-format-code",
+            "</>",
+            "Code-block",
+            rune::edit::Block::Code,
+            state
+                .note_editor
+                .body
+                .active_block()
+                .same_kind(rune::edit::Block::Code),
+            text_color,
+            secondary,
+            border,
+            accent,
+        ))
+}
+
 fn note_input(
     key: &'static str,
     label: &'static str,
@@ -6264,6 +6474,11 @@ fn persist_note_field(s: &mut State, key: &'static str) {
         return;
     };
     let value = note_edit_for_key(s, key).text.clone();
+    let body_html = if key == "body" {
+        Some(note_edit_for_key(s, key).to_html())
+    } else {
+        None
+    };
     let Some(note_index) = s
         .selected_notes
         .iter()
@@ -6276,7 +6491,7 @@ fn persist_note_field(s: &mut State, key: &'static str) {
         "title" => note.title = value.clone(),
         "body" => {
             note.plain_text = value.clone();
-            note.html = plaintext_to_html(&value);
+            note.html = body_html.unwrap_or_else(|| plaintext_to_html(&value));
         }
         _ => unreachable!(),
     }
@@ -7436,6 +7651,7 @@ mod tests {
         state.sync_note_editor();
         assert_eq!(state.note_editor.title.text, "Evidence note");
         assert_eq!(state.note_editor.body.text, "Important");
+        assert!(state.note_editor.body.is_rich());
         assert_eq!(
             plaintext_to_html(
                 "A <claim>
@@ -7467,7 +7683,87 @@ second"
         let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
         rt.frame(0.0);
         assert!(rt.find("note-edit-title").is_some());
+        assert!(rt.find("note-format-toolbar").is_some());
+        assert!(rt.find("note-format-bold").is_some());
+        assert!(rt.find("note-format-italic").is_some());
+        assert!(rt.find("note-format-underline").is_some());
+        assert!(rt.find("note-format-strike").is_some());
+        assert!(rt.find("note-format-bullet").is_some());
+        assert!(rt.find("note-format-numbered").is_some());
+        assert!(rt.find("note-format-quote").is_some());
+        assert!(rt.find("note-format-heading").is_some());
+        assert!(rt.find("note-format-code").is_some());
         assert!(rt.find("note-edit-body").is_some());
+    }
+
+    #[test]
+    fn note_format_toolbar_bolds_selection_and_autosaves_html() {
+        let (path, _) = isolated_test_state("rich-note-format");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let parent = Item::new(library, ItemKind::JournalArticle);
+        let mut note_item = Item::new(library, ItemKind::Note);
+        note_item.set_field("title", "Evidence note").unwrap();
+        let note_item_id = note_item.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&parent).unwrap();
+            store
+                .apply(studium_core::LibraryCommand::CreateNote {
+                    item: note_item.clone(),
+                    note: Note {
+                        id: studium_core::NoteId::new(),
+                        item_id: note_item_id,
+                        parent_item_id: Some(parent.id),
+                        title: "Evidence note".into(),
+                        html: "<p>Important evidence</p>".into(),
+                        plain_text: "Important evidence".into(),
+                    },
+                })
+                .unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.selected = state
+            .items
+            .iter()
+            .position(|item| item.id == note_item_id)
+            .unwrap();
+        state.refresh_graph_context();
+        state.note_editor.body.anchor = 0;
+        state.note_editor.body.focus = 9;
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let bold_at = rt.find("note-format-bold").expect("bold button");
+        rt.pointer_down(bold_at.0, bold_at.1);
+        rt.pointer_up(bold_at.0, bold_at.1);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.selected_notes[0]
+                .html
+                .contains("<strong>Important</strong>"),
+            "{}",
+            rt.state.selected_notes[0].html
+        );
+        let bullet_at = rt.find("note-format-bullet").expect("bullet button");
+        rt.pointer_down(bullet_at.0, bullet_at.1);
+        rt.pointer_up(bullet_at.0, bullet_at.1);
+        rt.frame(2.0 / 60.0);
+        assert!(
+            rt.state.selected_notes[0].html.contains("<ul><li>"),
+            "{}",
+            rt.state.selected_notes[0].html
+        );
+        assert_eq!(rt.state.selected_notes[0].plain_text, "Important evidence");
+        assert_eq!(rt.state.note_editor.note_item_id, Some(note_item_id));
+        let store = Store::open(&path).unwrap();
+        assert!(
+            store.notes_for_item(parent.id).unwrap()[0]
+                .html
+                .contains("<strong>Important</strong>")
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
