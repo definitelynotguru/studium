@@ -21,7 +21,7 @@ Studium is a Rust workspace with a typed local-first core and thin adapters.
 └──────────────┘ └─────────────┘ └─────────────┘ └────────────┘
 ```
 
-The CLI, Rune shell and future local HTTP API all use the same command and query surface. Domain logic must be executable headlessly.
+`studium-import` owns file preparation, content hashing, duplicate detection and atomic parent/attachment creation shared by the CLI and shell. The CLI, Rune shell and future local HTTP API all use the same command and query surface. Domain logic must be executable headlessly.
 
 ## Reference implementation lessons carried forward
 

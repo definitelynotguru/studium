@@ -1,5 +1,5 @@
 use crate::{
-    Annotation, Collection, CollectionId, Creator, GraphEdge, Item, ItemId, LibraryId,
+    Annotation, Attachment, Collection, CollectionId, Creator, GraphEdge, Item, ItemId, LibraryId,
     MetadataValue, Note, SavedSearch, Workspace,
 };
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,11 @@ pub enum LibraryCommand {
     },
     UpsertWorkspace {
         workspace: Workspace,
+    },
+    CreateAttachment {
+        parent_item: Item,
+        attachment_item: Item,
+        attachment: Attachment,
     },
     CreateNote {
         item: Item,

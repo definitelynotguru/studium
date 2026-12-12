@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 studium-core.workspace = true
 studium-store.workspace = true
+studium-import.workspace = true
 studium-graph.workspace = true
 studium-pdf.workspace = true
 rune.workspace = true

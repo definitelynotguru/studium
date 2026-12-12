@@ -18,6 +18,7 @@ use studium_core::{
 use studium_graph::{
     OpenAlexClient, enrich_item_metadata, item_from_external_work, work_by_identifier,
 };
+use studium_import::{PdfImportOutcome, PreparedPdfImport, persist_pdf_import, prepare_pdf_import};
 use studium_pdf::{PageImageCache, PdfEngine, PdfPageImage, PdfTextGlyph, PdfiumEngine};
 use studium_store::Store;
 
@@ -105,6 +106,7 @@ struct State {
     primary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
     secondary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
     pdf_search_results: Latest<Result<PdfDocumentSearch, String>>,
+    pdf_import_results: Latest<Result<PreparedPdfImport, String>>,
     enrichment_results: Latest<Result<ItemEnrichment, String>>,
     identifier_lookup_results: Latest<Result<ExternalWork, String>>,
     enriching_item: Option<ItemId>,
@@ -347,6 +349,7 @@ impl State {
             primary_pdf_results: Latest::default(),
             secondary_pdf_results: Latest::default(),
             pdf_search_results: Latest::default(),
+            pdf_import_results: Latest::default(),
             enrichment_results: Latest::default(),
             identifier_lookup_results: Latest::default(),
             enriching_item: None,
@@ -1286,6 +1289,36 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(text("Lookup").font(type_::LABEL).color(t.text))
         .on_press(|s: &mut State| request_identifier_lookup(s));
 
+    let import_pdf_button = row()
+        .key("import-pdf")
+        .role("button")
+        .label("Import PDF file")
+        .h(32.0)
+        .px(10.0)
+        .center()
+        .radius(radius::SM)
+        .fill(t.control_off)
+        .child(text("Import PDF").font(type_::LABEL).color(t.text))
+        .on_press(|_s: &mut State, tx: &mut Tx| {
+            let options = rune::FileDialogOptions {
+                title: "Import PDF".into(),
+                ..Default::default()
+            }
+            .filter("PDF", &["pdf"]);
+            tx.open_file(options, |s: &mut State, result, _| match result {
+                Ok(Some(path)) => {
+                    s.status = format!("Importing {}…", path.display());
+                    s.pdf_import_results.request(path, |path| {
+                        prepare_pdf_import(&path).map_err(|error| error.to_string())
+                    });
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    s.status = format!("Could not open PDF picker: {error}");
+                }
+            });
+        });
+
     let new_item_button = row()
         .key("new-item")
         .role("button")
@@ -1368,6 +1401,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(search)
         .child(identifier_input)
         .child(identifier_button)
+        .child(import_pdf_button)
         .child(new_item_button)
         .child(new_note_button)
         .child(trash_button)
@@ -2734,6 +2768,69 @@ fn lookup_identifier_background(identifier: String) -> Result<ExternalWork, Stri
     work_by_identifier(&client, &identifier)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("no scholarly work matched '{identifier}'"))
+}
+
+fn apply_pdf_import(s: &mut State, result: Result<PreparedPdfImport, String>) -> bool {
+    let prepared = match result {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            s.status = format!("PDF import failed: {error}");
+            return true;
+        }
+    };
+    let title = prepared.title.clone();
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library for PDF import".to_owned();
+        return true;
+    };
+    let Some(library) = s
+        .items
+        .first()
+        .map(|item| item.library_id)
+        .or_else(|| store.ensure_library("My Library").ok())
+    else {
+        s.status = "Could not determine library for PDF import".to_owned();
+        return true;
+    };
+    match persist_pdf_import(&mut store, library, prepared) {
+        Ok(PdfImportOutcome::Imported {
+            parent_item,
+            attachment_item,
+            attachment,
+        }) => {
+            let parent_id = parent_item.id;
+            let attachment_item_id = attachment_item.id;
+            s.items.push(parent_item);
+            s.items.push(attachment_item);
+            s.child_links.push(ChildItemLink {
+                child_item_id: attachment_item_id,
+                parent_item_id: parent_id,
+                kind: studium_core::ChildItemKind::Attachment,
+            });
+            if let Some(collection_index) = s.selected_collection {
+                if let Some(collection) = s.collections.get(collection_index) {
+                    let _ = store.apply(studium_core::LibraryCommand::MoveItemToCollection {
+                        item_id: parent_id,
+                        collection_id: collection.id,
+                    });
+                }
+            }
+            s.selected = s
+                .items
+                .iter()
+                .position(|item| item.id == parent_id)
+                .unwrap_or(0);
+            s.refresh_graph_context();
+            s.status = format!("Imported '{title}' ({})", attachment.path);
+        }
+        Ok(PdfImportOutcome::Duplicate { .. }) => {
+            s.status = format!("Skipped duplicate PDF '{title}'");
+        }
+        Err(error) => {
+            s.status = format!("PDF import failed: {error}");
+        }
+    }
+    true
 }
 
 fn apply_identifier_lookup(s: &mut State, result: Result<ExternalWork, String>) -> bool {
@@ -4994,7 +5091,8 @@ fn setup(s: &mut State, waker: rune::Waker) {
     s.secondary_pdf_results.set_waker(waker.clone());
     s.pdf_search_results.set_waker(waker.clone());
     s.enrichment_results.set_waker(waker.clone());
-    s.identifier_lookup_results.set_waker(waker);
+    s.identifier_lookup_results.set_waker(waker.clone());
+    s.pdf_import_results.set_waker(waker);
 }
 
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
@@ -5003,6 +5101,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let search = s.pdf_search_results.take();
     let enrichment = s.enrichment_results.take();
     let identifier_lookup = s.identifier_lookup_results.take();
+    let pdf_import = s.pdf_import_results.take();
     let mut changed = false;
     if let Some(result) = primary {
         changed |= apply_pdf_result(s, result, ReaderPane::Primary);
@@ -5018,6 +5117,9 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     if let Some(result) = identifier_lookup {
         changed |= apply_identifier_lookup(s, result);
+    }
+    if let Some(result) = pdf_import {
+        changed |= apply_pdf_import(s, result);
     }
     if changed {
         tx.instant();
@@ -6313,5 +6415,46 @@ second"
         let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
         rt.frame(0.0);
         assert!(rt.find("reader-text-note").is_some());
+    }
+    #[test]
+    fn pdf_import_result_creates_hierarchical_indexed_items() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-pdf/tests/fixtures/text.pdf");
+        if !fixture.exists() || std::env::var("STUDIUM_PDFIUM_LIBRARY").is_err() {
+            return;
+        }
+        let (path, _) = isolated_test_state("pdf-import");
+        let mut state = State::with_db(&path);
+        let prepared = prepare_pdf_import(&fixture).unwrap();
+        assert!(apply_pdf_import(&mut state, Ok(prepared)));
+        assert_eq!(state.items.len(), 2);
+        assert!(state.child_links.iter().any(|link| {
+            link.kind == studium_core::ChildItemKind::Attachment
+                && link.parent_item_id == state.items[0].id
+                && link.child_item_id == state.items[1].id
+        }));
+        let store = Store::open(&path).unwrap();
+        assert!(
+            store
+                .search("memory safety", 10)
+                .unwrap()
+                .iter()
+                .any(|item| item.id == state.items[0].id)
+        );
+        assert!(apply_pdf_import(
+            &mut state,
+            Ok(prepare_pdf_import(&fixture).unwrap())
+        ));
+        assert!(state.status.contains("duplicate"));
+        assert_eq!(state.items.len(), 2);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn import_pdf_control_is_structurally_present() {
+        let state = State::default();
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("import-pdf").is_some());
     }
 }

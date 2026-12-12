@@ -4,6 +4,7 @@ members = [
     "crates/studium-core",
     "crates/studium-store",
     "crates/studium-formats",
+    "crates/studium-import",
     "crates/studium-cite",
     "crates/studium-pdf",
     "crates/studium-graph",
@@ -28,6 +29,7 @@ rust-version = "1.100"
 studium-core = { path = "crates/studium-core" }
 studium-store = { path = "crates/studium-store" }
 studium-formats = { path = "crates/studium-formats" }
+studium-import = { path = "crates/studium-import" }
 studium-cite = { path = "crates/studium-cite" }
 studium-pdf = { path = "crates/studium-pdf" }
 studium-graph = { path = "crates/studium-graph" }

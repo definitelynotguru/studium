@@ -4089,6 +4089,7 @@ dependencies = [
  "serde_json",
  "studium-core",
  "studium-graph",
+ "studium-import",
  "studium-pdf",
  "studium-store",
 ]
@@ -4115,7 +4116,7 @@ dependencies = [
  "studium-core",
  "studium-formats",
  "studium-graph",
- "studium-pdf",
+ "studium-import",
  "studium-store",
  "thiserror 2.0.21",
  "tiny_http",
@@ -4154,6 +4155,17 @@ dependencies = [
  "thiserror 2.0.21",
  "ureq",
  "uuid",
+]
+
+[[package]]
+name = "studium-import"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "studium-core",
+ "studium-pdf",
+ "studium-store",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

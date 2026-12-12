@@ -199,6 +199,19 @@ impl Store {
                 self.upsert_workspace(&workspace)?;
                 Ok(LibraryEvent::WorkspaceUpdated { workspace_id })
             }
+            LibraryCommand::CreateAttachment {
+                parent_item,
+                attachment_item,
+                attachment,
+            } => {
+                let item_id = attachment_item.id;
+                let library_id = attachment_item.library_id;
+                self.create_attachment(&parent_item, &attachment_item, &attachment)?;
+                Ok(LibraryEvent::ItemCreated {
+                    item_id,
+                    library_id,
+                })
+            }
             LibraryCommand::CreateNote { item, note } => {
                 let item_id = note.item_id;
                 self.create_note(&item, &note)?;
@@ -800,8 +813,49 @@ impl Store {
         Ok(items)
     }
 
+    pub fn create_attachment(
+        &mut self,
+        parent_item: &Item,
+        attachment_item: &Item,
+        attachment: &Attachment,
+    ) -> Result<()> {
+        parent_item.validate()?;
+        attachment_item.validate()?;
+        if attachment_item.id != attachment.item_id {
+            return Err(studium_core::Error::invalid(
+                "attachment",
+                "backing item does not match attachment item",
+            )
+            .into());
+        }
+        if attachment_item.kind != ItemKind::Attachment {
+            return Err(studium_core::Error::invalid(
+                "attachment",
+                "backing item must have attachment kind",
+            )
+            .into());
+        }
+        if attachment.parent_item_id != Some(parent_item.id) {
+            return Err(studium_core::Error::invalid(
+                "attachment",
+                "attachment does not point at its parent item",
+            )
+            .into());
+        }
+        let tx = self.conn.transaction()?;
+        Self::upsert_item_tx(&tx, parent_item)?;
+        Self::upsert_item_tx(&tx, attachment_item)?;
+        Self::upsert_attachment_tx(&tx, attachment)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn add_attachment(&self, attachment: &Attachment) -> Result<()> {
-        self.conn.execute(
+        Self::upsert_attachment_tx(&self.conn, attachment)
+    }
+
+    fn upsert_attachment_tx(tx: &Connection, attachment: &Attachment) -> Result<()> {
+        tx.execute(
             "INSERT INTO attachments (id, item_id, parent_item_id, link_mode, content_type, path, content_hash, title)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET

@@ -21,7 +21,7 @@ use studium_graph::{
     KnowledgeGraph, OpenAlexClient, enrich_item_metadata, item_from_external_work,
     work_by_identifier,
 };
-use studium_pdf::{PdfEngine, PdfiumEngine};
+use studium_import::{PdfImportOutcome, persist_pdf_import, prepare_pdf_import};
 use studium_store::Store;
 use walkdir::WalkDir;
 
@@ -1200,6 +1200,14 @@ fn import_path(
                 continue;
             }
         };
+        if extension == "pdf" {
+            let prepared = prepare_pdf_import(&file)?;
+            match persist_pdf_import(store, library, prepared)? {
+                PdfImportOutcome::Imported { .. } => imported += 1,
+                PdfImportOutcome::Duplicate { .. } => duplicates += 1,
+            }
+            continue;
+        }
         let hash = sha256_file(&file)?;
         if store.attachment_by_hash(&hash)?.is_some() {
             duplicates += 1;
@@ -1207,11 +1215,6 @@ fn import_path(
         }
         let mut item = Item::new(library, ItemKind::Document);
         item.set_field("title", title_from_filename(&file))?;
-        if extension == "pdf" {
-            if let Some(text) = extract_pdf_text(&file) {
-                item.set_field("_fullText", text)?;
-            }
-        }
         store.upsert_item(&item)?;
         let mut attachment_item = Item::new(library, ItemKind::Attachment);
         attachment_item.set_field("title", item.title())?;
@@ -1404,27 +1407,6 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
-}
-
-fn extract_pdf_text(path: &Path) -> Option<String> {
-    const MAX_INDEXED_CHARS: usize = 2_000_000;
-
-    let mut engine = PdfiumEngine;
-    let page_count = engine.page_count(path).ok()?;
-    let mut text = String::new();
-    for page in 0..page_count {
-        if text.len() >= MAX_INDEXED_CHARS {
-            break;
-        }
-        if let Ok(page_text) = engine.extract_text(path, page) {
-            if !text.is_empty() {
-                text.push_str("\n\n");
-            }
-            text.push_str(&page_text);
-        }
-    }
-    text.truncate(MAX_INDEXED_CHARS);
-    (!text.trim().is_empty()).then_some(text)
 }
 
 fn title_from_filename(path: &Path) -> String {
