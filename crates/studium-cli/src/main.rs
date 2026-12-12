@@ -248,6 +248,11 @@ enum ItemCommands {
         /// Item ID
         item_id: String,
     },
+    /// Permanently delete a trashed item and its child backing items
+    Purge {
+        /// Item ID
+        item_id: String,
+    },
     /// List attachments associated with an item
     Attachments {
         /// Item ID
@@ -679,6 +684,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let item_id = ItemId::parse(&item_id)?;
                 store.apply(LibraryCommand::RestoreItem { item_id })?;
                 println!("restored\t{}", item_id);
+            }
+            ItemCommands::Purge { item_id } => {
+                let item_id = ItemId::parse(&item_id)?;
+                store.apply(LibraryCommand::DeleteItemPermanently { item_id })?;
+                println!("purged\t{}", item_id);
             }
             ItemCommands::Attachments { item_id } => {
                 for attachment in store.attachments_for_item(ItemId::parse(&item_id)?)? {

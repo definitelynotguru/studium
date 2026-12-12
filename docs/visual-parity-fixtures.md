@@ -37,6 +37,7 @@ Behavioral fixtures extending this baseline:
 - `detail-related` / `related-item-input` / `related-item-add` verify the related-items editor mounts in the details pane.
 - `export_library_writes_selected_format_without_child_rows` verifies shell export format selection and bibliographic-row filtering.
 - `related_items_add_and_remove_through_typed_commands` verifies bidirectional visibility/navigation plus typed add/remove persistence.
+- `permanent_delete_removes_parent_and_child_backing_items` verifies trash-scoped permanent deletion and backing-child cleanup.
 - `workspace_shell_renders_research_state` verifies research workspace questions, hypotheses, evidence cards, source-opening controls, removal controls, question/hypothesis creation inputs, enqueue controls, and queue state.
 - `workspace_editors_add_question_hypothesis_and_queue_entry` verifies shell-driven workspace editing and queue idempotence.
 - `workspace-new-name`/`workspace-create` verify native workspace creation controls.

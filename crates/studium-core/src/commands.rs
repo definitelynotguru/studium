@@ -84,6 +84,9 @@ pub enum LibraryCommand {
     RestoreItem {
         item_id: ItemId,
     },
+    DeleteItemPermanently {
+        item_id: ItemId,
+    },
     UpsertSavedSearch {
         search: SavedSearch,
     },
@@ -106,6 +109,9 @@ pub enum LibraryEvent {
         item_id: ItemId,
     },
     ItemRestored {
+        item_id: ItemId,
+    },
+    ItemDeletedPermanently {
         item_id: ItemId,
     },
     CollectionCreated {

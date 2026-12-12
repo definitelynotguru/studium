@@ -123,6 +123,15 @@ need_not "$trashed_search" "Memory safety" "trashed item search exclusion"
 $BIN --db "$DB" item restore "$item_id" >/dev/null
 restored_search=$($BIN --db "$DB" search memory)
 need "$restored_search" "Memory safety" "restored item search inclusion"
+purge_id=$($BIN --db "$DB" item create journalArticle --title "Purge me" | cut -f1)
+if $BIN --db "$DB" item purge "$purge_id" >/dev/null 2>&1; then
+  echo "[parity] FAIL active item could be permanently deleted" >&2
+  exit 1
+fi
+$BIN --db "$DB" item trash "$purge_id" >/dev/null
+$BIN --db "$DB" item purge "$purge_id" >/dev/null
+purged_search=$($BIN --db "$DB" search "Purge me" || true)
+need_not "$purged_search" "Purge me" "permanently deleted item search exclusion"
 
 if [[ -f "$ROOT/vendor/pdfium/linux-x64/lib/libpdfium.so" ]]; then
   step "PDF import, extraction, indexing, and duplicate detection"

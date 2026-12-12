@@ -274,6 +274,10 @@ impl Store {
                 self.upsert_item(&item)?;
                 Ok(LibraryEvent::ItemRestored { item_id })
             }
+            LibraryCommand::DeleteItemPermanently { item_id } => {
+                self.delete_item_permanently(item_id)?;
+                Ok(LibraryEvent::ItemDeletedPermanently { item_id })
+            }
         }
     }
 
@@ -468,6 +472,54 @@ impl Store {
             modified_at,
             deleted: deleted != 0,
         }))
+    }
+
+    /// Permanently delete a trashed item and every backing child item reachable through
+    /// attachment, note and annotation parentage. Attachment files are intentionally left in
+    /// place because imported paths may refer to user-owned source documents rather than
+    /// library-managed storage copies.
+    pub fn delete_item_permanently(&mut self, item_id: ItemId) -> Result<()> {
+        let Some(item) = self.item(item_id)? else {
+            return Err(studium_core::Error::invalid("item", "item does not exist").into());
+        };
+        if !item.deleted {
+            return Err(studium_core::Error::invalid(
+                "item",
+                "only trashed items can be deleted permanently",
+            )
+            .into());
+        }
+        let mut descendants = vec![item_id];
+        let mut index = 0;
+        while index < descendants.len() {
+            let current = descendants[index];
+            index += 1;
+            let mut stmt = self.conn.prepare(
+                "SELECT item_id FROM attachments WHERE parent_item_id = ?1
+                 UNION
+                 SELECT item_id FROM notes WHERE parent_item_id = ?1
+                 UNION
+                 SELECT item_id FROM annotations WHERE attachment_item_id = ?1",
+            )?;
+            let rows =
+                stmt.query_map(params![current.to_string()], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                let child = ItemId::parse(&row?)?;
+                if !descendants.contains(&child) {
+                    descendants.push(child);
+                }
+            }
+        }
+        let tx = self.conn.transaction()?;
+        for id in &descendants {
+            tx.execute(
+                "DELETE FROM item_search WHERE item_id = ?1",
+                params![id.to_string()],
+            )?;
+            tx.execute("DELETE FROM items WHERE id = ?1", params![id.to_string()])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn search(&self, text: &str, limit: u32) -> Result<Vec<Item>> {
@@ -2056,6 +2108,45 @@ mod tests {
         let collections = store.list_collections(library).unwrap();
         assert_eq!(collections.len(), 1);
         assert!(collections[0].item_ids.contains(&parent.id));
+    }
+
+    #[test]
+    fn permanent_delete_requires_trash_and_removes_child_backing_items() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("test").unwrap();
+        let mut parent = Item::new(library, ItemKind::JournalArticle);
+        parent.set_field("title", "Purgeable root").unwrap();
+        store
+            .apply(LibraryCommand::CreateItem {
+                item: parent.clone(),
+            })
+            .unwrap();
+        let mut note_item = Item::new(library, ItemKind::Note);
+        note_item.set_field("title", "Purge child").unwrap();
+        let note = studium_core::Note {
+            id: studium_core::NoteId::new(),
+            item_id: note_item.id,
+            parent_item_id: Some(parent.id),
+            title: "Purge child".into(),
+            html: "<p>Child</p>".into(),
+            plain_text: "Child".into(),
+        };
+        store
+            .apply(LibraryCommand::CreateNote {
+                item: note_item.clone(),
+                note,
+            })
+            .unwrap();
+        assert!(store.delete_item_permanently(parent.id).is_err());
+        store
+            .apply(LibraryCommand::TrashItem { item_id: parent.id })
+            .unwrap();
+        store
+            .apply(LibraryCommand::DeleteItemPermanently { item_id: parent.id })
+            .unwrap();
+        assert!(store.item(parent.id).unwrap().is_none());
+        assert!(store.item(note_item.id).unwrap().is_none());
+        assert!(store.search("Purgeable", 10).unwrap().is_empty());
     }
 
     #[test]

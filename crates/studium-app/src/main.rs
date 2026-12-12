@@ -1284,6 +1284,52 @@ fn trash_selected_item(s: &mut State) {
     }
 }
 
+fn descendant_item_ids(links: &[ChildItemLink], root: ItemId) -> BTreeSet<ItemId> {
+    let mut descendants = BTreeSet::from([root]);
+    let mut frontier = vec![root];
+    while let Some(parent) = frontier.pop() {
+        for link in links.iter().filter(|link| link.parent_item_id == parent) {
+            if descendants.insert(link.child_item_id) {
+                frontier.push(link.child_item_id);
+            }
+        }
+    }
+    descendants
+}
+
+fn delete_selected_item_permanently(s: &mut State) {
+    if s.special_view != Some(LibrarySpecialView::Trash) {
+        s.status = "Permanent deletion is only available in Trash".to_owned();
+        return;
+    }
+    let Some(item) = s.items.get(s.selected).cloned() else {
+        return;
+    };
+    if !item.deleted {
+        s.status = "Only trashed items can be deleted permanently".to_owned();
+        return;
+    }
+    let descendants = descendant_item_ids(&s.child_links, item.id);
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        return;
+    };
+    if store
+        .apply(studium_core::LibraryCommand::DeleteItemPermanently { item_id: item.id })
+        .is_err()
+    {
+        s.status = "Could not permanently delete item".to_owned();
+        return;
+    }
+    s.items.retain(|item| !descendants.contains(&item.id));
+    s.child_links
+        .retain(|link| !descendants.contains(&link.child_item_id));
+    s.note_texts.retain(|id, _| !descendants.contains(id));
+    s.selected = 0;
+    s.reader = None;
+    s.refresh_graph_context();
+    s.status = format!("Permanently deleted {} item(s)", descendants.len());
+}
+
 fn restore_selected_item(s: &mut State) {
     let Some(item_index) = s
         .items
@@ -1549,6 +1595,18 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             .on_press(|s: &mut State| trash_selected_item(s))
     };
 
+    let purge_button = row()
+        .key("purge-selected")
+        .role("button")
+        .label("Permanently delete selected item")
+        .h(32.0)
+        .px(10.0)
+        .center()
+        .radius(radius::SM)
+        .fill(Color::srgb(0x7f1d1d))
+        .child(text("Delete").font(type_::LABEL).color(Color::WHITE))
+        .on_press(|s: &mut State| delete_selected_item_permanently(s));
+
     let read_button = row()
         .key("read-selected")
         .role("button")
@@ -1562,7 +1620,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(text("Read").font(type_::LABEL).color(Color::WHITE))
         .on_press(open_selected_reader);
 
-    let toolbar = row()
+    let mut toolbar = row()
         .key("toolbar")
         .w_full()
         .h(52.0)
@@ -1587,6 +1645,9 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(new_note_button)
         .child(trash_button)
         .child(read_button);
+    if s.special_view == Some(LibrarySpecialView::Trash) {
+        toolbar = toolbar.child(purge_button);
+    }
 
     let mut collections = col()
         .key("collections")
@@ -7277,5 +7338,62 @@ second"
         assert!(rt.find("detail-related").is_some());
         assert!(rt.find("related-item-input").is_some());
         assert!(rt.find("related-item-add").is_some());
+    }
+    #[test]
+    fn permanent_delete_removes_parent_and_child_backing_items() {
+        let (path, _) = isolated_test_state("permanent-delete");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut parent = Item::new(library, ItemKind::JournalArticle);
+        parent.set_field("title", "Purge parent").unwrap();
+        parent.deleted = true;
+        let mut note_item = Item::new(library, ItemKind::Note);
+        note_item.set_field("title", "Purge child").unwrap();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&parent).unwrap();
+            store
+                .apply(studium_core::LibraryCommand::CreateNote {
+                    item: note_item.clone(),
+                    note: Note {
+                        id: studium_core::NoteId::new(),
+                        item_id: note_item.id,
+                        parent_item_id: Some(parent.id),
+                        title: "Purge child".into(),
+                        html: "<p>Child</p>".into(),
+                        plain_text: "Child".into(),
+                    },
+                })
+                .unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.special_view = Some(LibrarySpecialView::Trash);
+        state.selected = state
+            .items
+            .iter()
+            .position(|item| item.id == parent.id)
+            .unwrap();
+        delete_selected_item_permanently(&mut state);
+        assert!(state.items.iter().all(|item| item.id != parent.id));
+        assert!(state.items.iter().all(|item| item.id != note_item.id));
+        assert!(state.status.contains("Permanently deleted 2 item"));
+        let store = Store::open(&path).unwrap();
+        assert!(store.item(parent.id).unwrap().is_none());
+        assert!(store.item(note_item.id).unwrap().is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn permanent_delete_control_is_trash_scoped() {
+        let mut rt = Runtime::new(State::default(), view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("purge-selected").is_none());
+        let mut state = State::default();
+        state.special_view = Some(LibrarySpecialView::Trash);
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("purge-selected").is_some());
     }
 }
