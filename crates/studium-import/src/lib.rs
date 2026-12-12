@@ -529,13 +529,47 @@ pub fn item_from_webpage_metadata(
     Ok(item)
 }
 
-/// Fetch a webpage and extract its bibliographic metadata.
-pub fn fetch_webpage_metadata(url: &str) -> Result<WebpageMetadata, ImportError> {
+/// Fetch a webpage, returning its raw body alongside extracted bibliographic metadata.
+pub fn fetch_webpage(url: &str) -> Result<(String, WebpageMetadata), ImportError> {
     let body = ureq::get(url)
         .call()
         .map_err(|error| ImportError::Fetch(error.to_string()))?
         .into_body()
         .read_to_string()
         .map_err(|error| ImportError::Fetch(error.to_string()))?;
-    Ok(extract_webpage_metadata(&body))
+    let meta = extract_webpage_metadata(&body);
+    Ok((body, meta))
+}
+
+/// Fetch a webpage and extract its bibliographic metadata.
+pub fn fetch_webpage_metadata(url: &str) -> Result<WebpageMetadata, ImportError> {
+    fetch_webpage(url).map(|(_, meta)| meta)
+}
+
+/// Persist a webpage snapshot HTML file as an attachment beneath a bibliographic item.
+pub fn persist_snapshot_attachment(
+    store: &mut Store,
+    parent_item: &Item,
+    path: &Path,
+    title: &str,
+) -> Result<(Item, Attachment), ImportError> {
+    let mut attachment_item = Item::new(parent_item.library_id, ItemKind::Attachment);
+    attachment_item.set_field("title", title.to_string())?;
+    let hash = sha256_file(path).ok();
+    let attachment = Attachment {
+        id: AttachmentId::new(),
+        item_id: attachment_item.id,
+        parent_item_id: Some(parent_item.id),
+        link_mode: AttachmentLinkMode::LinkedFile,
+        content_type: "text/html".to_owned(),
+        path: path.to_string_lossy().into_owned(),
+        content_hash: hash,
+        title: title.to_owned(),
+    };
+    store.apply(LibraryCommand::CreateAttachment {
+        parent_item: parent_item.clone(),
+        attachment_item: attachment_item.clone(),
+        attachment: attachment.clone(),
+    })?;
+    Ok((attachment_item, attachment))
 }

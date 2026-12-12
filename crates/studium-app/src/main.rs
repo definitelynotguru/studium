@@ -210,6 +210,7 @@ struct State {
                 String,
                 studium_import::WebpageMetadata,
                 Option<PreparedPdfImport>,
+                Option<PathBuf>,
             ),
             String,
         >,
@@ -6850,13 +6851,19 @@ fn request_identifier_lookup(s: &mut State) {
         let db_path = s.db_path.clone();
         s.webpage_import_results
             .request(identifier.clone(), move |url| {
-                let meta = studium_import::fetch_webpage_metadata(&url)
-                    .map_err(|error| error.to_string())?;
+                let (body, meta) =
+                    studium_import::fetch_webpage(&url).map_err(|error| error.to_string())?;
+                let files_dir = db_path
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .join("files");
+                let snapshot_target =
+                    files_dir.join(format!("snapshot-{}.html", uuid::Uuid::now_v7()));
+                let snapshot = std::fs::create_dir_all(&files_dir)
+                    .and_then(|()| std::fs::write(&snapshot_target, body.as_bytes()))
+                    .ok()
+                    .map(|()| snapshot_target);
                 let pdf = meta.pdf_url.as_ref().and_then(|pdf_url| {
-                    let files_dir = db_path
-                        .parent()
-                        .unwrap_or_else(|| std::path::Path::new("."))
-                        .join("files");
                     let target = files_dir.join(format!("web-{}.pdf", uuid::Uuid::now_v7()));
                     if pdf_url.starts_with("http") {
                         studium_import::download_pdf(pdf_url, &target)
@@ -6866,7 +6873,7 @@ fn request_identifier_lookup(s: &mut State) {
                         None
                     }
                 });
-                Ok((url, meta, pdf))
+                Ok((url, meta, pdf, snapshot))
             });
         return;
     }
@@ -6884,11 +6891,12 @@ fn apply_webpage_import(
             String,
             studium_import::WebpageMetadata,
             Option<PreparedPdfImport>,
+            Option<PathBuf>,
         ),
         String,
     >,
 ) -> bool {
-    let (url, meta, prepared_pdf) = match result {
+    let (url, meta, prepared_pdf, snapshot_path) = match result {
         Ok(pair) => pair,
         Err(error) => {
             s.status = format!("Webpage import failed: {error}");
@@ -6943,6 +6951,25 @@ fn apply_webpage_import(
             }
         }
     }
+    let mut attached_snapshot = false;
+    if let Some(snapshot_path) = snapshot_path {
+        if let Ok(mut store) = Store::open(s.db_path.clone()) {
+            if let Ok((snapshot_item, _snapshot)) = studium_import::persist_snapshot_attachment(
+                &mut store,
+                &item,
+                &snapshot_path,
+                &format!("Snapshot of {title}"),
+            ) {
+                s.child_links.push(ChildItemLink {
+                    parent_item_id: item.id,
+                    child_item_id: snapshot_item.id,
+                    kind: studium_core::ChildItemKind::Attachment,
+                });
+                s.items.push(snapshot_item);
+                attached_snapshot = true;
+            }
+        }
+    }
     s.items.insert(0, item);
     s.selected = 0;
     s.selected_workspace = None;
@@ -6951,10 +6978,11 @@ fn apply_webpage_import(
     s.special_view = None;
     s.identifier_input = TextEdit::default();
     s.refresh_graph_context();
-    s.status = if attached_pdf {
-        format!("Imported '{title}' with its PDF")
-    } else {
-        format!("Imported '{title}' from webpage")
+    s.status = match (attached_pdf, attached_snapshot) {
+        (true, true) => format!("Imported '{title}' with PDF and snapshot"),
+        (true, false) => format!("Imported '{title}' with its PDF"),
+        (false, true) => format!("Imported '{title}' with a snapshot"),
+        (false, false) => format!("Imported '{title}' from webpage"),
     };
     true
 }
@@ -10989,6 +11017,61 @@ fn open_ebook_reader(s: &mut State, attachment: &Attachment, fallback_parent: It
     );
 }
 
+fn open_snapshot_reader(s: &mut State, attachment: &Attachment, fallback_parent: ItemId) {
+    let item_id = attachment.parent_item_id.unwrap_or(fallback_parent);
+    let attachment_item_id = attachment.item_id;
+    park_active_reader(s);
+    s.ebook = Some(EbookReaderState {
+        item_id,
+        attachment_item_id,
+        path: PathBuf::from(&attachment.path),
+        title: attachment.title.clone(),
+        sections: Vec::new(),
+        font_scale: 1.0,
+        loading: true,
+        error: None,
+        scroll_offset: Live::new(0.0),
+        scroll_max: Live::new(0.0),
+        scroll_fraction: 0.0,
+        search: TextEdit::default(),
+        search_matches: Vec::new(),
+        search_cursor: None,
+        pending_restore_fraction: Store::open(s.db_path.clone())
+            .ok()
+            .and_then(|store| {
+                store
+                    .ui_state(&format!("ebook.scroll.{attachment_item_id}"))
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|fraction| *fraction > 0.001),
+    });
+    let path = PathBuf::from(&attachment.path);
+    s.status = format!("Opening {}…", attachment.title);
+    s.ebook_results.request(
+        (path, item_id, attachment_item_id, attachment.title.clone()),
+        |(path, item_id, attachment_item_id, title)| {
+            let html = std::fs::read_to_string(&path)
+                .map_err(|error| format!("could not read snapshot: {error}"))?;
+            let text = studium_ebook::html_to_text(&html);
+            if text.trim().is_empty() {
+                return Err("snapshot contained no readable text".to_owned());
+            }
+            Ok((
+                item_id,
+                attachment_item_id,
+                title,
+                vec![studium_ebook::EpubSection {
+                    order: 0,
+                    href: "snapshot".to_owned(),
+                    text,
+                }],
+            ))
+        },
+    );
+}
+
 fn apply_ebook_result(
     s: &mut State,
     result: Result<(ItemId, ItemId, String, Vec<studium_ebook::EpubSection>), String>,
@@ -11121,6 +11204,13 @@ fn open_selected_reader(s: &mut State) {
         open_ebook_reader(s, attachment, item.id);
         return;
     }
+    if let Some(attachment) = attachments
+        .iter()
+        .find(|attachment| attachment.content_type == "text/html")
+    {
+        open_snapshot_reader(s, attachment, item.id);
+        return;
+    }
     s.status = "The selected item has no readable attachment".to_owned();
 }
 
@@ -11135,6 +11225,14 @@ fn open_attachment_row(s: &mut State, tx: &mut Tx, attachment: Attachment) {
     }
     if attachment.content_type == "application/pdf" {
         open_pdf_attachment_reader(
+            s,
+            &attachment,
+            attachment.parent_item_id.unwrap_or(attachment.item_id),
+        );
+        return;
+    }
+    if attachment.content_type == "text/html" && !attachment.path.starts_with("http") {
+        open_snapshot_reader(
             s,
             &attachment,
             attachment.parent_item_id.unwrap_or(attachment.item_id),
@@ -19493,7 +19591,7 @@ second"
         };
         assert!(apply_webpage_import(
             &mut state,
-            Ok(("https://example.com/paper".to_owned(), meta, None)),
+            Ok(("https://example.com/paper".to_owned(), meta, None, None)),
         ));
         assert_eq!(state.items.len(), 1, "import creates the item");
         assert_eq!(
@@ -19522,7 +19620,7 @@ second"
         };
         apply_webpage_import(
             &mut state,
-            Ok(("https://example.com/paper".to_owned(), meta2, None)),
+            Ok(("https://example.com/paper".to_owned(), meta2, None, None)),
         );
         assert_eq!(state.items.len(), 1, "duplicate urls do not re-import");
         assert!(state.status.contains("already in the library"));
@@ -19801,6 +19899,99 @@ second"
     }
 
     #[test]
+    fn webpage_import_archives_snapshots_and_reads_them() {
+        let (path, mut state) = isolated_test_state("webpage-snapshot");
+        let files_dir = path.parent().unwrap().join("files");
+        std::fs::create_dir_all(&files_dir).unwrap();
+        let snapshot_path = files_dir.join("snapshot-test.html");
+        std::fs::write(
+            &snapshot_path,
+            "<html><head><title>Ignored</title><style>body{}</style></head><body><h1>Archived headline</h1><p>First archived paragraph.</p><p>Second archived paragraph.</p><script>var x=1;</script></body></html>",
+        )
+        .unwrap();
+        let meta = studium_import::WebpageMetadata {
+            title: Some("Snapshotted page".into()),
+            ..Default::default()
+        };
+        assert!(apply_webpage_import(
+            &mut state,
+            Ok((
+                "https://example.com/snap".to_owned(),
+                meta,
+                None,
+                Some(snapshot_path.clone()),
+            )),
+        ));
+        assert!(
+            state.status.contains("snapshot"),
+            "status: {}",
+            state.status
+        );
+        let parent_id = state
+            .items
+            .iter()
+            .find(|item| item.kind == ItemKind::Webpage)
+            .expect("webpage item")
+            .id;
+        let snapshot_item_id = state
+            .items
+            .iter()
+            .find(|item| item.kind == ItemKind::Attachment)
+            .expect("snapshot attachment item")
+            .id;
+        {
+            let store = Store::open(&path).unwrap();
+            let attachments = store.attachments_for_item(parent_id).unwrap();
+            assert!(
+                attachments
+                    .iter()
+                    .any(|attachment| attachment.content_type == "text/html"),
+                "html snapshot attachment persists"
+            );
+        }
+
+        // the snapshot opens into the native reading surface
+        let attachment = studium_core::Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: snapshot_item_id,
+            parent_item_id: Some(parent_id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "text/html".to_owned(),
+            path: snapshot_path.to_string_lossy().into_owned(),
+            content_hash: None,
+            title: "Snapshot of page".to_owned(),
+        };
+        open_snapshot_reader(&mut state, &attachment, parent_id);
+        let html = std::fs::read_to_string(&snapshot_path).unwrap();
+        let text = studium_ebook::html_to_text(&html);
+        apply_ebook_result(
+            &mut state,
+            Ok((
+                parent_id,
+                snapshot_item_id,
+                "Snapshot of page".to_owned(),
+                vec![studium_ebook::EpubSection {
+                    order: 0,
+                    href: "snapshot".into(),
+                    text,
+                }],
+            )),
+        );
+        let ebook = state.ebook.as_ref().expect("snapshot reader mounted");
+        assert_eq!(ebook.sections.len(), 1);
+        assert!(
+            ebook.sections[0].text.contains("First archived paragraph."),
+            "readable text extracted"
+        );
+        assert!(
+            !ebook.sections[0].text.contains("var x=1"),
+            "script content stripped"
+        );
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&snapshot_path);
+    }
+
+    #[test]
     fn webpage_import_attaches_prepared_pdfs() {
         let (path, mut state) = isolated_test_state("webpage-pdf");
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -19816,7 +20007,12 @@ second"
         };
         assert!(apply_webpage_import(
             &mut state,
-            Ok(("https://example.com/wp".to_owned(), meta, Some(prepared))),
+            Ok((
+                "https://example.com/wp".to_owned(),
+                meta,
+                Some(prepared),
+                None
+            )),
         ));
         assert!(
             state.status.contains("with its PDF"),
