@@ -153,6 +153,19 @@ enum LibrarySortColumn {
     Modified,
 }
 
+impl LibrarySortColumn {
+    const ALL: [LibrarySortColumn; 8] = [
+        LibrarySortColumn::Title,
+        LibrarySortColumn::Creator,
+        LibrarySortColumn::Date,
+        LibrarySortColumn::Publication,
+        LibrarySortColumn::Doi,
+        LibrarySortColumn::Url,
+        LibrarySortColumn::Added,
+        LibrarySortColumn::Modified,
+    ];
+}
+
 #[derive(Clone)]
 struct EbookSelection {
     section_index: usize,
@@ -251,6 +264,7 @@ struct State {
     collection_menu: Option<CollectionContextMenu>,
     open_menu: Option<&'static str>,
     extra_columns: BTreeSet<LibrarySortColumn>,
+    column_order: Vec<LibrarySortColumn>,
     column_picker_open: bool,
     /// None follows the system theme; Some(true) forces dark, Some(false) light.
     theme_override: Option<bool>,
@@ -887,6 +901,23 @@ impl State {
                         .collect::<BTreeSet<LibrarySortColumn>>()
                 })
                 .unwrap_or_default(),
+            column_order: Store::open(db)
+                .ok()
+                .and_then(|store| store.ui_state("library.column-order").ok().flatten())
+                .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
+                .map(|names| {
+                    let mut order = names
+                        .iter()
+                        .filter_map(|name| column_from_name(name))
+                        .collect::<Vec<LibrarySortColumn>>();
+                    for column in LibrarySortColumn::ALL {
+                        if !order.contains(&column) {
+                            order.push(column);
+                        }
+                    }
+                    order
+                })
+                .unwrap_or_else(|| LibrarySortColumn::ALL.to_vec()),
             column_picker_open: false,
             theme_override: Store::open(db)
                 .ok()
@@ -3923,6 +3954,54 @@ fn persist_extra_columns(s: &State) {
     }
 }
 
+/// Columns in display order: the persisted ordering filtered to visible columns
+/// (the four core columns always show; optional ones need enabling).
+fn visible_column_order(s: &State) -> Vec<LibrarySortColumn> {
+    s.column_order
+        .iter()
+        .copied()
+        .filter(|column| {
+            matches!(
+                column,
+                LibrarySortColumn::Title
+                    | LibrarySortColumn::Creator
+                    | LibrarySortColumn::Date
+                    | LibrarySortColumn::Publication
+            ) || s.extra_columns.contains(column)
+        })
+        .collect()
+}
+
+fn persist_column_order(s: &State) {
+    let names: Vec<String> = s
+        .column_order
+        .iter()
+        .map(|column| column_name(*column).to_owned())
+        .collect();
+    if let Ok(store) = Store::open(s.db_path.clone()) {
+        if let Ok(json) = serde_json::to_string(&names) {
+            let _ = store.set_ui_state("library.column-order", &json);
+        }
+    }
+}
+
+/// Move a dragged column before the target column in the display order.
+fn reorder_column(s: &mut State, dragged: LibrarySortColumn, target: LibrarySortColumn) {
+    if dragged == target {
+        return;
+    }
+    let Some(from) = s.column_order.iter().position(|column| *column == dragged) else {
+        return;
+    };
+    s.column_order.remove(from);
+    let Some(to) = s.column_order.iter().position(|column| *column == target) else {
+        return;
+    };
+    s.column_order.insert(to, dragged);
+    persist_column_order(s);
+    s.status = format!("Moved {} column", column_name(dragged));
+}
+
 fn toggle_extra_column(s: &mut State, column: LibrarySortColumn) {
     if !s.extra_columns.remove(&column) {
         s.extra_columns.insert(column);
@@ -4001,6 +4080,13 @@ fn item_sort_button(
         .h_full()
         .center_y()
         .on_press(move |s: &mut State| toggle_item_sort(s, column))
+        .drag_payload(column)
+        .accepts_payload(move |_s: &State, payload| payload.is::<LibrarySortColumn>())
+        .on_payload_drop(move |s: &mut State, payload, _point, _| {
+            if let Some(dragged) = payload.downcast_ref::<LibrarySortColumn>() {
+                reorder_column(s, *dragged, column);
+            }
+        })
         .child(text(label).font(type_::LABEL).color(color));
     if let Some(width) = grow_width {
         button.w(width)
@@ -4153,76 +4239,72 @@ fn library_row_view(
     }
     let (badge_color_hex, badge_letter) = kind_badge(&item.kind);
     let badge_color = parse_hex_color(badge_color_hex).unwrap_or(t.text_secondary);
-    let mut row_content = row_content
-        .child(
-            row()
-                .key(format!("item-kind-badge-{item_index}"))
-                .w(16.0)
-                .h(16.0)
-                .center()
-                .radius(radius::SM)
-                .fill(badge_color.alpha(0.85))
-                .child(text(badge_letter).font(type_::LABEL).color(Color::WHITE)),
-        )
-        .child(
-            text(title)
-                .font(type_::BODY)
-                .color(t.text)
-                .grow(1.0)
-                .truncate(),
-        )
-        .child(
-            text(creators)
-                .font(type_::BODY)
-                .color(t.text_secondary)
-                .w(180.0)
-                .truncate(),
-        )
-        .child(text(date).font(type_::BODY).color(t.text_secondary).w(72.0))
-        .child(
-            text(publication)
-                .font(type_::BODY)
-                .color(t.text_secondary)
-                .w(160.0)
-                .truncate(),
-        );
-    let field_cell = |row_content: El, field: &str, width: f32| {
+    let mut row_content = row_content.child(
+        row()
+            .key(format!("item-kind-badge-{item_index}"))
+            .w(16.0)
+            .h(16.0)
+            .center()
+            .radius(radius::SM)
+            .fill(badge_color.alpha(0.85))
+            .child(text(badge_letter).font(type_::LABEL).color(Color::WHITE)),
+    );
+    let field_text = |field: &str, width: f32| {
         let value = item
             .fields
             .get(field)
             .map(|value| value.as_text().chars().take(40).collect::<String>())
             .unwrap_or_default();
-        row_content.child(
-            text(value)
-                .font(type_::BODY)
-                .color(t.text_secondary)
-                .w(width)
-                .truncate(),
-        )
+        text(value)
+            .font(type_::BODY)
+            .color(t.text_secondary)
+            .w(width)
+            .truncate()
     };
-    if s.extra_columns.contains(&LibrarySortColumn::Doi) {
-        row_content = field_cell(row_content, "doi", 120.0);
-    }
-    if s.extra_columns.contains(&LibrarySortColumn::Url) {
-        row_content = field_cell(row_content, "url", 150.0);
-    }
-    if s.extra_columns.contains(&LibrarySortColumn::Added) {
-        let added = item.created_at.chars().take(10).collect::<String>();
-        row_content = row_content.child(
-            text(added)
-                .font(type_::BODY)
-                .color(t.text_secondary)
-                .w(96.0),
-        );
-    }
-    if s.extra_columns.contains(&LibrarySortColumn::Modified) {
-        let modified = item.modified_at.chars().take(10).collect::<String>();
-        row_content = row_content.child(
-            text(modified)
-                .font(type_::BODY)
-                .color(t.text_secondary)
-                .w(96.0),
-        );
+    for column in visible_column_order(s) {
+        row_content = match column {
+            LibrarySortColumn::Title => row_content.child(
+                text(title.clone())
+                    .font(type_::BODY)
+                    .color(t.text)
+                    .grow(1.0)
+                    .truncate(),
+            ),
+            LibrarySortColumn::Creator => row_content.child(
+                text(creators.clone())
+                    .font(type_::BODY)
+                    .color(t.text_secondary)
+                    .w(180.0)
+                    .truncate(),
+            ),
+            LibrarySortColumn::Date => row_content.child(
+                text(date.clone())
+                    .font(type_::BODY)
+                    .color(t.text_secondary)
+                    .w(72.0),
+            ),
+            LibrarySortColumn::Publication => row_content.child(
+                text(publication.clone())
+                    .font(type_::BODY)
+                    .color(t.text_secondary)
+                    .w(160.0)
+                    .truncate(),
+            ),
+            LibrarySortColumn::Doi => row_content.child(field_text("doi", 120.0)),
+            LibrarySortColumn::Url => row_content.child(field_text("url", 150.0)),
+            LibrarySortColumn::Added => row_content.child(
+                text(item.created_at.chars().take(10).collect::<String>())
+                    .font(type_::BODY)
+                    .color(t.text_secondary)
+                    .w(96.0),
+            ),
+            LibrarySortColumn::Modified => row_content.child(
+                text(item.modified_at.chars().take(10).collect::<String>())
+                    .font(type_::BODY)
+                    .color(t.text_secondary)
+                    .w(96.0),
+            ),
+        };
     }
     row_content
 }
@@ -5800,7 +5882,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
 
-    let header = row()
+    let mut header = row()
         .key("item-header")
         .w_full()
         .h(28.0)
@@ -5810,67 +5892,27 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(t.card)
         .on_secondary_press(|s: &mut State, _, _| {
             s.column_picker_open = !s.column_picker_open;
-        })
-        .child(item_sort_button(
-            "sort-title",
-            "Title",
-            LibrarySortColumn::Title,
+        });
+    for column in visible_column_order(s) {
+        let (key, label, width) = match column {
+            LibrarySortColumn::Title => ("sort-title", "Title", None),
+            LibrarySortColumn::Creator => ("sort-creator", "Creator", Some(180.0)),
+            LibrarySortColumn::Date => ("sort-date", "Date", Some(72.0)),
+            LibrarySortColumn::Publication => ("sort-publication", "Publication", Some(160.0)),
+            LibrarySortColumn::Doi => ("sort-doi", "DOI", Some(120.0)),
+            LibrarySortColumn::Url => ("sort-url", "URL", Some(150.0)),
+            LibrarySortColumn::Added => ("sort-added", "Added", Some(96.0)),
+            LibrarySortColumn::Modified => ("sort-modified", "Modified", Some(96.0)),
+        };
+        header = header.child(item_sort_button(
+            key,
+            label,
+            column,
             s.sort_column,
             s.sort_ascending,
             t.text_secondary,
-            None,
-        ))
-        .child(item_sort_button(
-            "sort-creator",
-            "Creator",
-            LibrarySortColumn::Creator,
-            s.sort_column,
-            s.sort_ascending,
-            t.text_secondary,
-            Some(180.0),
-        ))
-        .child(item_sort_button(
-            "sort-date",
-            "Date",
-            LibrarySortColumn::Date,
-            s.sort_column,
-            s.sort_ascending,
-            t.text_secondary,
-            Some(72.0),
-        ))
-        .child(item_sort_button(
-            "sort-publication",
-            "Publication",
-            LibrarySortColumn::Publication,
-            s.sort_column,
-            s.sort_ascending,
-            t.text_secondary,
-            Some(160.0),
+            width,
         ));
-    let optional_headers: [(LibrarySortColumn, &str, &str, f32); 4] = [
-        (LibrarySortColumn::Doi, "sort-doi", "DOI", 120.0),
-        (LibrarySortColumn::Url, "sort-url", "URL", 150.0),
-        (LibrarySortColumn::Added, "sort-added", "Added", 96.0),
-        (
-            LibrarySortColumn::Modified,
-            "sort-modified",
-            "Modified",
-            96.0,
-        ),
-    ];
-    let mut header = header;
-    for (column, key, label, width) in optional_headers {
-        if s.extra_columns.contains(&column) {
-            header = header.child(item_sort_button(
-                key,
-                label,
-                column,
-                s.sort_column,
-                s.sort_ascending,
-                t.text_secondary,
-                Some(width),
-            ));
-        }
     }
 
     let row_count = visible_rows.len();
@@ -21757,6 +21799,58 @@ second"
         });
         rt.frame(0.1);
         assert!(rt.find_by_role("button", "Move 2 items to trash").is_ok());
+    }
+
+    #[test]
+    fn column_reordering_moves_and_persists_display_order() {
+        let (path, mut state) = isolated_test_state("column-reorder");
+        assert_eq!(
+            visible_column_order(&state),
+            vec![
+                LibrarySortColumn::Title,
+                LibrarySortColumn::Creator,
+                LibrarySortColumn::Date,
+                LibrarySortColumn::Publication,
+            ],
+            "default order shows the four core columns"
+        );
+        // drag Date before Creator
+        reorder_column(
+            &mut state,
+            LibrarySortColumn::Date,
+            LibrarySortColumn::Creator,
+        );
+        assert_eq!(state.status, "Moved date column");
+        assert_eq!(
+            visible_column_order(&state)[..3],
+            [
+                LibrarySortColumn::Title,
+                LibrarySortColumn::Date,
+                LibrarySortColumn::Creator,
+            ],
+            "dragged column lands before the target"
+        );
+        // enabled extras join the ordering where they sit in the full order
+        state.extra_columns.insert(LibrarySortColumn::Doi);
+        reorder_column(&mut state, LibrarySortColumn::Doi, LibrarySortColumn::Title);
+        assert_eq!(
+            visible_column_order(&state)[0],
+            LibrarySortColumn::Doi,
+            "extras reorder too once visible"
+        );
+        // persistence round-trips through ui_state
+        let store = Store::open(&path).unwrap();
+        let json = store.ui_state("library.column-order").unwrap().unwrap();
+        let names: Vec<String> = serde_json::from_str(&json).unwrap();
+        assert_eq!(names[0], "doi", "order persists as column names");
+        // hidden extras stay out of the visible order even when ordered first
+        state.extra_columns.remove(&LibrarySortColumn::Doi);
+        assert_ne!(
+            visible_column_order(&state)[0],
+            LibrarySortColumn::Doi,
+            "hidden columns never render"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
