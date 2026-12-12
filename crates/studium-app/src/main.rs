@@ -1437,28 +1437,64 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
             let mut comment_row = row().key("ebook-comment-slot").h(0.0);
             if let Some(annotation_id) = overlapping {
                 if let Some(edit) = s.annotation_comments.get(&annotation_id) {
-                    comment_row = row().key("ebook-comment-row").h(28.0).child(
-                        text_input(edit, type_::BODY)
-                            .key("ebook-annotation-comment")
-                            .label("Highlight comment")
-                            .placeholder("Comment on this highlight", t.text_secondary)
-                            .single_line()
-                            .color(t.text)
-                            .w(170.0)
-                            .h(28.0)
-                            .px(8.0)
-                            .radius(radius::SM)
-                            .fill(t.card)
-                            .border(1.0, t.card_border)
-                            .on_edit(move |s: &mut State| {
-                                s.annotation_comments
-                                    .entry(annotation_id)
-                                    .or_insert_with(|| TextEdit::new(""))
-                            })
-                            .on_input_change(move |s: &mut State, _| {
-                                persist_ebook_annotation_comment(s, annotation_id)
-                            }),
-                    );
+                    let mut swatches = row().key("ebook-comment-colors").gap(4.0).center_y();
+                    let current = s
+                        .ebook
+                        .as_ref()
+                        .and_then(|ebook| ebook.annotations.iter().find(|a| a.id == annotation_id))
+                        .map(|a| a.color.clone())
+                        .unwrap_or_default();
+                    for (color_name, color_value) in [
+                        ("yellow", "#ffd400"),
+                        ("blue", "#2ea8ff"),
+                        ("green", "#5fb236"),
+                        ("red", "#e5484d"),
+                        ("purple", "#a28ae5"),
+                    ] {
+                        let selected = current.eq_ignore_ascii_case(color_value);
+                        swatches = swatches.child(
+                            el().key(format!("ebook-highlight-color-{color_name}"))
+                                .role("button")
+                                .label(format!("Set highlight color {color_name}"))
+                                .size(16.0, 16.0)
+                                .radius(8.0)
+                                .fill(Color::srgb(
+                                    u32::from_str_radix(color_value.trim_start_matches('#'), 16)
+                                        .unwrap(),
+                                ))
+                                .border(if selected { 2.0 } else { 1.0 }, t.card_border)
+                                .on_press(move |s: &mut State| {
+                                    set_ebook_annotation_color(s, annotation_id, color_value)
+                                }),
+                        );
+                    }
+                    comment_row = row()
+                        .key("ebook-comment-row")
+                        .h(28.0)
+                        .center_y()
+                        .child(swatches)
+                        .child(
+                            text_input(edit, type_::BODY)
+                                .key("ebook-annotation-comment")
+                                .label("Highlight comment")
+                                .placeholder("Comment on this highlight", t.text_secondary)
+                                .single_line()
+                                .color(t.text)
+                                .w(170.0)
+                                .h(28.0)
+                                .px(8.0)
+                                .radius(radius::SM)
+                                .fill(t.card)
+                                .border(1.0, t.card_border)
+                                .on_edit(move |s: &mut State| {
+                                    s.annotation_comments
+                                        .entry(annotation_id)
+                                        .or_insert_with(|| TextEdit::new(""))
+                                })
+                                .on_input_change(move |s: &mut State, _| {
+                                    persist_ebook_annotation_comment(s, annotation_id)
+                                }),
+                        );
                 }
             }
             comment_row
@@ -15176,6 +15212,27 @@ fn persist_ebook_annotation_comment(s: &mut State, annotation_id: ItemId) {
     s.status = "Highlight comment saved".to_owned();
 }
 
+fn set_ebook_annotation_color(s: &mut State, annotation_id: ItemId, color: &'static str) {
+    let mut changed = None;
+    if let Some(ebook) = s.ebook.as_mut() {
+        if let Some(annotation) = ebook
+            .annotations
+            .iter_mut()
+            .find(|annotation| annotation.id == annotation_id)
+        {
+            annotation.color = color.to_owned();
+            changed = Some(annotation.clone());
+        }
+    }
+    let Some(annotation) = changed else {
+        return;
+    };
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
+        let _ = store.apply(studium_core::LibraryCommand::UpsertAnnotation { annotation });
+    }
+    s.status = "Highlight color updated".to_owned();
+}
+
 fn create_annotation(s: &mut State, kind: AnnotationKind) {
     let Some((library_id, attachment_item_id, page, range, selected_text, rects)) = ({
         let Some(reader) = s.reader.as_ref() else {
@@ -21661,6 +21718,62 @@ second"
         });
         rt.frame(0.1);
         assert!(rt.find_by_role("button", "Move 2 items to trash").is_ok());
+    }
+
+    #[test]
+    fn ebook_highlight_colors_update_and_persist() {
+        let (path, mut state) = isolated_test_state("ebook-color");
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::Book);
+        parent.set_field("title", "Book").unwrap();
+        let parent_id = parent.id;
+        let mut attachment_item = Item::new(library, ItemKind::Attachment);
+        attachment_item.set_field("title", "Book").unwrap();
+        let attachment_id = attachment_item.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&parent).unwrap();
+            store.upsert_item(&attachment_item).unwrap();
+        }
+        state.items = vec![parent, attachment_item];
+        state.ebook = Some(EbookReaderState {
+            item_id: parent_id,
+            attachment_item_id: attachment_id,
+            path: PathBuf::from("book.epub"),
+            title: "Book".into(),
+            sections: Vec::new(),
+            font_scale: 1.0,
+            loading: false,
+            error: None,
+            scroll_offset: Live::new(0.0),
+            scroll_max: Live::new(0.0),
+            scroll_fraction: 0.0,
+            pending_restore_fraction: None,
+            search: TextEdit::default(),
+            search_matches: Vec::new(),
+            search_cursor: None,
+            annotations: Vec::new(),
+            selection: Some(EbookSelection {
+                section_index: 0,
+                paragraph_index: 0,
+                start: 2,
+                end: 9,
+                text: "selected".into(),
+            }),
+        });
+        create_ebook_highlight(&mut state);
+        let annotation_id = state.ebook.as_ref().unwrap().annotations[0].id;
+        set_ebook_annotation_color(&mut state, annotation_id, "#2ea8ff");
+        assert_eq!(state.status, "Highlight color updated");
+        assert_eq!(
+            state.ebook.as_ref().unwrap().annotations[0].color,
+            "#2ea8ff",
+            "in-memory color updates"
+        );
+        let store = Store::open(&path).unwrap();
+        let persisted = store.annotations_for_attachment(attachment_id).unwrap();
+        assert_eq!(persisted[0].color, "#2ea8ff", "color persists in the store");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
