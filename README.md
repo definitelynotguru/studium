@@ -26,6 +26,7 @@ studium cite --style apa
 studium export --format bibtex
 studium enrich <item-id> --discover 5
 studium graph --collection rust
+studium serve --addr 127.0.0.1:8642
 ```
 
 The CLI and UI are intentionally thin adapters over the same core commands and queries.
@@ -49,6 +50,7 @@ The CLI and UI are intentionally thin adapters over the same core commands and q
 - [Parity inventory](docs/parity-inventory.md)
 - [Rune gap log](docs/rune-gap-log.md)
 - [Technology decisions](docs/technology-decisions.md)
+- [Local API](docs/local-api.md)
 - [Domain glossary](GLOSSARY.md)
 
 ## Development

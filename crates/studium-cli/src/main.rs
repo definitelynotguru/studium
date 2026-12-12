@@ -16,6 +16,8 @@ use studium_pdf::{PdfEngine, PdfiumEngine};
 use studium_store::Store;
 use walkdir::WalkDir;
 
+mod api;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "studium",
@@ -85,6 +87,12 @@ enum Commands {
     Workspace {
         #[command(subcommand)]
         command: WorkspaceCommands,
+    },
+    /// Run the programmable local HTTP API on localhost
+    Serve {
+        /// Listen address; keep loopback-only unless you understand the exposure
+        #[arg(long, default_value = "127.0.0.1:8642")]
+        addr: String,
     },
     /// Enrich an item from OpenAlex and cache external citation context locally
     Enrich {
@@ -661,6 +669,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         },
+        Commands::Serve { addr } => {
+            api::serve(store, library, &addr)?;
+            return Ok(());
+        }
         Commands::Enrich {
             item_id,
             discover,

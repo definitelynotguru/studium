@@ -11,7 +11,8 @@ echo "[parity] building CLI"
 cargo build -p studium-cli --quiet
 BIN="$ROOT/target/debug/studium"
 DB=$(mktemp /tmp/studium-parity.XXXXXX.db)
-trap 'rm -f "$DB" "$DB-shm" "$DB-wal"' EXIT
+API_PID=""
+trap 'if [[ -n "$API_PID" ]]; then kill "$API_PID" 2>/dev/null || true; fi; rm -f "$DB" "$DB-shm" "$DB-wal"' EXIT
 
 step() { echo "[parity] $1"; }
 need() {
@@ -99,6 +100,40 @@ if [[ -f "$ROOT/vendor/pdfium/linux-x64/lib/libpdfium.so" ]]; then
   need "$duplicate" "duplicates=1" "PDF duplicate detection"
 else
   echo "[parity] skipping PDF import smoke check; vendor PDFium is not installed"
+fi
+
+
+if command -v curl >/dev/null 2>&1; then
+  step "local HTTP API health, search, and typed commands"
+  $BIN --db "$DB" serve --addr 127.0.0.1:18645 >/tmp/studium-parity-api.log 2>&1 &
+  API_PID=$!
+  ready=0
+  for _ in $(seq 1 40); do
+    if curl -fsS http://127.0.0.1:18645/api/health >/tmp/studium-parity-health.json 2>/dev/null; then
+      ready=1
+      break
+    fi
+    sleep 0.2
+  done
+  if [[ "$ready" != 1 ]]; then
+    echo "[parity] FAILED: local API did not start" >&2
+    cat /tmp/studium-parity-api.log >&2
+    exit 1
+  fi
+  need "$(cat /tmp/studium-parity-health.json)" '"ok":true' "API health"
+  api_search=$(curl -fsS 'http://127.0.0.1:18645/api/search?q=memory%20safety')
+  need "$api_search" "Memory safety" "API search"
+  printf '{"command":"trashItem","payload":{"item_id":"%s"}}' "$item_id" >/tmp/studium-parity-command.json
+  api_command=$(curl -fsS -X POST -H 'Content-Type: application/json' --data @/tmp/studium-parity-command.json http://127.0.0.1:18645/api/commands)
+  need "$api_command" "itemTrashed" "API typed command"
+  printf '{"command":"restoreItem","payload":{"item_id":"%s"}}' "$item_id" >/tmp/studium-parity-command.json
+  api_command=$(curl -fsS -X POST -H 'Content-Type: application/json' --data @/tmp/studium-parity-command.json http://127.0.0.1:18645/api/commands)
+  need "$api_command" "itemRestored" "API typed command restoration"
+  kill "$API_PID" 2>/dev/null || true
+  wait "$API_PID" 2>/dev/null || true
+  API_PID=""
+else
+  echo "[parity] skipping local API smoke check; curl is not installed"
 fi
 
 echo "[parity] PASS"
