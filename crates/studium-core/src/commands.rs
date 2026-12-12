@@ -50,6 +50,9 @@ pub enum LibraryCommand {
     AddGraphEdge {
         edge: GraphEdge,
     },
+    RemoveGraphEdge {
+        edge: GraphEdge,
+    },
     UpsertWorkspace {
         workspace: Workspace,
     },
@@ -119,6 +122,10 @@ pub enum LibraryEvent {
         collection_id: CollectionId,
     },
     GraphEdgeAdded {
+        source: ItemId,
+        target: ItemId,
+    },
+    GraphEdgeRemoved {
         source: ItemId,
         target: ItemId,
     },

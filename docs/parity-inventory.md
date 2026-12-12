@@ -58,7 +58,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Notes list | Child notes display, open and update ordering | inventory |
 | Child-note creation | Child notes create backing item and note row atomically from CLI or shell | scenario |
 | Attachments list | Files, links and snapshots display type-specific icons and actions | inventory |
-| Related items | User-created and imported relationships navigate both directions | inventory |
+| Related items | User-created relationships add, deduplicate, remove and navigate in both directions through the details pane; picker-style selection and imported relationships remain inventory | scenario |
 | Info sections | Abstract, extra, dates, identifiers, rights and library catalog fields preserve formatting | inventory |
 | Custom sections | Plugin-like sections can be added through a stable extension seam later | inventory |
 | Empty/overflow | Long titles, missing metadata, many creators and narrow panes truncate or wrap correctly | inventory |

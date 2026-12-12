@@ -194,6 +194,14 @@ impl Store {
                 self.add_graph_edge(&edge)?;
                 Ok(event)
             }
+            LibraryCommand::RemoveGraphEdge { edge } => {
+                let event = LibraryEvent::GraphEdgeRemoved {
+                    source: edge.source,
+                    target: edge.target,
+                };
+                self.remove_graph_edge(&edge)?;
+                Ok(event)
+            }
             LibraryCommand::UpsertWorkspace { workspace } => {
                 let workspace_id = workspace.id;
                 self.upsert_workspace(&workspace)?;
@@ -1335,6 +1343,24 @@ impl Store {
                 provenance_name(edge.provenance),
                 edge.confidence,
                 edge.evidence,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_graph_edge(&self, edge: &GraphEdge) -> Result<()> {
+        edge.validate()?;
+        self.conn.execute(
+            "DELETE FROM graph_edges
+             WHERE kind = ?3 AND provenance = ?4 AND (
+               (source_item_id = ?1 AND target_item_id = ?2)
+               OR (source_item_id = ?2 AND target_item_id = ?1)
+             )",
+            params![
+                edge.source.to_string(),
+                edge.target.to_string(),
+                relationship_kind_name(edge.kind),
+                provenance_name(edge.provenance),
             ],
         )?;
         Ok(())

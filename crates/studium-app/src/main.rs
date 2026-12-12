@@ -12,9 +12,9 @@ use std::sync::{Mutex, OnceLock};
 use studium_cite::{fallback_reference, format_bibliography, format_citations};
 use studium_core::{
     AdvancedSearchQuery, Annotation, AnnotationKind, Attachment, ChildItemLink, Collection,
-    EvidenceId, ExternalWork, Item, ItemId, ItemKind, MetadataValue, Note, ReaderViewState,
-    SavedSearch, SavedSearchId, SearchClause, SearchField, SearchJoinMode, SearchOperator,
-    Workspace,
+    EvidenceId, ExternalWork, GraphEdge, Item, ItemId, ItemKind, MetadataValue, Note, Provenance,
+    ReaderViewState, RelationshipKind, SavedSearch, SavedSearchId, SearchClause, SearchField,
+    SearchJoinMode, SearchOperator, Workspace,
 };
 use studium_formats::{export_bibtex, export_csl_json, export_ris};
 use studium_graph::{
@@ -120,6 +120,7 @@ struct State {
     identifier_lookup_results: Latest<Result<ExternalWork, String>>,
     enriching_item: Option<ItemId>,
     graph_nodes: Vec<GraphNodeView>,
+    related_items: Vec<ItemId>,
     selected_attachments: Vec<Attachment>,
     selected_notes: Vec<Note>,
     note_texts: BTreeMap<ItemId, String>,
@@ -139,6 +140,7 @@ struct State {
     annotation_comments: BTreeMap<ItemId, TextEdit>,
     evidence_quotes: BTreeMap<EvidenceId, TextEdit>,
     evidence_comments: BTreeMap<EvidenceId, TextEdit>,
+    related_item_input: TextEdit,
 }
 
 #[derive(Debug, Clone)]
@@ -364,6 +366,7 @@ impl State {
             identifier_lookup_results: Latest::default(),
             enriching_item: None,
             graph_nodes: Vec::new(),
+            related_items: Vec::new(),
             selected_attachments: Vec::new(),
             selected_notes: Vec::new(),
             note_texts,
@@ -383,6 +386,7 @@ impl State {
             annotation_comments: BTreeMap::new(),
             evidence_quotes: BTreeMap::new(),
             evidence_comments: BTreeMap::new(),
+            related_item_input: TextEdit::default(),
         };
         state.sync_evidence_editors();
         state.refresh_graph_context();
@@ -413,6 +417,8 @@ impl State {
 
     fn refresh_graph_context(&mut self) {
         self.graph_nodes.clear();
+        self.related_items.clear();
+        self.related_item_input = TextEdit::default();
         self.sync_metadata_editor();
         self.sync_creator_editor();
         self.sync_tag_editor();
@@ -431,6 +437,13 @@ impl State {
             } else {
                 edge.source
             };
+            if edge.kind == RelationshipKind::UserRelated
+                && edge.provenance == Provenance::User
+                && self.items.iter().any(|candidate| candidate.id == other)
+                && !self.related_items.contains(&other)
+            {
+                self.related_items.push(other);
+            }
             if let Some(other_item) = self.items.iter().find(|candidate| candidate.id == other) {
                 self.graph_nodes.push(GraphNodeView {
                     item_id: Some(other),
@@ -4644,6 +4657,106 @@ fn tag_editor_section(
     )
 }
 
+fn add_related_item_from_editor(s: &mut State) {
+    let query = s.related_item_input.text.trim().to_lowercase();
+    if query.is_empty() {
+        s.status = "Enter a related item title".to_owned();
+        return;
+    }
+    let Some(source) = s.items.get(s.selected).map(|item| item.id) else {
+        return;
+    };
+    let Some(target) = s
+        .items
+        .iter()
+        .filter(|item| {
+            item.id != source
+                && !item.deleted
+                && !matches!(
+                    item.kind,
+                    ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+                )
+        })
+        .find(|item| item.title().to_lowercase().contains(&query))
+        .map(|item| item.id)
+    else {
+        s.status = format!("No library item matches '{query}'");
+        return;
+    };
+    let edge = GraphEdge {
+        source,
+        target,
+        kind: RelationshipKind::UserRelated,
+        provenance: Provenance::User,
+        confidence: 1.0,
+        evidence: None,
+    };
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        return;
+    };
+    if store
+        .graph_edges(source)
+        .unwrap_or_default()
+        .iter()
+        .any(|existing| {
+            existing.kind == RelationshipKind::UserRelated
+                && existing.provenance == Provenance::User
+                && ((existing.source == source && existing.target == target)
+                    || (existing.source == target && existing.target == source))
+        })
+    {
+        s.related_item_input = TextEdit::default();
+        s.refresh_graph_context();
+        s.status = "Items are already related".to_owned();
+        return;
+    }
+    if store
+        .apply(studium_core::LibraryCommand::AddGraphEdge { edge })
+        .is_err()
+    {
+        s.status = "Could not add related item".to_owned();
+        return;
+    }
+    s.related_item_input = TextEdit::default();
+    s.refresh_graph_context();
+    s.status = "Added related item".to_owned();
+}
+
+fn select_item_by_id(s: &mut State, item_id: ItemId) {
+    if let Some(index) = s.items.iter().position(|item| item.id == item_id) {
+        s.selected = index;
+        s.selected_workspace = None;
+        s.reader = None;
+        s.refresh_graph_context();
+    }
+}
+
+fn remove_related_item(s: &mut State, other: ItemId) {
+    let Some(source) = s.items.get(s.selected).map(|item| item.id) else {
+        return;
+    };
+    let edge = GraphEdge {
+        source,
+        target: other,
+        kind: RelationshipKind::UserRelated,
+        provenance: Provenance::User,
+        confidence: 1.0,
+        evidence: None,
+    };
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        return;
+    };
+    if store
+        .apply(studium_core::LibraryCommand::RemoveGraphEdge { edge })
+        .is_err()
+    {
+        s.status = "Could not remove related item".to_owned();
+        return;
+    }
+    s.refresh_graph_context();
+    s.status = "Removed related item".to_owned();
+}
+
 fn copy_selected_citation(s: &mut State, tx: &mut Tx, bibliography: bool) {
     let Some(item) = s.items.get(s.selected) else {
         s.status = "Select an item before copying citation text".to_owned();
@@ -4877,6 +4990,97 @@ fn detail_pane(
                 ),
         )
         .child(graph_map(&item.title(), graph_nodes, text_color, secondary));
+    let mut related = col()
+        .key("detail-related")
+        .w_full()
+        .gap(5.0)
+        .child(text("Related").font(type_::LABEL).color(secondary))
+        .child(
+            row()
+                .key("related-input-row")
+                .w_full()
+                .gap(4.0)
+                .center_y()
+                .child(
+                    text_input(&state.related_item_input, type_::BODY)
+                        .key("related-item-input")
+                        .label("Related item title")
+                        .placeholder("Related item title", secondary)
+                        .single_line()
+                        .color(text_color)
+                        .w(168.0)
+                        .h(26.0)
+                        .px(6.0)
+                        .radius(radius::SM)
+                        .fill(Color::TRANSPARENT)
+                        .border(1.0, border)
+                        .on_edit(|s: &mut State| &mut s.related_item_input)
+                        .on_submit(|s: &mut State, _| add_related_item_from_editor(s)),
+                )
+                .child(
+                    row()
+                        .key("related-item-add")
+                        .role("button")
+                        .label("Add related item")
+                        .h(25.0)
+                        .px(7.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(secondary.alpha(0.14))
+                        .on_press(|s: &mut State| add_related_item_from_editor(s))
+                        .child(text("Add").font(type_::LABEL).color(text_color)),
+                ),
+        );
+    if state.related_items.is_empty() {
+        related = related.child(
+            text("No user-related items")
+                .font(type_::LABEL)
+                .color(secondary),
+        );
+    }
+    for (index, related_id) in state.related_items.iter().enumerate() {
+        let Some(related_item) = state.items.iter().find(|item| item.id == *related_id) else {
+            continue;
+        };
+        let related_id = *related_id;
+        related = related.child(
+            row()
+                .key(format!("related-item-{index}"))
+                .w_full()
+                .h(26.0)
+                .center_y()
+                .gap(5.0)
+                .child(
+                    row()
+                        .key(format!("related-item-open-{index}"))
+                        .role("button")
+                        .label("Open related item")
+                        .grow(1.0)
+                        .center_y()
+                        .on_press(move |s: &mut State| select_item_by_id(s, related_id))
+                        .child(
+                            text(related_item.title())
+                                .font(type_::LABEL)
+                                .color(text_color)
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    row()
+                        .key(format!("related-item-remove-{index}"))
+                        .role("button")
+                        .label("Remove related item")
+                        .h(22.0)
+                        .px(6.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(secondary.alpha(0.14))
+                        .on_press(move |s: &mut State| remove_related_item(s, related_id))
+                        .child(text("Remove").font(type_::LABEL).color(secondary)),
+                ),
+        );
+    }
+    pane = pane.child(related);
     if !attachments.is_empty() {
         pane = pane.child(detail_section(
             "Attachments",
@@ -7014,5 +7218,64 @@ second"
         let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
         rt.frame(0.0);
         assert!(rt.find("export-library").is_some());
+    }
+    #[test]
+    fn related_items_add_and_remove_through_typed_commands() {
+        let (path, _) = isolated_test_state("related-items");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut source = Item::new(library, ItemKind::JournalArticle);
+        source.set_field("title", "Source paper").unwrap();
+        let mut target = Item::new(library, ItemKind::JournalArticle);
+        target.set_field("title", "Target paper").unwrap();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&source).unwrap();
+            store.upsert_item(&target).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.selected = state
+            .items
+            .iter()
+            .position(|item| item.id == source.id)
+            .unwrap();
+        state.refresh_graph_context();
+        state.related_item_input = TextEdit::new("target paper");
+        add_related_item_from_editor(&mut state);
+        assert_eq!(state.related_items, vec![target.id]);
+        add_related_item_from_editor(&mut state);
+        assert_eq!(state.status, "Enter a related item title");
+        state.related_item_input = TextEdit::new("target paper");
+        add_related_item_from_editor(&mut state);
+        assert_eq!(state.status, "Items are already related");
+        {
+            let store = Store::open(&path).unwrap();
+            assert_eq!(store.graph_edges(source.id).unwrap().len(), 1);
+        }
+        select_item_by_id(&mut state, target.id);
+        assert_eq!(state.items[state.selected].id, target.id);
+        assert_eq!(state.related_items, vec![source.id]);
+        select_item_by_id(&mut state, source.id);
+        remove_related_item(&mut state, target.id);
+        assert!(state.related_items.is_empty());
+        let store = Store::open(&path).unwrap();
+        assert!(store.graph_edges(source.id).unwrap().is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn related_item_controls_are_structurally_present() {
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let mut state = State::default();
+        state.items = vec![item];
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("detail-related").is_some());
+        assert!(rt.find("related-item-input").is_some());
+        assert!(rt.find("related-item-add").is_some());
     }
 }
