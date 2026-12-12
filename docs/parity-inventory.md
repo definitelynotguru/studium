@@ -35,7 +35,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Area | Behavior | Status |
 | --- | --- | --- |
 | Columns | Title, creator and date columns sort in both directions through clickable native headers while hierarchy stays grouped; publication, DOI, URL, added/modified and configurable columns remain inventory | scenario |
-| Virtualization | Large libraries scroll smoothly without mounting every row | inventory |
+| Virtualization | Large libraries mount only rows intersecting the viewport plus overscan while preserving hierarchical ordering; keyboard/rubber-band interaction with unmounted rows remains inventory | scenario |
 | Selection | Single, multiple, discontiguous, keyboard and rubber-band selection preserve ordering semantics | inventory |
 | Drag/drop | Items drag into collections, onto parents, out as files or citation data according to payload type | inventory |
 | Context menu | Item actions reflect item kind, attachment availability, selection count and editable state | inventory |

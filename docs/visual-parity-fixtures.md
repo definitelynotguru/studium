@@ -52,6 +52,7 @@ Behavioral fixtures extending this baseline:
 - `related_items_add_and_remove_through_typed_commands` verifies bidirectional visibility/navigation plus typed add/remove persistence.
 - `permanent_delete_removes_parent_and_child_backing_items` verifies trash-scoped permanent deletion and backing-child cleanup.
 - `advanced_builder_composes_filters_and_saves_typed_query` verifies live boolean composition and persistence from the visual builder.
+- `item_table_virtualizes_large_libraries` verifies large hierarchical item tables mount only nearby rows while preserving the first visible row keys.
 - `item_type_editor_changes_bibliographic_kind_through_command` verifies typed item-kind mutation and persistence.
 - `item_table_sorts_columns_in_both_directions` verifies title, creator and date ordering semantics.
 - `attachment_rows_open_pdf_with_saved_position_from_active_database` verifies attachment-driven reader entry and persisted position restoration.

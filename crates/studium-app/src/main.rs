@@ -2,14 +2,14 @@
 
 use rune::tok::{self, radius, type_};
 use rune::{
-    AppSpec, Color, Cursor, Cx, Drag, El, Key, KeyEvent, Latest, LineCap, Live, Phase, Pixels,
-    PositionedText, ScrollSpec, Shape, TextEdit, TextHighlight, Tx, canvas, col, el,
+    AppSpec, Color, Cursor, Cx, Drag, El, GrowthSpec, Key, KeyEvent, Latest, LineCap, Live, Phase,
+    Pixels, PositionedText, ScrollSpec, Shape, TextEdit, TextHighlight, Tx, canvas, col, el,
     positioned_text, row, text, text_input,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use studium_cite::{fallback_reference, format_bibliography, format_citations};
 use studium_core::{
     AdvancedSearchQuery, Annotation, AnnotationKind, Attachment, ChildItemLink, Collection,
@@ -2315,6 +2315,108 @@ fn item_sort_button(
     }
 }
 
+fn library_row_view(
+    s: &State,
+    library_row: LibraryRow,
+    row_index: usize,
+    t: tok::Theme,
+    accent: Color,
+) -> El {
+    let item_index = library_row.item_index;
+    let Some(item) = s.items.get(item_index) else {
+        return el();
+    };
+    let selected = item_index == s.selected;
+    let creators = item
+        .creators
+        .iter()
+        .map(|creator| creator.name.display())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let date = item
+        .fields
+        .get("date")
+        .map(|value| value.as_text().chars().take(10).collect::<String>())
+        .unwrap_or_default();
+    let fill = if selected {
+        accent.alpha(0.22)
+    } else if row_index % 2 == 0 {
+        t.card
+    } else {
+        t.bg
+    };
+    let expanded = s.expanded_items.contains(&item.id);
+    let item_id = item.id;
+    let kind_marker = match item.kind {
+        ItemKind::Attachment => "PDF",
+        ItemKind::Note => "Note",
+        _ => "",
+    };
+    let title = if kind_marker.is_empty() {
+        item.title()
+    } else {
+        format!("[{kind_marker}] {}", item.title())
+    };
+    let mut row_content = row()
+        .key(format!("item-{item_index}"))
+        .role("row")
+        .label(item.title())
+        .w_full()
+        .h(30.0)
+        .pl(12.0 + library_row.depth as f32 * 18.0)
+        .pr(12.0)
+        .gap(8.0)
+        .center_y()
+        .fill(fill)
+        .on_press(move |s: &mut State| {
+            s.selected = item_index;
+            s.refresh_graph_context();
+        });
+    if library_row.has_children {
+        row_content = row_content.child(
+            row()
+                .key(format!("item-toggle-{item_index}"))
+                .role("button")
+                .label("Toggle child rows")
+                .w(18.0)
+                .h(20.0)
+                .center()
+                .on_press(move |s: &mut State| {
+                    if !s.expanded_items.remove(&item_id) {
+                        s.expanded_items.insert(item_id);
+                    }
+                })
+                .child(
+                    text(if expanded { "▾" } else { "▸" })
+                        .font(type_::LABEL)
+                        .color(t.text_secondary),
+                ),
+        );
+    } else {
+        row_content = row_content.child(
+            el().key(format!("item-spacer-{item_index}"))
+                .w(18.0)
+                .h(20.0),
+        );
+    }
+    row_content
+        .child(
+            text(title)
+                .font(type_::BODY)
+                .color(t.text)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(
+            text(creators)
+                .font(type_::BODY)
+                .color(t.text_secondary)
+                .w(180.0)
+                .truncate(),
+        )
+        .child(text(date).font(type_::BODY).color(t.text_secondary).w(72.0))
+}
+
 fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
@@ -3200,105 +3302,22 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             Some(72.0),
         ));
 
-    let mut rows = col().key("items").w_full().gap(1.0);
-    for (row_index, library_row) in visible_rows.iter().enumerate() {
-        let item_index = library_row.item_index;
-        let Some(item) = s.items.get(item_index) else {
-            continue;
-        };
-        let selected = item_index == s.selected;
-        let creators = item
-            .creators
-            .iter()
-            .map(|creator| creator.name.display())
-            .collect::<Vec<_>>()
-            .join("; ");
-        let date = item
-            .fields
-            .get("date")
-            .map(|value| value.as_text().chars().take(10).collect::<String>())
-            .unwrap_or_default();
-        let fill = if selected {
-            accent.alpha(0.22)
-        } else if row_index % 2 == 0 {
-            t.card
-        } else {
-            t.bg
-        };
-        let expanded = s.expanded_items.contains(&item.id);
-        let item_id = item.id;
-        let kind_marker = match item.kind {
-            ItemKind::Attachment => "PDF",
-            ItemKind::Note => "Note",
-            _ => "",
-        };
-        let title = if kind_marker.is_empty() {
-            item.title()
-        } else {
-            format!("[{kind_marker}] {}", item.title())
-        };
-        let mut row_content = row()
-            .key(format!("item-{item_index}"))
-            .role("row")
-            .label(item.title())
-            .w_full()
-            .h(30.0)
-            .pl(12.0 + library_row.depth as f32 * 18.0)
-            .pr(12.0)
-            .gap(8.0)
-            .center_y()
-            .fill(fill)
-            .on_press(move |s: &mut State| {
-                s.selected = item_index;
-                s.refresh_graph_context();
-            });
-        if library_row.has_children {
-            row_content = row_content.child(
-                row()
-                    .key(format!("item-toggle-{item_index}"))
-                    .role("button")
-                    .label("Toggle child rows")
-                    .w(18.0)
-                    .h(20.0)
-                    .center()
-                    .on_press(move |s: &mut State| {
-                        if !s.expanded_items.remove(&item_id) {
-                            s.expanded_items.insert(item_id);
-                        }
-                    })
-                    .child(
-                        text(if expanded { "▾" } else { "▸" })
-                            .font(type_::LABEL)
-                            .color(t.text_secondary),
-                    ),
-            );
-        } else {
-            row_content = row_content.child(
-                el().key(format!("item-spacer-{item_index}"))
-                    .w(18.0)
-                    .h(20.0),
-            );
-        }
-        rows = rows.child(
-            row_content
-                .child(
-                    text(title)
-                        .font(type_::BODY)
-                        .color(t.text)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(
-                    text(creators)
-                        .font(type_::BODY)
-                        .color(t.text_secondary)
-                        .w(180.0)
-                        .truncate(),
-                )
-                .child(text(date).font(type_::BODY).color(t.text_secondary).w(72.0)),
+    let row_count = visible_rows.len();
+    let shared_rows = Arc::new(visible_rows);
+    let key_rows = Arc::clone(&shared_rows);
+    let build_rows = Arc::clone(&shared_rows);
+    let mut rows = col().key("items").w_full().growth(GrowthSpec::default());
+    if row_count > 0 {
+        rows = rows.virtual_rows(
+            row_count,
+            30.0,
+            move |_: &State, row_index| format!("item-{}", key_rows[row_index].item_index).into(),
+            move |s: &State, row_index| {
+                library_row_view(s, build_rows[row_index].clone(), row_index, t, accent)
+            },
         );
     }
-    if visible_rows.is_empty() {
+    if shared_rows.is_empty() {
         rows = rows.child(
             el().key("empty-items").w_full().h(160.0).center().child(
                 text("No items match this view")
@@ -3324,11 +3343,14 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         ));
     }
     center = center.child(header).child(
-        rows.scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .grow(1.0)
-        .min_h(0.0),
+        col()
+            .key("items-scroll")
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .grow(1.0)
+            .min_h(0.0)
+            .child(rows),
     );
 
     let detail = if let Some(workspace_index) = s.selected_workspace {
@@ -10703,6 +10725,35 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&path);
         (path.clone(), State::with_db(&path))
+    }
+
+    #[test]
+    fn item_table_virtualizes_large_libraries() {
+        let (path, mut state) = isolated_test_state("virtual-items");
+        let library = Store::open(&path)
+            .unwrap()
+            .ensure_library("My Library")
+            .unwrap();
+        state.items = (0..500)
+            .map(|index| {
+                let mut item = Item::new(library, ItemKind::JournalArticle);
+                item.set_field("title", format!("Paper {index}")).unwrap();
+                item
+            })
+            .collect();
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for _ in 0..8 {
+            rt.frame(0.1);
+        }
+        assert!(rt.find("item-0").is_some());
+        assert!(rt.find("item-499").is_none());
+        assert!(
+            rt.stats.layout_nodes < 1_000,
+            "500-row library should virtualize instead of mounting thousands of nodes: {}",
+            rt.stats.layout_nodes
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
