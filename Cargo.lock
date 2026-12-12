@@ -4644,6 +4644,7 @@ dependencies = [
 name = "studium-import"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "sha2",
  "studium-core",
  "studium-ebook",

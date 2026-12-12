@@ -473,10 +473,206 @@ pub fn extract_webpage_metadata(html: &str) -> WebpageMetadata {
             .and_then(|values| values.first())
             .cloned()
     });
+    // JSON-LD scholarly objects fill remaining gaps (lower priority than citation_*)
+    let ld = extract_json_ld_metadata(html);
+    if meta.title.is_none() {
+        meta.title = ld.title;
+    }
+    if meta.authors.is_empty() {
+        meta.authors = ld.authors;
+    }
+    if meta.doi.is_none() {
+        meta.doi = ld.doi;
+    }
+    if meta.journal.is_none() {
+        meta.journal = ld.journal;
+    }
+    if meta.date.is_none() {
+        meta.date = ld.date;
+    }
+    if meta.abstract_text.is_none() {
+        meta.abstract_text = ld.abstract_text;
+    }
     if first("journal_title").is_some() || first("doi").is_some() {
+        meta.kind = Some(ItemKind::JournalArticle);
+    } else if meta.kind.is_none() && (ld.scholarly || meta.doi.is_some()) {
         meta.kind = Some(ItemKind::JournalArticle);
     }
     meta
+}
+
+#[derive(Default)]
+struct JsonLdMetadata {
+    title: Option<String>,
+    authors: Vec<String>,
+    doi: Option<String>,
+    journal: Option<String>,
+    date: Option<String>,
+    abstract_text: Option<String>,
+    scholarly: bool,
+}
+
+/// Extract schema.org scholarly metadata from JSON-LD script blocks.
+fn extract_json_ld_metadata(html: &str) -> JsonLdMetadata {
+    let mut out = JsonLdMetadata::default();
+    let lower = html.to_lowercase();
+    let mut search_from = 0usize;
+    while let Some(offset) = lower[search_from..].find("<script") {
+        let start = search_from + offset;
+        let Some(open_end) = lower[start..].find('>') else {
+            break;
+        };
+        let open_tag = &lower[start..start + open_end + 1];
+        if !open_tag.contains("ld+json") {
+            search_from = start + open_end + 1;
+            continue;
+        }
+        let content_start = start + open_end + 1;
+        let Some(close) = lower[content_start..].find("</script") else {
+            break;
+        };
+        let body = &html[content_start..content_start + close];
+        search_from = content_start + close;
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(body.trim()) else {
+            continue;
+        };
+        let mut objects = vec![&value];
+        // unwrap @graph arrays and top-level arrays
+        let mut queue: Vec<&serde_json::Value> = Vec::new();
+        for object in objects.drain(..) {
+            if let Some(graph) = object.get("@graph").and_then(|v| v.as_array()) {
+                queue.extend(graph.iter());
+            }
+            if let Some(array) = object.as_array() {
+                queue.extend(array.iter());
+            }
+            queue.push(object);
+        }
+        for object in queue {
+            let types: Vec<String> = match object.get("@type") {
+                Some(serde_json::Value::String(single)) => vec![single.to_lowercase()],
+                Some(serde_json::Value::Array(multiple)) => multiple
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_lowercase))
+                    .collect(),
+                _ => continue,
+            };
+            let scholarly = types.iter().any(|kind| {
+                kind.contains("scholarlyarticle")
+                    || kind.contains("article")
+                    || kind.contains("preprint")
+                    || kind.contains("report")
+                    || kind.contains("thesis")
+            });
+            if !scholarly {
+                continue;
+            }
+            out.scholarly = true;
+            if out.title.is_none() {
+                out.title = object
+                    .get("headline")
+                    .or_else(|| object.get("name"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+            }
+            if out.authors.is_empty() {
+                let mut names = Vec::new();
+                let mut collect = |author: &serde_json::Value| match author {
+                    serde_json::Value::String(name) => names.push(name.clone()),
+                    serde_json::Value::Object(_) => {
+                        if let Some(name) = author.get("name").and_then(|v| v.as_str()) {
+                            names.push(name.to_string());
+                        } else {
+                            let given = author
+                                .get("givenName")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let family = author
+                                .get("familyName")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let joined = format!("{given} {family}").trim().to_string();
+                            if !joined.is_empty() {
+                                names.push(joined);
+                            }
+                        }
+                    }
+                    _ => {}
+                };
+                match object.get("author") {
+                    Some(serde_json::Value::Array(list)) => {
+                        for author in list {
+                            collect(author);
+                        }
+                    }
+                    Some(single) => collect(single),
+                    None => {}
+                }
+                out.authors = names;
+            }
+            if out.doi.is_none() {
+                out.doi = object
+                    .get("doi")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        object.get("identifier").and_then(|identifier| {
+                            if let Some(text) = identifier.as_str() {
+                                return text
+                                    .strip_prefix("https://doi.org/")
+                                    .map(str::to_string)
+                                    .or_else(|| text.starts_with("10.").then(|| text.to_string()));
+                            }
+                            let property_value = |entry: &serde_json::Value| {
+                                let matches_type = entry
+                                    .get("propertyID")
+                                    .and_then(|v| v.as_str())
+                                    .map(|kind| kind.eq_ignore_ascii_case("doi"))
+                                    .unwrap_or(false);
+                                if matches_type {
+                                    entry
+                                        .get("value")
+                                        .and_then(|v| v.as_str())
+                                        .map(str::to_string)
+                                } else {
+                                    None
+                                }
+                            };
+                            if identifier.is_object() {
+                                property_value(identifier)
+                            } else {
+                                identifier
+                                    .as_array()
+                                    .and_then(|list| list.iter().find_map(property_value))
+                            }
+                        })
+                    });
+            }
+            if out.journal.is_none() {
+                out.journal = object.get("isPartOf").and_then(|part| {
+                    if let Some(name) = part.get("name").and_then(|v| v.as_str()) {
+                        return Some(name.to_string());
+                    }
+                    part.as_str().map(str::to_string)
+                });
+            }
+            if out.date.is_none() {
+                out.date = object
+                    .get("datePublished")
+                    .or_else(|| object.get("dateCreated"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+            }
+            if out.abstract_text.is_none() {
+                out.abstract_text = object
+                    .get("abstract")
+                    .or_else(|| object.get("description"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+            }
+        }
+    }
+    out
 }
 
 /// Split a display name into (first, last) using the final whitespace boundary.
@@ -572,4 +768,70 @@ pub fn persist_snapshot_attachment(
         attachment: attachment.clone(),
     })?;
     Ok((attachment_item, attachment))
+}
+
+#[cfg(test)]
+mod json_ld_tests {
+    use super::*;
+
+    #[test]
+    fn json_ld_scholarly_metadata_extracts() {
+        let html = r#"<html><head>
+        <script type="application/ld+json">
+        {
+          "@context": "https://schema.org",
+          "@type": "ScholarlyArticle",
+          "headline": "Attention mechanisms in practice",
+          "author": [
+            {"@type": "Person", "givenName": "Ashish", "familyName": "Vaswani"},
+            {"@type": "Person", "name": "Noam Shazeer"}
+          ],
+          "datePublished": "2017-06-12",
+          "isPartOf": {"@type": "Periodical", "name": "NeurIPS"},
+          "identifier": {"@type": "PropertyValue", "propertyID": "doi", "value": "10.5555/3295222"},
+          "abstract": "Dominant sequence transduction models..."
+        }
+        </script>
+        </head><body></body></html>"#;
+        let meta = extract_webpage_metadata(html);
+        assert_eq!(
+            meta.title.as_deref(),
+            Some("Attention mechanisms in practice")
+        );
+        assert_eq!(meta.authors.len(), 2);
+        assert_eq!(meta.authors[0], "Ashish Vaswani");
+        assert_eq!(meta.authors[1], "Noam Shazeer");
+        assert_eq!(meta.doi.as_deref(), Some("10.5555/3295222"));
+        assert_eq!(meta.journal.as_deref(), Some("NeurIPS"));
+        assert_eq!(meta.date.as_deref(), Some("2017-06-12"));
+        assert!(meta.abstract_text.is_some());
+        assert_eq!(meta.kind, Some(ItemKind::JournalArticle));
+    }
+
+    #[test]
+    fn citation_meta_tags_still_win_over_json_ld() {
+        let html = r#"<html><head>
+        <meta name="citation_title" content="HighWire title"/>
+        <script type="application/ld+json">
+        {"@type": "ScholarlyArticle", "headline": "JSON-LD title"}
+        </script>
+        </head><body></body></html>"#;
+        let meta = extract_webpage_metadata(html);
+        assert_eq!(meta.title.as_deref(), Some("HighWire title"));
+    }
+
+    #[test]
+    fn json_ld_graph_arrays_unwrap() {
+        let html = r#"<html><head>
+        <script type="application/ld+json">
+        {"@context": "https://schema.org", "@graph": [
+          {"@type": "WebPage", "name": "Wrapper"},
+          {"@type": ["ScholarlyArticle"], "headline": "Graphed article", "author": {"name": "Single Author"}}
+        ]}
+        </script>
+        </head><body></body></html>"#;
+        let meta = extract_webpage_metadata(html);
+        assert_eq!(meta.title.as_deref(), Some("Graphed article"));
+        assert_eq!(meta.authors, vec!["Single Author".to_string()]);
+    }
 }
