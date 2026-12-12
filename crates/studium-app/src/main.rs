@@ -41,6 +41,7 @@ struct ReaderState {
     glyphs: Vec<PdfTextGlyph>,
     page_text: String,
     highlights: Vec<TextHighlight>,
+    underline_rects: Vec<Vec<[f32; 4]>>,
     error: Option<String>,
 }
 
@@ -63,6 +64,7 @@ impl ReaderState {
             glyphs: Vec::new(),
             page_text: String::new(),
             highlights: Vec::new(),
+            underline_rects: Vec::new(),
             error: None,
         }
     }
@@ -432,7 +434,13 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         });
     let highlight = reader_button("reader-highlight", "Highlight", t.control_off, t.text).on_press(
         |s: &mut State, tx: &mut Tx| {
-            create_annotation_highlight(s);
+            create_annotation(s, AnnotationKind::Highlight);
+            tx.clear_text_selection();
+        },
+    );
+    let underline = reader_button("reader-underline", "Underline", t.control_off, t.text).on_press(
+        |s: &mut State, tx: &mut Tx| {
+            create_annotation(s, AnnotationKind::Underline);
             tx.clear_text_selection();
         },
     );
@@ -484,6 +492,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(text(page_label).font(type_::LABEL).color(t.text_secondary))
         .child(next)
         .child(highlight)
+        .child(underline)
         .child(zoom_out)
         .child(
             text(format!("{:.0}%", reader.zoom.get() * 100.0))
@@ -512,7 +521,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         )
     };
 
-    let page = el()
+    let mut page = el()
         .key("pdf-page")
         .size(width, height)
         .origin(0.0, 0.0)
@@ -530,6 +539,19 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             }
             layer
         });
+    for (annotation_index, rects) in reader.underline_rects.iter().enumerate() {
+        for (rect_index, rect) in rects.iter().enumerate() {
+            let x = rect[0] / reader.page_width.max(1.0) * width;
+            let y = (rect[1] + rect[3]) / reader.page_height.max(1.0) * height - 2.0;
+            let w = (rect[2] / reader.page_width.max(1.0) * width).max(1.0);
+            page = page.child(
+                el().key(format!("underline-{annotation_index}-{rect_index}"))
+                    .absolute(x, y.max(0.0))
+                    .size(w, 2.0)
+                    .fill(underline_color()),
+            );
+        }
+    }
 
     let viewport = col()
         .key("reader-viewport")
@@ -760,18 +782,58 @@ fn highlight_color() -> Color {
     Color::srgba(0xffd40066)
 }
 
-fn annotation_highlights(attachment_item_id: ItemId, page: u32) -> Vec<TextHighlight> {
+fn underline_color() -> Color {
+    Color::srgba(0x2ea8ffcc)
+}
+
+fn load_page_annotations(
+    attachment_item_id: ItemId,
+    page: u32,
+) -> (Vec<TextHighlight>, Vec<Vec<[f32; 4]>>) {
     let Ok(store) = Store::open(default_db_path()) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
-    store
+    let mut highlights = Vec::new();
+    let mut underlines = Vec::new();
+    for annotation in store
         .annotations_for_attachment(attachment_item_id)
         .unwrap_or_default()
         .into_iter()
         .filter(|annotation| annotation.page_label == (page + 1).to_string())
-        .filter_map(|annotation| range_from_position(&annotation.position))
-        .map(|range| TextHighlight::new(range, highlight_color()))
-        .collect()
+    {
+        match annotation.kind {
+            AnnotationKind::Highlight => {
+                if let Some(range) = range_from_position(&annotation.position) {
+                    highlights.push(TextHighlight::new(range, highlight_color()));
+                }
+            }
+            AnnotationKind::Underline => {
+                if let Some(rects) = rects_from_position(&annotation.position) {
+                    underlines.push(rects);
+                }
+            }
+            _ => {}
+        }
+    }
+    (highlights, underlines)
+}
+
+fn rects_from_position(position: &serde_json::Value) -> Option<Vec<[f32; 4]>> {
+    let rects = position
+        .get("rects")?
+        .as_array()?
+        .iter()
+        .filter_map(|rect| {
+            let rect = rect.as_array()?;
+            Some([
+                rect.first()?.as_f64()? as f32,
+                rect.get(1)?.as_f64()? as f32,
+                rect.get(2)?.as_f64()? as f32,
+                rect.get(3)?.as_f64()? as f32,
+            ])
+        })
+        .collect::<Vec<_>>();
+    (!rects.is_empty()).then_some(rects)
 }
 
 fn range_from_position(position: &serde_json::Value) -> Option<Range<usize>> {
@@ -779,7 +841,7 @@ fn range_from_position(position: &serde_json::Value) -> Option<Range<usize>> {
     Some(range.first()?.as_u64()? as usize..range.get(1)?.as_u64()? as usize)
 }
 
-fn create_annotation_highlight(s: &mut State) {
+fn create_annotation(s: &mut State, kind: AnnotationKind) {
     let Some((library_id, attachment_item_id, page, range, selected_text, rects)) = ({
         let Some(reader) = s.reader.as_ref() else {
             return;
@@ -825,23 +887,35 @@ fn create_annotation_highlight(s: &mut State) {
     let annotation = Annotation {
         id: annotation_item.id,
         attachment_item_id,
-        kind: AnnotationKind::Highlight,
+        kind,
         page_label: (page + 1).to_string(),
         sort_index: format!("{:05}|{:08}", page + 1, range.start),
         position: serde_json::json!({ "page": page, "range": [range.start, range.end], "rects": rects }),
         text: Some(selected_text),
         comment: None,
-        color: "#ffd400".to_owned(),
+        color: match kind {
+            AnnotationKind::Highlight => "#ffd400".to_owned(),
+            AnnotationKind::Underline => "#2ea8ff".to_owned(),
+            _ => "#ffd400".to_owned(),
+        },
     };
     if store.upsert_annotation(&annotation).is_ok() {
         if let Some(reader) = s.reader.as_mut() {
-            reader
-                .highlights
-                .push(TextHighlight::new(range, highlight_color()));
+            match kind {
+                AnnotationKind::Highlight => reader
+                    .highlights
+                    .push(TextHighlight::new(range, highlight_color())),
+                AnnotationKind::Underline => reader.underline_rects.push(rects),
+                _ => {}
+            }
             reader.selection_range = None;
             reader.selected_text.clear();
         }
-        s.status = "Highlight saved".to_owned();
+        s.status = match kind {
+            AnnotationKind::Highlight => "Highlight saved".to_owned(),
+            AnnotationKind::Underline => "Underline saved".to_owned(),
+            _ => "Annotation saved".to_owned(),
+        };
     }
 }
 
@@ -918,7 +992,10 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
             reader.positioned =
                 positioned_from_glyphs(loaded.glyphs, loaded.page_width, loaded.page_height);
             reader.page_text = reader.positioned.text().to_owned();
-            reader.highlights = annotation_highlights(reader.attachment_item_id, loaded.page);
+            let (highlights, underlines) =
+                load_page_annotations(reader.attachment_item_id, loaded.page);
+            reader.highlights = highlights;
+            reader.underline_rects = underlines;
             reader.page_count = loaded.page_count;
             reader.page_width = loaded.page_width;
             reader.page_height = loaded.page_height;
@@ -999,6 +1076,15 @@ mod tests {
         let position =
             serde_json::json!({ "page": 2, "range": [7, 19], "rects": [[1.0, 2.0, 3.0, 4.0]] });
         assert_eq!(range_from_position(&position), Some(7..19));
+    }
+
+    #[test]
+    fn annotation_position_rects_round_trip() {
+        let position = serde_json::json!({ "rects": [[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]] });
+        assert_eq!(
+            rects_from_position(&position),
+            Some(vec![[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]])
+        );
     }
 
     #[test]
