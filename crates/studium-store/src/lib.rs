@@ -1987,6 +1987,18 @@ impl Store {
         Ok(())
     }
 
+    pub fn mark_feed_entries_read(
+        &self,
+        feed_id: studium_core::FeedId,
+        read: bool,
+    ) -> Result<usize> {
+        let changed = self.conn.execute(
+            "UPDATE feed_entries SET read = ?1 WHERE feed_id = ?2 AND read != ?1",
+            params![read as i64, feed_id.to_string()],
+        )?;
+        Ok(changed)
+    }
+
     pub fn set_feed_entry_item(
         &self,
         entry_id: studium_core::FeedEntryId,

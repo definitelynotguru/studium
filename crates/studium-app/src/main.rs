@@ -4206,6 +4206,19 @@ fn feed_entries_pane(s: &State, feed_index: usize, t: tok::Theme, accent: Color)
                 )
                 .child(
                     row()
+                        .key("feed-mark-read")
+                        .role("button")
+                        .label("Mark all entries read")
+                        .h(24.0)
+                        .px(8.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(t.control_off)
+                        .child(text("Mark read").font(type_::LABEL).color(t.text))
+                        .on_press(move |s: &mut State| mark_all_feed_entries_read(s, feed_index)),
+                )
+                .child(
+                    row()
                         .key("feed-refresh")
                         .role("button")
                         .label("Refresh feed")
@@ -15214,6 +15227,22 @@ fn apply_feed_result(
     true
 }
 
+fn mark_all_feed_entries_read(s: &mut State, feed_index: usize) {
+    let Some(feed) = s.feeds.get(feed_index) else {
+        return;
+    };
+    let feed_id = feed.id;
+    if let Some(store) = open_store(s) {
+        if let Ok(changed) = store.mark_feed_entries_read(feed_id, true) {
+            for entry in s.feed_entries.iter_mut() {
+                entry.read = true;
+            }
+            s.feed_unread_counts.insert(feed_id, 0);
+            s.status = format!("Marked {changed} entries read");
+        }
+    }
+}
+
 fn mark_feed_entry_read(s: &mut State, entry_index: usize) {
     let Some(entry) = s.feed_entries.get(entry_index) else {
         return;
@@ -22092,6 +22121,62 @@ second"
         );
         assert!(rt.find("collection-context-rename").is_some());
         assert!(rt.find("collection-context-delete").is_some());
+    }
+
+    #[test]
+    fn feed_mark_all_read_clears_unread_counts() {
+        let (path, _) = isolated_test_state("feed-mark-read");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let feed_id = studium_core::FeedId::new();
+        {
+            let store = Store::open(&path).unwrap();
+            store
+                .upsert_feed(&studium_core::Feed {
+                    id: feed_id,
+                    library_id: library,
+                    url: "https://example.com/feed".into(),
+                    title: "Example".into(),
+                    last_refreshed: None,
+                })
+                .unwrap();
+            for index in 0..3 {
+                let entry = studium_core::FeedEntry {
+                    id: studium_core::FeedEntryId::new(),
+                    feed_id,
+                    guid: format!("g{index}"),
+                    title: format!("Entry {index}"),
+                    url: None,
+                    published: None,
+                    summary: String::new(),
+                    read: false,
+                    item_id: None,
+                };
+                store.upsert_feed_entry(&entry).unwrap();
+            }
+        }
+        let mut state = State::with_db(&path);
+        state.selected_feed = Some(0);
+        state.feed_entries = {
+            let store = Store::open(&path).unwrap();
+            store.feed_entries(feed_id).unwrap()
+        };
+        assert_eq!(
+            state.feed_unread_counts.get(&feed_id).copied(),
+            Some(3),
+            "unread entries count before marking"
+        );
+        mark_all_feed_entries_read(&mut state, 0);
+        assert!(state.feed_entries.iter().all(|entry| entry.read));
+        assert_eq!(state.feed_unread_counts.get(&feed_id).copied(), Some(0));
+        {
+            let store = Store::open(&path).unwrap();
+            let entries = store.feed_entries(feed_id).unwrap();
+            assert!(entries.iter().all(|entry| entry.read), "bulk read persists");
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
