@@ -141,12 +141,16 @@ impl Default for AdvancedClauseEditor {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum LibrarySortColumn {
     Title,
     Creator,
     Date,
     Publication,
+    Doi,
+    Url,
+    Added,
+    Modified,
 }
 
 struct EbookReaderState {
@@ -233,6 +237,8 @@ struct State {
     expanded_items: BTreeSet<ItemId>,
     context_menu: Option<ItemContextMenu>,
     open_menu: Option<&'static str>,
+    extra_columns: BTreeSet<LibrarySortColumn>,
+    column_picker_open: bool,
     empty_trash_armed: bool,
     selection: BTreeSet<ItemId>,
     undo_stack: Vec<UndoEntry>,
@@ -820,6 +826,18 @@ impl State {
             duplicate_field_choices: BTreeMap::new(),
             context_menu: None,
             open_menu: None,
+            extra_columns: Store::open(db)
+                .ok()
+                .and_then(|store| store.ui_state("library.columns").ok().flatten())
+                .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
+                .map(|names| {
+                    names
+                        .iter()
+                        .filter_map(|name| column_from_name(name))
+                        .collect::<BTreeSet<LibrarySortColumn>>()
+                })
+                .unwrap_or_default(),
+            column_picker_open: false,
             empty_trash_armed: false,
             selection: BTreeSet::new(),
             undo_stack: Vec::new(),
@@ -1553,6 +1571,7 @@ fn menu_definitions() -> [(
             "File",
             vec![
                 ("file-new-item", "New Item"),
+                ("file-new-note", "New Child Note"),
                 ("file-import", "Import PDF…"),
                 ("file-export", "Export Library…"),
                 ("file-close-tab", "Close Tab"),
@@ -1567,6 +1586,8 @@ fn menu_definitions() -> [(
                 ("edit-select-all", "Select All"),
                 ("edit-copy-citation", "Copy Citation"),
                 ("edit-copy-bibliography", "Copy Bibliography"),
+                ("edit-duplicate", "Duplicate Item"),
+                ("edit-trash", "Move to Trash"),
             ],
         ),
         (
@@ -1595,6 +1616,19 @@ fn menu_command_enabled(s: &State, command: &str) -> bool {
         "edit-select-all" | "edit-copy-citation" | "edit-copy-bibliography" => {
             s.reader.is_none() && s.ebook.is_none() && !s.items.is_empty()
         }
+        "edit-duplicate" | "edit-trash" => {
+            s.reader.is_none() && s.ebook.is_none() && !s.items.is_empty()
+        }
+        "file-new-note" => {
+            s.reader.is_none()
+                && s.ebook.is_none()
+                && s.items.get(s.selected).is_some_and(|item| {
+                    !matches!(
+                        item.kind,
+                        ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+                    )
+                })
+        }
         "view-advanced-search" | "view-unfiled" | "view-duplicates" => {
             s.reader.is_none() && s.ebook.is_none()
         }
@@ -1611,6 +1645,7 @@ fn run_menu_command(s: &mut State, tx: &mut Tx, command: &str) {
     }
     match command {
         "file-new-item" => create_library_item(s),
+        "file-new-note" => create_child_note_for_selected(s),
         "file-import" => request_pdf_picker(tx),
         "file-export" => request_library_export(tx),
         "file-close-tab" => {
@@ -1638,6 +1673,8 @@ fn run_menu_command(s: &mut State, tx: &mut Tx, command: &str) {
         }
         "edit-copy-citation" => copy_selected_citation(s, tx, false),
         "edit-copy-bibliography" => copy_selected_citation(s, tx, true),
+        "edit-duplicate" => duplicate_selected_item(s),
+        "edit-trash" => trash_selected_item(s),
         "view-advanced-search" => {
             s.advanced_builder_open = !s.advanced_builder_open;
         }
@@ -2097,6 +2134,26 @@ fn library_rows_ordered(
                         .unwrap_or_default();
                     left.cmp(&right)
                 }
+                LibrarySortColumn::Doi | LibrarySortColumn::Url => {
+                    let field = if column == LibrarySortColumn::Doi {
+                        "doi"
+                    } else {
+                        "url"
+                    };
+                    let left = left_item
+                        .fields
+                        .get(field)
+                        .map(|value| value.as_text().to_lowercase())
+                        .unwrap_or_default();
+                    let right = right_item
+                        .fields
+                        .get(field)
+                        .map(|value| value.as_text().to_lowercase())
+                        .unwrap_or_default();
+                    left.cmp(&right)
+                }
+                LibrarySortColumn::Added => left_item.created_at.cmp(&right_item.created_at),
+                LibrarySortColumn::Modified => left_item.modified_at.cmp(&right_item.modified_at),
             };
             if ascending {
                 ordering
@@ -3399,6 +3456,49 @@ fn cycle_tag_color(s: &mut State, tag: &str) {
     }
 }
 
+fn column_name(column: LibrarySortColumn) -> &'static str {
+    match column {
+        LibrarySortColumn::Title => "title",
+        LibrarySortColumn::Creator => "creator",
+        LibrarySortColumn::Date => "date",
+        LibrarySortColumn::Publication => "publication",
+        LibrarySortColumn::Doi => "doi",
+        LibrarySortColumn::Url => "url",
+        LibrarySortColumn::Added => "added",
+        LibrarySortColumn::Modified => "modified",
+    }
+}
+
+fn column_from_name(name: &str) -> Option<LibrarySortColumn> {
+    Some(match name {
+        "doi" => LibrarySortColumn::Doi,
+        "url" => LibrarySortColumn::Url,
+        "added" => LibrarySortColumn::Added,
+        "modified" => LibrarySortColumn::Modified,
+        _ => return None,
+    })
+}
+
+fn persist_extra_columns(s: &State) {
+    let names: Vec<&str> = s
+        .extra_columns
+        .iter()
+        .map(|column| column_name(*column))
+        .collect();
+    if let Ok(json) = serde_json::to_string(&names) {
+        if let Ok(store) = Store::open(s.db_path.clone()) {
+            let _ = store.set_ui_state("library.columns", &json);
+        }
+    }
+}
+
+fn toggle_extra_column(s: &mut State, column: LibrarySortColumn) {
+    if !s.extra_columns.remove(&column) {
+        s.extra_columns.insert(column);
+    }
+    persist_extra_columns(s);
+}
+
 fn persist_expanded_items(s: &State) {
     let ids = s
         .expanded_items
@@ -3571,7 +3671,7 @@ fn library_row_view(
                 .h(20.0),
         );
     }
-    row_content
+    let mut row_content = row_content
         .child(
             text(title)
                 .font(type_::BODY)
@@ -3593,7 +3693,46 @@ fn library_row_view(
                 .color(t.text_secondary)
                 .w(160.0)
                 .truncate(),
+        );
+    let field_cell = |row_content: El, field: &str, width: f32| {
+        let value = item
+            .fields
+            .get(field)
+            .map(|value| value.as_text().chars().take(40).collect::<String>())
+            .unwrap_or_default();
+        row_content.child(
+            text(value)
+                .font(type_::BODY)
+                .color(t.text_secondary)
+                .w(width)
+                .truncate(),
         )
+    };
+    if s.extra_columns.contains(&LibrarySortColumn::Doi) {
+        row_content = field_cell(row_content, "doi", 120.0);
+    }
+    if s.extra_columns.contains(&LibrarySortColumn::Url) {
+        row_content = field_cell(row_content, "url", 150.0);
+    }
+    if s.extra_columns.contains(&LibrarySortColumn::Added) {
+        let added = item.created_at.chars().take(10).collect::<String>();
+        row_content = row_content.child(
+            text(added)
+                .font(type_::BODY)
+                .color(t.text_secondary)
+                .w(96.0),
+        );
+    }
+    if s.extra_columns.contains(&LibrarySortColumn::Modified) {
+        let modified = item.modified_at.chars().take(10).collect::<String>();
+        row_content = row_content.child(
+            text(modified)
+                .font(type_::BODY)
+                .color(t.text_secondary)
+                .w(96.0),
+        );
+    }
+    row_content
 }
 
 fn duplicate_selected_item(s: &mut State) {
@@ -3641,6 +3780,58 @@ fn duplicate_selected_item(s: &mut State) {
     s.selected = 0;
     s.refresh_graph_context();
     s.status = format!("Duplicated '{title}'");
+}
+
+fn column_picker_overlay(s: &State, dark: bool) -> El {
+    if !s.column_picker_open {
+        return el();
+    }
+    let t = tok::theme(dark);
+    let choices: [(LibrarySortColumn, &str); 4] = [
+        (LibrarySortColumn::Doi, "DOI"),
+        (LibrarySortColumn::Url, "URL"),
+        (LibrarySortColumn::Added, "Date Added"),
+        (LibrarySortColumn::Modified, "Date Modified"),
+    ];
+    let mut entries: Vec<El> = Vec::new();
+    for (column, label) in choices {
+        let checked = s.extra_columns.contains(&column);
+        entries.push(
+            row()
+                .key(format!("column-toggle-{}", column_name(column)))
+                .role("button")
+                .label(format!("Toggle {label} column"))
+                .w_full()
+                .h(26.0)
+                .px(10.0)
+                .center_y()
+                .on_press(move |s: &mut State| toggle_extra_column(s, column))
+                .child(
+                    text(if checked { "✓ " } else { "   " })
+                        .font(type_::LABEL)
+                        .color(t.text),
+                )
+                .child(text(label).font(type_::LABEL).color(t.text)),
+        );
+    }
+    el().key("column-picker-layer")
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .on_press(|s: &mut State| {
+            s.column_picker_open = false;
+        })
+        .child(
+            col()
+                .key("column-picker")
+                .absolute(120.0, 64.0)
+                .w(170.0)
+                .py(4.0)
+                .radius(radius::SM)
+                .fill(t.card)
+                .border(1.0, t.card_border)
+                .children(entries),
+        )
 }
 
 fn item_context_menu_overlay(s: &State, dark: bool) -> El {
@@ -5015,6 +5206,9 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(10.0)
         .center_y()
         .fill(t.card)
+        .on_secondary_press(|s: &mut State, _, _| {
+            s.column_picker_open = !s.column_picker_open;
+        })
         .child(item_sort_button(
             "sort-title",
             "Title",
@@ -5051,6 +5245,31 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             t.text_secondary,
             Some(160.0),
         ));
+    let optional_headers: [(LibrarySortColumn, &str, &str, f32); 4] = [
+        (LibrarySortColumn::Doi, "sort-doi", "DOI", 120.0),
+        (LibrarySortColumn::Url, "sort-url", "URL", 150.0),
+        (LibrarySortColumn::Added, "sort-added", "Added", 96.0),
+        (
+            LibrarySortColumn::Modified,
+            "sort-modified",
+            "Modified",
+            96.0,
+        ),
+    ];
+    let mut header = header;
+    for (column, key, label, width) in optional_headers {
+        if s.extra_columns.contains(&column) {
+            header = header.child(item_sort_button(
+                key,
+                label,
+                column,
+                s.sort_column,
+                s.sort_ascending,
+                t.text_secondary,
+                Some(width),
+            ));
+        }
+    }
 
     let row_count = visible_rows.len();
     let shared_rows = Arc::new(visible_rows);
@@ -5177,6 +5396,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(content)
         .child(status)
         .child(item_context_menu_overlay(s, dark))
+        .child(column_picker_overlay(s, dark))
 }
 
 fn pdf_search_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
@@ -21730,6 +21950,57 @@ second"
 
     #[test]
     #[test]
+    fn optional_columns_toggle_render_and_persist() {
+        let (path, _) = isolated_test_state("extra-columns");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Column paper").unwrap();
+        item.set_field("doi", "10.1234/columns".to_owned()).unwrap();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        assert!(
+            state.extra_columns.is_empty(),
+            "optional columns default hidden"
+        );
+
+        toggle_extra_column(&mut state, LibrarySortColumn::Doi);
+        toggle_extra_column(&mut state, LibrarySortColumn::Added);
+        assert!(state.extra_columns.contains(&LibrarySortColumn::Doi));
+
+        let reloaded = State::with_db(&path);
+        assert!(
+            reloaded.extra_columns.contains(&LibrarySortColumn::Doi)
+                && reloaded.extra_columns.contains(&LibrarySortColumn::Added),
+            "column visibility persists across restarts"
+        );
+
+        let mut rt = Runtime::new(reloaded, view, (1180.0, 1400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(
+            rt.find("sort-doi").is_some(),
+            "doi header renders when enabled"
+        );
+        assert!(
+            rt.find("sort-added").is_some(),
+            "added header renders when enabled"
+        );
+        assert!(rt.find("sort-url").is_none(), "url header stays hidden");
+
+        toggle_extra_column(&mut state, LibrarySortColumn::Doi);
+        assert!(
+            !state.extra_columns.contains(&LibrarySortColumn::Doi),
+            "toggle off"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn menu_bar_renders_and_opens_file_menu() {
         let mut state = State::default();
         state.items = vec![Item::new(
@@ -21825,10 +22096,7 @@ second"
         assert!(rt.find("tab-doc-1").is_some());
         assert!(rt.find("tab-close-0").is_some());
         let strip = element_rect(&rt, "tab-strip").expect("strip rect");
-        assert_eq!(
-            strip[1], 28.0,
-            "strip docks below the menu bar: {strip:?}"
-        );
+        assert_eq!(strip[1], 28.0, "strip docks below the menu bar: {strip:?}");
         let table = element_rect(&rt, "item-table").expect("table rect");
         assert!(
             table[1] + table[3] <= 760.0 + 0.5,
