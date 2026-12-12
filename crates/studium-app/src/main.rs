@@ -244,6 +244,7 @@ struct State {
     theme_override: Option<bool>,
     empty_trash_armed: bool,
     selection: BTreeSet<ItemId>,
+    selection_pivot: Option<usize>,
     undo_stack: Vec<UndoEntry>,
     redo_stack: Vec<UndoEntry>,
     selected_tags: BTreeSet<String>,
@@ -879,6 +880,7 @@ impl State {
                 }),
             empty_trash_armed: false,
             selection: BTreeSet::new(),
+            selection_pivot: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         };
@@ -3094,6 +3096,9 @@ fn handle_item_row_press(s: &mut State, item_index: usize, mods: rune::Mods) {
             s.selection.clear();
         }
     } else if mods.shift {
+        if s.selection_pivot.is_none() {
+            s.selection_pivot = Some(s.selected);
+        }
         let rows = library_visible_rows(s);
         let anchor_pos = rows.iter().position(|row| row.item_index == s.selected);
         let target_pos = rows.iter().position(|row| row.item_index == item_index);
@@ -3111,6 +3116,7 @@ fn handle_item_row_press(s: &mut State, item_index: usize, mods: rune::Mods) {
         }
     } else {
         s.selection.clear();
+        s.selection_pivot = None;
     }
     s.selected = item_index;
     s.refresh_graph_context();
@@ -16088,9 +16094,50 @@ fn move_library_selection(s: &mut State, delta: i32) {
     if rows[next].item_index != s.selected {
         s.selected = rows[next].item_index;
         s.selection.clear();
+        s.selection_pivot = None;
         s.selected_workspace = None;
         s.refresh_graph_context();
     }
+}
+
+fn extend_library_selection(s: &mut State, delta: i32) {
+    let rows = library_visible_rows(s);
+    if rows.is_empty() {
+        return;
+    }
+    if s.selection_pivot.is_none() {
+        s.selection_pivot = Some(s.selected);
+        if let Some(anchor) = s.items.get(s.selected).map(|item| item.id) {
+            s.selection.insert(anchor);
+        }
+    }
+    let pivot = s.selection_pivot.unwrap_or(s.selected);
+    let current = rows
+        .iter()
+        .position(|row| row.item_index == s.selected)
+        .unwrap_or(0);
+    let next = (current as i32 + delta).clamp(0, rows.len() as i32 - 1) as usize;
+    if rows[next].item_index == s.selected {
+        return;
+    }
+    let pivot_pos = rows.iter().position(|row| row.item_index == pivot);
+    if let Some(pivot_pos) = pivot_pos {
+        let (lo, hi) = if pivot_pos <= next {
+            (pivot_pos, next)
+        } else {
+            (next, pivot_pos)
+        };
+        s.selection = rows[lo..=hi]
+            .iter()
+            .filter_map(|row| s.items.get(row.item_index))
+            .map(|item| item.id)
+            .collect();
+        if s.selection.len() == 1 {
+            s.selection.clear();
+        }
+    }
+    s.selected = rows[next].item_index;
+    s.refresh_graph_context();
 }
 
 fn set_selected_row_expansion(s: &mut State, expand: bool) {
@@ -16112,7 +16159,7 @@ fn set_selected_row_expansion(s: &mut State, expand: bool) {
     }
 }
 
-fn handle_library_key(s: &mut State, key: &Key) -> bool {
+fn handle_library_key(s: &mut State, key: &Key, shift: bool) -> bool {
     if s.reader.is_some() {
         return false;
     }
@@ -16128,6 +16175,8 @@ fn handle_library_key(s: &mut State, key: &Key) -> bool {
                 s.status = format!("Selected {} items", s.selection.len());
             }
         }
+        Key::Up if shift => extend_library_selection(s, -1),
+        Key::Down if shift => extend_library_selection(s, 1),
         Key::Up => move_library_selection(s, -1),
         Key::Down => move_library_selection(s, 1),
         Key::Right => set_selected_row_expansion(s, true),
@@ -16176,7 +16225,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
-    if handle_reader_key(s, &event.key) || handle_library_key(s, &event.key) {
+    if handle_reader_key(s, &event.key) || handle_library_key(s, &event.key, event.mods.shift) {
         return true;
     }
     match command_key_action(s, &event.key) {
@@ -19660,6 +19709,49 @@ second"
     }
 
     #[test]
+    fn active_saved_search_rows_refresh_on_library_changes() {
+        let (path, _) = isolated_test_state("saved-search-refresh");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut memory = Item::new(library, ItemKind::JournalArticle);
+        memory.set_field("title", "Memory safety").unwrap();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&memory).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.filter = TextEdit::new("memory".to_owned());
+        state.saved_search_name = TextEdit::new("Memory works".to_owned());
+        save_current_filter_as_search(&mut state);
+        assert_eq!(state.selected_saved_search, Some(0));
+        let row_count = |state: &State| {
+            library_rows(
+                &state.items,
+                &state.child_links,
+                None,
+                "",
+                &state.expanded_items,
+                Some(&state.saved_searches[0].query),
+                &BTreeSet::new(),
+                &state.note_texts,
+            )
+            .len()
+        };
+        assert_eq!(row_count(&state), 1);
+        // A new matching item appears without re-executing the search.
+        let mut added = Item::new(library, ItemKind::JournalArticle);
+        added.set_field("title", "Memory models").unwrap();
+        state.items.push(added);
+        assert_eq!(row_count(&state), 2, "matching additions appear live");
+        // A mutation that no longer matches drops the row.
+        state.items[0].set_field("title", "Renamed away").unwrap();
+        assert_eq!(row_count(&state), 1, "non-matching edits drop rows live");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn saved_search_controls_are_structurally_present() {
         let state = State::default();
         let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
@@ -20837,10 +20929,10 @@ second"
         state.items = vec![item];
         state.selected = 0;
 
-        assert!(handle_library_key(&mut state, &Key::Down));
-        assert!(!handle_library_key(&mut state, &Key::PageDown));
+        assert!(handle_library_key(&mut state, &Key::Down, false));
+        assert!(!handle_library_key(&mut state, &Key::PageDown, false));
 
-        handle_library_key(&mut state, &Key::Delete);
+        handle_library_key(&mut state, &Key::Delete, false);
         assert!(
             state.status.contains("Trash") || state.status.contains("trash"),
             "delete trashes the selection: {}",
@@ -20854,7 +20946,7 @@ second"
             PathBuf::from("paper.pdf"),
         ));
         assert!(
-            !handle_library_key(&mut state, &Key::Down),
+            !handle_library_key(&mut state, &Key::Down, false),
             "library keys stay inactive while the reader is open"
         );
         let _ = std::fs::remove_file(&path);
@@ -20961,6 +21053,40 @@ second"
     }
 
     #[test]
+    fn shift_arrow_extends_and_retracts_selection_ranges() {
+        let library = studium_core::LibraryId::new();
+        let mut state = State::default();
+        state.items = (0..5)
+            .map(|index| {
+                let mut item = Item::new(library, ItemKind::JournalArticle);
+                item.set_field("title", format!("Paper {index}")).unwrap();
+                item
+            })
+            .collect();
+        state.selected = 1;
+
+        // extend downward twice: rows 1..=3 selected
+        handle_library_key(&mut state, &Key::Down, true);
+        handle_library_key(&mut state, &Key::Down, true);
+        assert_eq!(state.selection.len(), 3, "pivot plus two extensions");
+        assert_eq!(state.selected, 3);
+        // retract once: rows 1..=2
+        handle_library_key(&mut state, &Key::Up, true);
+        assert_eq!(state.selection.len(), 2, "shift-up retracts the range");
+        assert_eq!(state.selected, 2);
+        // plain arrow collapses and clears the pivot
+        handle_library_key(&mut state, &Key::Down, false);
+        assert!(state.selection.is_empty());
+        assert!(state.selection_pivot.is_none());
+        // extending upward from a fresh pivot selects in reverse direction
+        state.selected = 3;
+        handle_library_key(&mut state, &Key::Up, true);
+        handle_library_key(&mut state, &Key::Up, true);
+        assert_eq!(state.selection.len(), 3);
+        assert_eq!(state.selected, 1);
+    }
+
+    #[test]
     fn shift_click_selects_visible_row_ranges_in_either_direction() {
         let library = studium_core::LibraryId::new();
         let mut state = State::default();
@@ -21042,7 +21168,7 @@ second"
                 item
             })
             .collect();
-        assert!(handle_library_key(&mut state, &Key::Command('a')));
+        assert!(handle_library_key(&mut state, &Key::Command('a'), false));
         assert_eq!(state.selection.len(), 3, "select-all covers visible rows");
         assert!(state.status.contains("3 items"));
 
