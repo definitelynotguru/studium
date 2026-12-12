@@ -158,6 +158,10 @@ struct EbookReaderState {
     font_scale: f32,
     loading: bool,
     error: Option<String>,
+    scroll_offset: Live<f32>,
+    scroll_max: Live<f32>,
+    scroll_fraction: f32,
+    pending_restore_fraction: Option<f32>,
 }
 
 struct State {
@@ -1287,6 +1291,8 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
         text_col
     };
 
+    let ebook_scroll_offset = ebook.scroll_offset.clone();
+    let ebook_scroll_max = ebook.scroll_max.clone();
     col()
         .key("ebook-reader")
         .w_full()
@@ -1301,6 +1307,10 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 })
                 .grow(1.0)
                 .min_h(0.0)
+                .on_scroll_offset(move |pos: rune::ScrollPos| {
+                    ebook_scroll_offset.set(pos.offset[1]);
+                    ebook_scroll_max.set(pos.max[1]);
+                })
                 .child(body_content),
         )
         .child(
@@ -10804,6 +10814,19 @@ fn open_ebook_reader(s: &mut State, attachment: &Attachment, fallback_parent: It
         font_scale: 1.0,
         loading: true,
         error: None,
+        scroll_offset: Live::new(0.0),
+        scroll_max: Live::new(0.0),
+        scroll_fraction: 0.0,
+        pending_restore_fraction: Store::open(s.db_path.clone())
+            .ok()
+            .and_then(|store| {
+                store
+                    .ui_state(&format!("ebook.scroll.{attachment_item_id}"))
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|fraction| *fraction > 0.001),
     });
     let path = PathBuf::from(&attachment.path);
     s.status = format!("Opening {}…", attachment.title);
@@ -10840,6 +10863,14 @@ fn apply_ebook_result(
 }
 
 fn close_ebook_reader(s: &mut State) {
+    if let Some(ebook) = s.ebook.as_ref() {
+        if let Ok(store) = Store::open(s.db_path.clone()) {
+            let _ = store.set_ui_state(
+                &format!("ebook.scroll.{}", ebook.attachment_item_id),
+                &format!("{:.4}", ebook.scroll_fraction),
+            );
+        }
+    }
     s.ebook = None;
     s.status = "Closed ebook".to_owned();
 }
@@ -13404,6 +13435,35 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let ebook_result = s.ebook_results.take();
     if let Some(result) = ebook_result {
         changed |= apply_ebook_result(s, result);
+    }
+    if let Some(ebook) = s.ebook.as_mut() {
+        let max = ebook.scroll_max.get();
+        if max > 1.0 {
+            ebook.scroll_fraction = (ebook.scroll_offset.get() / max).clamp(0.0, 1.0);
+        }
+        if ebook.pending_restore_fraction.is_some() && !ebook.sections.is_empty() {
+            let fraction = ebook.pending_restore_fraction.take().unwrap_or(0.0);
+            let total: usize = ebook
+                .sections
+                .iter()
+                .map(|section| section.text.split("\n\n").count())
+                .sum();
+            if total > 0 {
+                let target = ((fraction * total as f32) as usize).min(total - 1);
+                let mut remaining = target;
+                let mut key = format!("ebook-p-0-{target}");
+                'outer: for section in &ebook.sections {
+                    let count = section.text.split("\n\n").count();
+                    if remaining < count {
+                        key = format!("ebook-p-{}-{remaining}", section.order);
+                        break 'outer;
+                    }
+                    remaining = remaining.saturating_sub(count);
+                }
+                tx.scroll_center_in_instant("ebook-scroll", &key);
+                changed = true;
+            }
+        }
     }
     if let Some(result) = pdf_import {
         changed |= apply_pdf_import_results(s, result);
@@ -19299,6 +19359,52 @@ second"
         assert!(rt.state.ebook.is_none(), "close dismisses the reader");
 
         let _ = std::fs::remove_file(&copy);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ebook_scroll_position_persists_across_close_and_reopen() {
+        let (path, mut state) = isolated_test_state("ebook-position");
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::Book);
+        parent.set_field("title", "Position book").unwrap();
+        let parent_id = parent.id;
+        let mut attachment_item = Item::new(library, ItemKind::Attachment);
+        attachment_item.set_field("title", "Position book").unwrap();
+        let attachment = studium_core::Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: attachment_item.id,
+            parent_item_id: Some(parent_id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "application/epub+zip".to_owned(),
+            path: "/tmp/nowhere.epub".to_owned(),
+            content_hash: None,
+            title: "Position book".to_owned(),
+        };
+        state.items = vec![parent, attachment_item];
+
+        open_ebook_reader(&mut state, &attachment, parent_id);
+        // simulate the user scrolling halfway through
+        if let Some(ebook) = state.ebook.as_mut() {
+            ebook.scroll_fraction = 0.5;
+        }
+        close_ebook_reader(&mut state);
+        assert!(state.ebook.is_none());
+        {
+            let store = Store::open(&path).unwrap();
+            let saved = store
+                .ui_state(&format!("ebook.scroll.{}", attachment.item_id))
+                .unwrap();
+            assert_eq!(saved.as_deref(), Some("0.5000"), "fraction persists");
+        }
+
+        // reopening restores the pending fraction
+        open_ebook_reader(&mut state, &attachment, parent_id);
+        assert_eq!(
+            state.ebook.as_ref().unwrap().pending_restore_fraction,
+            Some(0.5),
+            "reopening queues position restoration"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
