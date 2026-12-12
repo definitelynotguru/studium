@@ -61,6 +61,7 @@ Behavioral fixtures extending this baseline:
 - `real_pdf_document_search_finds_fixture_text_off_ui_thread_path` verifies asynchronous-search extraction logic against real PDFium output
 - `reader_annotation_sidebar_renders_comment_editor_and_delete_control` verifies annotation inspection controls
 - `text_annotation_creation_persists_position_and_child_link` verifies coordinate conversion, atomic persistence and hierarchy linking
+- `annotation_color_change_persists_and_updates_visuals` verifies preset color persistence and overlay repainting
 - `deleting_annotation_rebuilds_page_visuals` verifies annotation deletion updates highlight/underline overlays
 
 ## Golden-image policy

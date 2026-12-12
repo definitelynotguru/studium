@@ -173,7 +173,7 @@ struct PdfPaneState {
     glyphs: Vec<PdfTextGlyph>,
     page_text: String,
     highlights: Vec<TextHighlight>,
-    underline_rects: Vec<Vec<[f32; 4]>>,
+    underline_rects: Vec<(Color, Vec<[f32; 4]>)>,
     annotations: Vec<Annotation>,
     error: Option<String>,
 }
@@ -2391,11 +2391,11 @@ fn pdf_pane_view(
                 .size(14.0, 14.0)
                 .center()
                 .radius(7.0)
-                .fill(Color::srgb(0xf97316))
+                .fill(annotation_color(annotation, 0xff))
                 .child(text("T").font(type_::LABEL).color(Color::WHITE)),
         );
     }
-    for (annotation_index, rects) in pane.underline_rects.iter().enumerate() {
+    for (annotation_index, (color, rects)) in pane.underline_rects.iter().enumerate() {
         for (rect_index, rect) in rects.iter().enumerate() {
             let x = rect[0] / pane.page_width.max(1.0) * width;
             let y = (rect[1] + rect[3]) / pane.page_height.max(1.0) * height - 2.0;
@@ -2406,7 +2406,7 @@ fn pdf_pane_view(
                 ))
                 .absolute(x, y.max(0.0))
                 .size(w, 2.0)
-                .fill(underline_color()),
+                .fill(*color),
             );
         }
     }
@@ -2529,6 +2529,34 @@ fn annotation_sidebar(
                     }),
             );
         }
+        let mut colors = row()
+            .key(format!("annotation-colors-{index}"))
+            .gap(5.0)
+            .center_y();
+        for (color_name, color_value) in [
+            ("yellow", "#ffd400"),
+            ("blue", "#2ea8ff"),
+            ("green", "#5fb236"),
+            ("red", "#e5484d"),
+            ("purple", "#a28ae5"),
+        ] {
+            let selected = annotation.color.eq_ignore_ascii_case(color_value);
+            colors = colors.child(
+                el().key(format!("annotation-color-{index}-{color_name}"))
+                    .role("button")
+                    .label(format!("Set annotation color {color_name}"))
+                    .size(18.0, 18.0)
+                    .radius(9.0)
+                    .fill(Color::srgb(
+                        u32::from_str_radix(color_value.trim_start_matches('#'), 16).unwrap(),
+                    ))
+                    .border(if selected { 2.0 } else { 1.0 }, border)
+                    .on_press(move |s: &mut State| {
+                        set_annotation_color(s, annotation_id, color_value)
+                    }),
+            );
+        }
+        card = card.child(colors);
         card = card.child(
             row()
                 .key(format!("annotation-delete-{index}"))
@@ -2547,6 +2575,50 @@ fn annotation_sidebar(
     panel.scroll(ScrollSpec {
         stick_bottom: false,
     })
+}
+
+fn set_annotation_color(s: &mut State, annotation_id: ItemId, color: &'static str) {
+    let mut changed = None;
+    if let Some(reader) = s.reader.as_mut() {
+        for pane_kind in [ReaderPane::Primary, ReaderPane::Secondary] {
+            if pane_kind == ReaderPane::Secondary && reader.secondary.is_none() {
+                continue;
+            }
+            let pane = reader.pane_mut(pane_kind);
+            if let Some(annotation) = pane
+                .annotations
+                .iter_mut()
+                .find(|annotation| annotation.id == annotation_id)
+            {
+                annotation.color = color.to_owned();
+                changed = Some(annotation.clone());
+            }
+        }
+    }
+    let Some(annotation) = changed else {
+        return;
+    };
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
+        if store
+            .apply(studium_core::LibraryCommand::UpsertAnnotation { annotation })
+            .is_err()
+        {
+            return;
+        }
+    } else {
+        return;
+    }
+    if let Some(reader) = s.reader.as_mut() {
+        for pane_kind in [ReaderPane::Primary, ReaderPane::Secondary] {
+            if pane_kind == ReaderPane::Secondary && reader.secondary.is_none() {
+                continue;
+            }
+            let pane = reader.pane_mut(pane_kind);
+            let (highlights, underlines) = annotation_visuals(&pane.annotations);
+            pane.highlights = highlights;
+            pane.underline_rects = underlines;
+        }
+    }
 }
 
 fn persist_annotation_comment(s: &mut State, annotation_id: ItemId) {
@@ -4620,12 +4692,10 @@ fn load_pdf_page(
     })
 }
 
-fn highlight_color() -> Color {
-    Color::srgba(0xffd40066)
-}
-
-fn underline_color() -> Color {
-    Color::srgba(0x2ea8ffcc)
+fn annotation_color(annotation: &Annotation, alpha: u32) -> Color {
+    let rgb = u32::from_str_radix(annotation.color.trim_start_matches('#'), 16).unwrap_or(0xffd400)
+        & 0x00ff_ffff;
+    Color::srgba((rgb << 8) | alpha)
 }
 
 fn load_page_annotation_models(
@@ -4644,19 +4714,24 @@ fn load_page_annotation_models(
         .collect()
 }
 
-fn annotation_visuals(annotations: &[Annotation]) -> (Vec<TextHighlight>, Vec<Vec<[f32; 4]>>) {
+fn annotation_visuals(
+    annotations: &[Annotation],
+) -> (Vec<TextHighlight>, Vec<(Color, Vec<[f32; 4]>)>) {
     let mut highlights = Vec::new();
     let mut underlines = Vec::new();
     for annotation in annotations {
         match annotation.kind {
             AnnotationKind::Highlight => {
                 if let Some(range) = range_from_position(&annotation.position) {
-                    highlights.push(TextHighlight::new(range, highlight_color()));
+                    highlights.push(TextHighlight::new(
+                        range,
+                        annotation_color(annotation, 0x66),
+                    ));
                 }
             }
             AnnotationKind::Underline => {
                 if let Some(rects) = rects_from_position(&annotation.position) {
-                    underlines.push(rects);
+                    underlines.push((annotation_color(annotation, 0xcc), rects));
                 }
             }
             _ => {}
@@ -4832,10 +4907,13 @@ fn create_annotation(s: &mut State, kind: AnnotationKind) {
             let pane = reader.active_mut();
             pane.annotations.push(annotation.clone());
             match kind {
-                AnnotationKind::Highlight => pane
-                    .highlights
-                    .push(TextHighlight::new(range.clone(), highlight_color())),
-                AnnotationKind::Underline => pane.underline_rects.push(rects),
+                AnnotationKind::Highlight => pane.highlights.push(TextHighlight::new(
+                    range.clone(),
+                    annotation_color(&annotation, 0x66),
+                )),
+                AnnotationKind::Underline => pane
+                    .underline_rects
+                    .push((annotation_color(&annotation, 0xcc), rects)),
                 _ => {}
             }
             pane.selection_range = None;
@@ -5821,6 +5899,59 @@ second"
         assert!(rt.find("reader-annotations").is_some());
         assert!(rt.find("annotation-comment-0").is_some());
         assert!(rt.find("annotation-delete-0").is_some());
+        assert!(rt.find("annotation-color-0-red").is_some());
+    }
+
+    #[test]
+    fn annotation_color_change_persists_and_updates_visuals() {
+        let (path, _) = isolated_test_state("annotation-color");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let attachment = Item::new(library, ItemKind::Attachment);
+        let annotation_item = Item::new(library, ItemKind::Annotation);
+        let annotation = Annotation {
+            id: annotation_item.id,
+            attachment_item_id: attachment.id,
+            kind: AnnotationKind::Underline,
+            page_label: "1".into(),
+            sort_index: "00001".into(),
+            position: serde_json::json!({"page": 0, "rects": [[10.0, 20.0, 100.0, 12.0]]}),
+            text: Some("Evidence".into()),
+            comment: None,
+            color: "#2ea8ff".into(),
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&attachment).unwrap();
+            store
+                .apply(studium_core::LibraryCommand::CreateAnnotation {
+                    item: annotation_item,
+                    annotation: annotation.clone(),
+                })
+                .unwrap();
+        }
+        let mut state = State::with_db(&path);
+        let mut reader = ReaderState::new(ItemId::new(), attachment.id, PathBuf::from("paper.pdf"));
+        let (highlights, underlines) = annotation_visuals(&[annotation.clone()]);
+        reader.primary.annotations = vec![annotation.clone()];
+        reader.primary.highlights = highlights;
+        reader.primary.underline_rects = underlines;
+        state.reader = Some(reader);
+        set_annotation_color(&mut state, annotation.id, "#e5484d");
+        let pane = &state.reader.as_ref().unwrap().primary;
+        assert_eq!(pane.annotations[0].color, "#e5484d");
+        assert_eq!(
+            pane.underline_rects[0].0,
+            annotation_color(&pane.annotations[0], 0xcc)
+        );
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.annotations_for_attachment(attachment.id).unwrap()[0].color,
+            "#e5484d"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
