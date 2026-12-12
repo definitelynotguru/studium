@@ -171,11 +171,11 @@ These are native improvements beyond strict parity. They still require the same 
 | Area | Behavior | Status |
 | --- | --- | --- |
 | Local citation graph | Shows every known outgoing reference and incoming citation among local items | inventory |
-| External works | Missing cited or citing works appear as distinct external nodes rather than fake local items | inventory |
+| External works | Explicitly discovered referenced and citing works appear as distinct external nodes rather than fake local items | scenario |
 | Authors | Shared-author expansion distinguishes exact identifiers from name inference | inventory |
 | Topics | Topic relationships expose source and confidence | inventory |
 | Notes | Personal notes and annotations appear as connected research evidence | inventory |
-| Discovery | Explicit graph-panel discovery runs off the UI thread, caches matched and referenced external works, refreshes the graph and reports failures | scenario |
+| Discovery | Explicit graph-panel discovery runs off the UI thread, caches matched, referenced and citing external works, refreshes the graph and reports failures | scenario |
 | Discovery ranking | Unread or absent relevant work can be ranked as a gap candidate | inventory |
 | Layout | Force, timeline and focused-neighborhood layouts preserve interaction state | inventory |
 | Offline | Existing graph remains fully usable offline; enrichment is resumable | inventory |

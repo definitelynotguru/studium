@@ -555,6 +555,7 @@ pub struct ExternalWork {
     pub publication_year: Option<i32>,
     pub cited_by_count: u64,
     pub authorships: Vec<String>,
+    pub topics: Vec<String>,
     pub referenced_work_ids: Vec<String>,
 }
 

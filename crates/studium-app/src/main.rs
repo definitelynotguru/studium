@@ -122,7 +122,15 @@ struct State {
 struct GraphNodeView {
     item_id: Option<ItemId>,
     title: String,
-    external: bool,
+    kind: GraphNodeKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GraphNodeKind {
+    LocalItem,
+    ExternalWork,
+    Author,
+    Topic,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -379,24 +387,47 @@ impl State {
                 self.graph_nodes.push(GraphNodeView {
                     item_id: Some(other),
                     title: other_item.title(),
-                    external: false,
+                    kind: GraphNodeKind::LocalItem,
                 });
             }
             if self.graph_nodes.len() >= 5 {
                 break;
             }
         }
-        for work in store
-            .external_works_for_item(item_id)
-            .unwrap_or_default()
-            .into_iter()
-            .take(3)
-        {
+        let external_works = store.external_works_for_item(item_id).unwrap_or_default();
+        let source_work = external_works
+            .iter()
+            .find(|work| {
+                let item_doi = self
+                    .items
+                    .get(self.selected)
+                    .and_then(|item| item.fields.get("DOI").or_else(|| item.fields.get("doi")))
+                    .map(|value| value.as_text().to_lowercase());
+                item_doi.is_some_and(|doi| work.doi.as_deref().map(str::to_lowercase) == Some(doi))
+            })
+            .or_else(|| external_works.first());
+        for work in external_works.iter().take(3) {
             self.graph_nodes.push(GraphNodeView {
                 item_id: None,
-                title: work.title,
-                external: true,
+                title: work.title.clone(),
+                kind: GraphNodeKind::ExternalWork,
             });
+        }
+        if let Some(work) = source_work {
+            for author in work.authorships.iter().take(2) {
+                self.graph_nodes.push(GraphNodeView {
+                    item_id: None,
+                    title: author.clone(),
+                    kind: GraphNodeKind::Author,
+                });
+            }
+            for topic in work.topics.iter().take(2) {
+                self.graph_nodes.push(GraphNodeView {
+                    item_id: None,
+                    title: topic.clone(),
+                    kind: GraphNodeKind::Topic,
+                });
+            }
         }
     }
 
@@ -2053,6 +2084,9 @@ fn enrich_item_background(db: PathBuf, item_id: ItemId) -> Result<ItemEnrichment
         store
             .upsert_external_work(&referenced)
             .map_err(|error| error.to_string())?;
+        store
+            .link_external_work(item_id, &referenced.id)
+            .map_err(|error| error.to_string())?;
     }
     Ok(ItemEnrichment {
         item_id,
@@ -3014,7 +3048,7 @@ fn graph_map(
         CENTER_X,
         CENTER_Y,
         center_title.to_owned(),
-        false,
+        GraphNodeKind::LocalItem,
         true,
         text_color,
         secondary,
@@ -3030,7 +3064,7 @@ fn graph_map(
             x,
             y,
             node.title.clone(),
-            node.external,
+            node.kind,
             false,
             text_color,
             secondary,
@@ -3058,17 +3092,20 @@ fn graph_node(
     x: f32,
     y: f32,
     title: String,
-    external: bool,
+    kind: GraphNodeKind,
     center: bool,
     text_color: Color,
     secondary: Color,
 ) -> El {
     let fill = if center {
         secondary.alpha(0.34)
-    } else if external {
-        Color::srgba(0x7c3aed33)
     } else {
-        Color::srgba(0x2563eb26)
+        match kind {
+            GraphNodeKind::ExternalWork => Color::srgba(0x7c3aed33),
+            GraphNodeKind::Author => Color::srgba(0x05966926),
+            GraphNodeKind::Topic => Color::srgba(0xd9770626),
+            GraphNodeKind::LocalItem => Color::srgba(0x2563eb26),
+        }
     };
     el().key(key)
         .absolute((x - 39.0).max(2.0), (y - 15.0).max(2.0))
@@ -3078,10 +3115,11 @@ fn graph_node(
         .fill(fill)
         .border(1.0, secondary.alpha(if center { 0.5 } else { 0.22 }))
         .child(
-            text(if external {
-                format!("◇ {title}")
-            } else {
-                title
+            text(match kind {
+                GraphNodeKind::ExternalWork => format!("◇ {title}"),
+                GraphNodeKind::Author => format!("◦ {title}"),
+                GraphNodeKind::Topic => format!("△ {title}"),
+                GraphNodeKind::LocalItem => title,
             })
             .font(type_::LABEL)
             .color(text_color)
@@ -4635,12 +4673,22 @@ second"
             GraphNodeView {
                 item_id: Some(ItemId::new()),
                 title: "Related local paper".into(),
-                external: false,
+                kind: GraphNodeKind::LocalItem,
             },
             GraphNodeView {
                 item_id: None,
                 title: "External discovery".into(),
-                external: true,
+                kind: GraphNodeKind::ExternalWork,
+            },
+            GraphNodeView {
+                item_id: None,
+                title: "Ada Lovelace".into(),
+                kind: GraphNodeKind::Author,
+            },
+            GraphNodeView {
+                item_id: None,
+                title: "Memory safety".into(),
+                kind: GraphNodeKind::Topic,
             },
         ];
         let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
@@ -4649,6 +4697,8 @@ second"
         assert!(rt.find("graph-center").is_some());
         assert!(rt.find("graph-node-0").is_some());
         assert!(rt.find("graph-node-1").is_some());
+        assert!(rt.find("graph-node-2").is_some());
+        assert!(rt.find("graph-node-3").is_some());
     }
 
     #[test]

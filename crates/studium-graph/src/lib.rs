@@ -61,6 +61,7 @@ pub trait WorkEnrichmentProvider {
     fn work_by_doi(&self, doi: &str) -> EnrichmentResult<Option<ExternalWork>>;
     fn search_work(&self, title: &str) -> EnrichmentResult<Option<ExternalWork>>;
     fn work(&self, openalex_id: &str) -> EnrichmentResult<Option<ExternalWork>>;
+    fn citing_works(&self, openalex_id: &str, limit: usize) -> EnrichmentResult<Vec<ExternalWork>>;
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -90,11 +91,17 @@ pub fn enrich_item_metadata(
     };
     let mut discovered = Vec::new();
     let mut discovery_failures = 0usize;
-    for external_id in work.referenced_work_ids.iter().take(discover) {
+    let reference_limit = discover.div_ceil(2);
+    let citing_limit = discover.saturating_sub(reference_limit.min(discover));
+    for external_id in work.referenced_work_ids.iter().take(reference_limit) {
         match provider.work(external_id) {
             Ok(Some(referenced)) => discovered.push(referenced),
             Ok(None) | Err(_) => discovery_failures += 1,
         }
+    }
+    match provider.citing_works(&work.id, citing_limit) {
+        Ok(citing) => discovered.extend(citing),
+        Err(_) => discovery_failures += citing_limit,
     }
     Ok(Some(WorkEnrichment {
         work,
@@ -200,6 +207,31 @@ impl WorkEnrichmentProvider for OpenAlexClient {
             .get_json::<OpenAlexWork>(&url)?
             .map(OpenAlexWork::into_external_work))
     }
+
+    fn citing_works(&self, openalex_id: &str, limit: usize) -> EnrichmentResult<Vec<ExternalWork>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let id = openalex_id
+            .strip_prefix("https://openalex.org/")
+            .unwrap_or(openalex_id);
+        let url = self.endpoint(
+            "/works",
+            &[
+                ("filter", &format!("cites:{id}")),
+                ("per-page", &limit.min(200).to_string()),
+                ("sort", "cited_by_count:desc"),
+            ],
+        );
+        let Some(results) = self.get_json::<OpenAlexResults>(&url)? else {
+            return Ok(Vec::new());
+        };
+        Ok(results
+            .results
+            .into_iter()
+            .map(OpenAlexWork::into_external_work)
+            .collect())
+    }
 }
 
 pub fn normalize_doi(doi: &str) -> String {
@@ -243,6 +275,8 @@ struct OpenAlexWork {
     #[serde(default)]
     authorships: Vec<OpenAlexAuthorship>,
     #[serde(default)]
+    primary_topic: Option<OpenAlexTopic>,
+    #[serde(default)]
     referenced_works: Vec<String>,
 }
 
@@ -261,6 +295,11 @@ impl OpenAlexWork {
                 .into_iter()
                 .filter_map(|authorship| authorship.author.and_then(|author| author.display_name))
                 .collect(),
+            topics: self
+                .primary_topic
+                .and_then(|topic| topic.display_name)
+                .into_iter()
+                .collect(),
             referenced_work_ids: self.referenced_works,
         }
     }
@@ -274,6 +313,12 @@ struct OpenAlexAuthorship {
 
 #[derive(Debug, Deserialize)]
 struct OpenAlexAuthor {
+    #[serde(default)]
+    display_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAlexTopic {
     #[serde(default)]
     display_name: Option<String>,
 }
@@ -343,6 +388,7 @@ mod tests {
                 publication_year: Some(2024),
                 cited_by_count: 1,
                 authorships: vec![],
+                topics: vec![],
                 referenced_work_ids: vec!["reference".into()],
             }))
         }
@@ -360,8 +406,27 @@ mod tests {
                 publication_year: None,
                 cited_by_count: 0,
                 authorships: vec![],
+                topics: vec![],
                 referenced_work_ids: vec![],
             }))
+        }
+
+        fn citing_works(
+            &self,
+            openalex_id: &str,
+            _limit: usize,
+        ) -> EnrichmentResult<Vec<ExternalWork>> {
+            assert_eq!(openalex_id, "work");
+            Ok(vec![ExternalWork {
+                id: "citing".into(),
+                title: "Citing work".into(),
+                doi: None,
+                publication_year: None,
+                cited_by_count: 0,
+                authorships: vec![],
+                topics: vec![],
+                referenced_work_ids: vec![],
+            }])
         }
     }
 
@@ -377,7 +442,22 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(enrichment.work.id, "work");
-        assert_eq!(enrichment.discovered.len(), 1);
+        assert_eq!(enrichment.discovered.len(), 2);
         assert_eq!(enrichment.discovery_failures, 0);
+    }
+
+    #[test]
+    #[ignore = "hits the live OpenAlex API"]
+    fn openalex_live_doi_fetches_reference_citing_author_and_topic_context() {
+        let client = OpenAlexClient::default();
+        let mut item = Item::new(
+            studium_core::LibraryId::new(),
+            studium_core::ItemKind::JournalArticle,
+        );
+        item.set_field("title", "Live OpenAlex fixture").unwrap();
+        item.set_field("DOI", "10.1038/nature12373").unwrap();
+        let enrichment = enrich_item_metadata(&client, &item, 4).unwrap().unwrap();
+        assert!(!enrichment.work.authorships.is_empty());
+        assert!(!enrichment.discovered.is_empty());
     }
 }

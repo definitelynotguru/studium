@@ -51,6 +51,22 @@ impl Store {
         self.conn.pragma_update(None, "journal_mode", "WAL")?;
         self.conn.pragma_update(None, "synchronous", "NORMAL")?;
         self.conn.execute_batch(SCHEMA)?;
+        self.ensure_column(
+            "external_works",
+            "topics_json",
+            "ALTER TABLE external_works ADD COLUMN topics_json TEXT NOT NULL DEFAULT '[]'",
+        )?;
+        Ok(())
+    }
+
+    fn ensure_column(&self, table: &str, column: &str, migration: &str) -> Result<()> {
+        let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let columns = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !columns.iter().any(|existing| existing == column) {
+            self.conn.execute_batch(migration)?;
+        }
         Ok(())
     }
 
@@ -885,14 +901,15 @@ impl Store {
 
     pub fn upsert_external_work(&self, work: &ExternalWork) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO external_works (id, title, doi, publication_year, cited_by_count, authorships_json, referenced_works_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, CURRENT_TIMESTAMP)
+            "INSERT INTO external_works (id, title, doi, publication_year, cited_by_count, authorships_json, topics_json, referenced_works_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CURRENT_TIMESTAMP)
              ON CONFLICT(id) DO UPDATE SET
                title = excluded.title,
                doi = excluded.doi,
                publication_year = excluded.publication_year,
                cited_by_count = excluded.cited_by_count,
                authorships_json = excluded.authorships_json,
+               topics_json = excluded.topics_json,
                referenced_works_json = excluded.referenced_works_json,
                updated_at = CURRENT_TIMESTAMP",
             params![
@@ -902,6 +919,7 @@ impl Store {
                 work.publication_year,
                 work.cited_by_count as i64,
                 serde_json::to_string(&work.authorships)?,
+                serde_json::to_string(&work.topics)?,
                 serde_json::to_string(&work.referenced_work_ids)?,
             ],
         )?;
@@ -920,7 +938,7 @@ impl Store {
     pub fn external_work(&self, external_work_id: &str) -> Result<Option<ExternalWork>> {
         self.conn
             .query_row(
-                "SELECT id, title, doi, publication_year, cited_by_count, authorships_json, referenced_works_json
+                "SELECT id, title, doi, publication_year, cited_by_count, authorships_json, topics_json, referenced_works_json
                  FROM external_works WHERE id = ?1",
                 params![external_work_id],
                 external_work_from_row,
@@ -931,7 +949,7 @@ impl Store {
 
     pub fn external_works_for_item(&self, item_id: ItemId) -> Result<Vec<ExternalWork>> {
         let mut stmt = self.conn.prepare(
-            "SELECT w.id, w.title, w.doi, w.publication_year, w.cited_by_count, w.authorships_json, w.referenced_works_json
+            "SELECT w.id, w.title, w.doi, w.publication_year, w.cited_by_count, w.authorships_json, w.topics_json, w.referenced_works_json
              FROM external_works w
              JOIN item_external_works link ON link.external_work_id = w.id
              WHERE link.item_id = ?1
@@ -1139,7 +1157,8 @@ fn parse_provenance(value: &str) -> Option<Provenance> {
 
 fn external_work_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExternalWork> {
     let authorships_json = row.get::<_, String>(5)?;
-    let referenced_json = row.get::<_, String>(6)?;
+    let topics_json = row.get::<_, String>(6)?;
+    let referenced_json = row.get::<_, String>(7)?;
     Ok(ExternalWork {
         id: row.get(0)?,
         title: row.get(1)?,
@@ -1147,6 +1166,7 @@ fn external_work_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExternalW
         publication_year: row.get(3)?,
         cited_by_count: row.get::<_, i64>(4)?.max(0) as u64,
         authorships: serde_json::from_str(&authorships_json).unwrap_or_default(),
+        topics: serde_json::from_str(&topics_json).unwrap_or_default(),
         referenced_work_ids: serde_json::from_str(&referenced_json).unwrap_or_default(),
     })
 }
@@ -1288,6 +1308,7 @@ CREATE TABLE IF NOT EXISTS external_works (
     publication_year INTEGER,
     cited_by_count INTEGER NOT NULL DEFAULT 0,
     authorships_json TEXT NOT NULL,
+    topics_json TEXT NOT NULL DEFAULT '[]',
     referenced_works_json TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -1530,6 +1551,7 @@ mod tests {
             publication_year: Some(2024),
             cited_by_count: 12,
             authorships: vec!["Ada Lovelace".into()],
+            topics: vec!["Memory safety".into()],
             referenced_work_ids: vec!["https://openalex.org/W0".into()],
         };
         store.upsert_external_work(&work).unwrap();
