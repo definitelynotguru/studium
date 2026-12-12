@@ -93,6 +93,8 @@ step "notes attach to items without replacing them"
 $BIN --db "$DB" note create "$item_id" --title "Evidence" --text "Important note body" >/dev/null
 notes=$($BIN --db "$DB" note list "$item_id")
 need "$notes" "Important note body" "note round trip"
+note_search=$($BIN --db "$DB" search "Important note body")
+need "$note_search" "Evidence" "note body full-text search"
 
 step "research workspace questions, hypotheses, evidence, and queue"
 workspace=$($BIN --db "$DB" workspace create "Memory safety review")

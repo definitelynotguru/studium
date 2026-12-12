@@ -73,7 +73,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Plaintext note editing | Child notes edit title/body in-place and autosave plaintext plus safe HTML representation | scenario |
 
 | Autosave | Edits persist transactionally without focus-loss data loss | inventory |
-| Search | Note text participates in library search | inventory |
+| Search | Note plaintext participates in SQLite FTS search and reindexes without stale content | scenario |
 | Export | HTML/Markdown/print behavior preserves citations and embedded media | inventory |
 
 ## Attachments and files

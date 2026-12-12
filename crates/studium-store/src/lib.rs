@@ -909,11 +909,64 @@ impl Store {
                 note.plain_text,
             ],
         )?;
+        Self::reindex_note_item_tx(tx, note.item_id)?;
+        Ok(())
+    }
+
+    fn reindex_note_item_tx(tx: &Connection, item_id: ItemId) -> Result<()> {
+        let mut field_stmt =
+            tx.prepare("SELECT value FROM item_fields WHERE item_id = ?1 ORDER BY field_key")?;
+        let fields = field_stmt
+            .query_map(params![item_id.to_string()], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut note_stmt =
+            tx.prepare("SELECT plain_text FROM notes WHERE item_id = ?1 ORDER BY title")?;
+        let notes = note_stmt
+            .query_map(params![item_id.to_string()], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let body = fields
+            .into_iter()
+            .chain(notes)
+            .collect::<Vec<_>>()
+            .join("\n");
+        tx.execute(
+            "UPDATE item_search SET body = ?1 WHERE item_id = ?2",
+            params![body, item_id.to_string()],
+        )?;
         Ok(())
     }
 
     pub fn upsert_note(&self, note: &Note) -> Result<()> {
         Self::upsert_note_tx(&self.conn, note)
+    }
+
+    pub fn all_notes(&self) -> Result<Vec<Note>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, item_id, parent_item_id, title, html, plain_text FROM notes ORDER BY title",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })?;
+        let mut notes = Vec::new();
+        for row in rows {
+            let (id, note_item_id, parent_item_id, title, html, plain_text) = row?;
+            notes.push(Note {
+                id: studium_core::NoteId::parse(&id)?,
+                item_id: ItemId::parse(&note_item_id)?,
+                parent_item_id: parent_item_id.map(|id| ItemId::parse(&id)).transpose()?,
+                title,
+                html,
+                plain_text,
+            });
+        }
+        Ok(notes)
     }
 
     pub fn notes_for_item(&self, item_id: ItemId) -> Result<Vec<Note>> {
@@ -2005,5 +2058,49 @@ mod tests {
             .unwrap();
         assert!(store.item(item.id).unwrap().unwrap().deleted);
         assert!(store.search("Paper", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn note_plain_text_is_indexed_and_reindexed_without_stale_text() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("Test").unwrap();
+        let mut parent = Item::new(library, ItemKind::JournalArticle);
+        parent.set_field("title", "Parent paper").unwrap();
+        store.upsert_item(&parent).unwrap();
+        let mut note_item = Item::new(library, ItemKind::Note);
+        note_item.set_field("title", "Evidence").unwrap();
+        let note = Note {
+            id: studium_core::NoteId::new(),
+            item_id: note_item.id,
+            parent_item_id: Some(parent.id),
+            title: "Evidence".into(),
+            html: "<p>first phrase</p>".into(),
+            plain_text: "first phrase".into(),
+        };
+        store.create_note(&note_item, &note).unwrap();
+        assert!(
+            store
+                .search("extraordinary", 10)
+                .unwrap()
+                .iter()
+                .all(|item| item.id != note_item.id)
+        );
+        let mut updated = note.clone();
+        updated.plain_text = "extraordinary evidence".into();
+        store.upsert_note(&updated).unwrap();
+        assert!(
+            store
+                .search("extraordinary", 10)
+                .unwrap()
+                .iter()
+                .any(|item| item.id == note_item.id)
+        );
+        assert!(
+            store
+                .search("phrase", 10)
+                .unwrap()
+                .iter()
+                .all(|item| item.id != note_item.id)
+        );
     }
 }

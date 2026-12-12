@@ -111,6 +111,7 @@ struct State {
     graph_nodes: Vec<GraphNodeView>,
     selected_attachments: Vec<Attachment>,
     selected_notes: Vec<Note>,
+    note_texts: BTreeMap<ItemId, String>,
     child_links: Vec<ChildItemLink>,
     expanded_items: BTreeSet<ItemId>,
     metadata: MetadataEditorState,
@@ -283,11 +284,19 @@ impl State {
         if let Some(parent) = db.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let (items, workspaces, collections, saved_searches, child_links, status) =
+        let (items, workspaces, collections, saved_searches, note_texts, child_links, status) =
             match Store::open(db) {
                 Ok(store) => {
-                    let items = store.list_items(10_000).unwrap_or_default();
+                    let mut items = store.list_items(10_000).unwrap_or_default();
+                    let mut trashed = store.list_trash_items(10_000).unwrap_or_default();
+                    items.append(&mut trashed);
                     let child_links = store.child_item_links().unwrap_or_default();
+                    let note_texts = store
+                        .all_notes()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|note| (note.item_id, note.plain_text))
+                        .collect::<BTreeMap<_, _>>();
                     let (workspaces, collections, saved_searches) = store
                         .ensure_library("My Library")
                         .and_then(|library_id| {
@@ -304,6 +313,7 @@ impl State {
                         workspaces,
                         collections,
                         saved_searches,
+                        note_texts,
                         child_links,
                         format!("{count} items"),
                     )
@@ -313,6 +323,7 @@ impl State {
                     Vec::new(),
                     Vec::new(),
                     Vec::new(),
+                    BTreeMap::new(),
                     Vec::new(),
                     format!("Could not open library: {error}"),
                 ),
@@ -340,6 +351,7 @@ impl State {
             graph_nodes: Vec::new(),
             selected_attachments: Vec::new(),
             selected_notes: Vec::new(),
+            note_texts,
             expanded_items: child_links.iter().map(|link| link.parent_item_id).collect(),
             child_links,
             metadata: MetadataEditorState::default(),
@@ -575,6 +587,7 @@ fn library_rows(
     query: &str,
     expanded: &BTreeSet<ItemId>,
     advanced_query: Option<&AdvancedSearchQuery>,
+    note_texts: &BTreeMap<ItemId, String>,
 ) -> Vec<LibraryRow> {
     let mut rows = Vec::new();
     for (item_index, item) in items.iter().enumerate() {
@@ -592,7 +605,7 @@ fn library_rows(
                 continue;
             }
         }
-        if !query.is_empty() && !subtree_matches(items, links, item.id, query, 0) {
+        if !query.is_empty() && !subtree_matches(items, links, item.id, query, 0, note_texts) {
             continue;
         }
         if advanced_query.is_some_and(|search| !search.matches(item)) {
@@ -605,19 +618,25 @@ fn library_rows(
             has_children,
         });
         if expanded.contains(&item.id) {
-            append_child_rows(items, links, item.id, query, expanded, 1, &mut rows);
+            append_child_rows(
+                items, links, item.id, query, expanded, 1, &mut rows, note_texts,
+            );
         }
     }
     rows
 }
 
-fn trash_rows(items: &[Item], query: &str) -> Vec<LibraryRow> {
+fn trash_rows(
+    items: &[Item],
+    query: &str,
+    note_texts: &BTreeMap<ItemId, String>,
+) -> Vec<LibraryRow> {
     items
         .iter()
         .enumerate()
         .filter(|(_, item)| item.deleted)
         .filter(|(_, item)| !matches!(item.kind, ItemKind::Attachment | ItemKind::Annotation))
-        .filter(|(_, item)| item_matches_query(item, query))
+        .filter(|(_, item)| item_matches_query(item, query, note_texts))
         .map(|(item_index, _)| LibraryRow {
             item_index,
             depth: 0,
@@ -634,6 +653,7 @@ fn append_child_rows(
     expanded: &BTreeSet<ItemId>,
     depth: usize,
     rows: &mut Vec<LibraryRow>,
+    note_texts: &BTreeMap<ItemId, String>,
 ) {
     if depth > 16 {
         return;
@@ -650,7 +670,9 @@ fn append_child_rows(
         .collect::<Vec<_>>();
     children.sort_by_key(|(index, _)| items[*index].title().to_lowercase());
     for (item_index, _) in children {
-        if !query.is_empty() && !subtree_matches(items, links, items[item_index].id, query, depth) {
+        if !query.is_empty()
+            && !subtree_matches(items, links, items[item_index].id, query, depth, note_texts)
+        {
             continue;
         }
         let has_children = links
@@ -670,6 +692,7 @@ fn append_child_rows(
                 expanded,
                 depth + 1,
                 rows,
+                note_texts,
             );
         }
     }
@@ -681,6 +704,7 @@ fn subtree_matches(
     item_id: ItemId,
     query: &str,
     depth: usize,
+    note_texts: &BTreeMap<ItemId, String>,
 ) -> bool {
     if depth > 16 {
         return false;
@@ -688,16 +712,25 @@ fn subtree_matches(
     let Some(item) = items.iter().find(|item| item.id == item_id) else {
         return false;
     };
-    if item_matches_query(item, query) {
+    if item_matches_query(item, query, note_texts) {
         return true;
     }
     links
         .iter()
         .filter(|link| link.parent_item_id == item_id)
-        .any(|link| subtree_matches(items, links, link.child_item_id, query, depth + 1))
+        .any(|link| {
+            subtree_matches(
+                items,
+                links,
+                link.child_item_id,
+                query,
+                depth + 1,
+                note_texts,
+            )
+        })
 }
 
-fn item_matches_query(item: &Item, query: &str) -> bool {
+fn item_matches_query(item: &Item, query: &str, note_texts: &BTreeMap<ItemId, String>) -> bool {
     query.is_empty()
         || item.title().to_lowercase().contains(query)
         || item
@@ -708,6 +741,9 @@ fn item_matches_query(item: &Item, query: &str) -> bool {
             .tags
             .iter()
             .any(|tag| tag.to_lowercase().contains(query))
+        || note_texts
+            .get(&item.id)
+            .is_some_and(|text| text.to_lowercase().contains(query))
 }
 
 fn create_collection_from_editor(s: &mut State) {
@@ -1112,6 +1148,7 @@ fn create_child_note_for_selected(s: &mut State) {
         kind: studium_core::ChildItemKind::Note,
     });
     s.expanded_items.insert(parent_id);
+    s.note_texts.insert(note_item_id, String::new());
     s.items.push(note_item);
     s.selected = s.items.len() - 1;
     s.selected_workspace = None;
@@ -1188,7 +1225,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .and_then(|index| s.saved_searches.get(index))
         .map(|search| &search.query);
     let visible_rows = if s.show_trash {
-        trash_rows(&s.items, &query)
+        trash_rows(&s.items, &query, &s.note_texts)
     } else {
         library_rows(
             &s.items,
@@ -1197,6 +1234,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             &query,
             &s.expanded_items,
             advanced_query,
+            &s.note_texts,
         )
     };
 
@@ -4320,6 +4358,7 @@ fn persist_note_field(s: &mut State, key: &'static str) {
         _ => unreachable!(),
     }
     s.selected_notes[note_index] = note.clone();
+    s.note_texts.insert(note_item_id, note.plain_text.clone());
     if key == "title" {
         if let Some(item) = s.items.iter_mut().find(|item| item.id == note_item_id) {
             let _ = item.set_field("title", value.clone());
@@ -5241,7 +5280,15 @@ second"
         let mut deleted = Item::new(library, ItemKind::JournalArticle);
         deleted.set_field("title", "Deleted").unwrap();
         deleted.deleted = true;
-        let rows = library_rows(&[live, deleted], &[], None, "", &BTreeSet::new(), None);
+        let rows = library_rows(
+            &[live, deleted],
+            &[],
+            None,
+            "",
+            &BTreeSet::new(),
+            None,
+            &BTreeMap::new(),
+        );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].item_index, 0);
     }
@@ -5269,19 +5316,27 @@ second"
             },
         ];
         let expanded = [items[0].id].into_iter().collect::<BTreeSet<_>>();
-        let rows = library_rows(&items, &links, None, "", &expanded, None);
+        let rows = library_rows(&items, &links, None, "", &expanded, None, &BTreeMap::new());
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].depth, 0);
         assert!(rows[0].has_children);
         assert_eq!(rows[1].depth, 1);
         assert_eq!(rows[2].depth, 1);
 
-        let rows = library_rows(&items, &links, None, "zebra", &expanded, None);
+        let rows = library_rows(
+            &items,
+            &links,
+            None,
+            "zebra",
+            &expanded,
+            None,
+            &BTreeMap::new(),
+        );
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].item_index, 2);
 
         let collapsed = BTreeSet::new();
-        let rows = library_rows(&items, &links, None, "", &collapsed, None);
+        let rows = library_rows(&items, &links, None, "", &collapsed, None, &BTreeMap::new());
         assert_eq!(rows.len(), 1);
     }
 
@@ -5773,6 +5828,7 @@ second"
             "",
             &state.expanded_items,
             Some(&state.saved_searches[0].query),
+            &state.note_texts,
         );
         assert_eq!(rows.len(), 1);
         assert_eq!(state.items[rows[0].item_index].title(), "Memory safety");
@@ -5813,7 +5869,7 @@ second"
             .unwrap();
         trash_selected_item(&mut state);
         assert!(state.items[state.selected].deleted);
-        assert_eq!(trash_rows(&state.items, "").len(), 1);
+        assert_eq!(trash_rows(&state.items, "", &state.note_texts).len(), 1);
         state.show_trash = true;
         state.selected = state
             .items
@@ -5887,5 +5943,33 @@ second"
         rt.frame(0.0);
         assert!(rt.find("identifier-input").is_some());
         assert!(rt.find("identifier-lookup").is_some());
+    }
+
+    #[test]
+    fn quick_filter_matches_child_note_plaintext() {
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::JournalArticle);
+        parent.set_field("title", "Parent").unwrap();
+        let mut note = Item::new(library, ItemKind::Note);
+        note.set_field("title", "Evidence").unwrap();
+        let links = vec![ChildItemLink {
+            child_item_id: note.id,
+            parent_item_id: parent.id,
+            kind: studium_core::ChildItemKind::Note,
+        }];
+        let expanded = [parent.id].into_iter().collect::<BTreeSet<_>>();
+        let note_texts = [(note.id, "unusual evidence phrase".to_owned())]
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        let rows = library_rows(
+            &[parent, note],
+            &links,
+            None,
+            "unusual evidence",
+            &expanded,
+            None,
+            &note_texts,
+        );
+        assert_eq!(rows.len(), 2);
     }
 }
