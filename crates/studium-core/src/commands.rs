@@ -1,6 +1,6 @@
 use crate::{
     Annotation, Collection, CollectionId, Creator, GraphEdge, Item, ItemId, LibraryId,
-    MetadataValue, Note,
+    MetadataValue, Note, Workspace,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -41,6 +41,9 @@ pub enum LibraryCommand {
     },
     AddGraphEdge {
         edge: GraphEdge,
+    },
+    UpsertWorkspace {
+        workspace: Workspace,
     },
     CreateNote {
         item: Item,
@@ -89,6 +92,9 @@ pub enum LibraryEvent {
     GraphEdgeAdded {
         source: ItemId,
         target: ItemId,
+    },
+    WorkspaceUpdated {
+        workspace_id: crate::WorkspaceId,
     },
     NoteUpdated {
         item_id: ItemId,

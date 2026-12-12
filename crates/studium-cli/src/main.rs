@@ -545,7 +545,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     evidence_board: Vec::new(),
                     notes: Default::default(),
                 };
-                store.upsert_workspace(&workspace)?;
+                store.apply(LibraryCommand::UpsertWorkspace {
+                    workspace: workspace.clone(),
+                })?;
                 println!("{}\t{}", workspace.id, workspace.name);
             }
             WorkspaceCommands::Show { workspace } => {
@@ -558,7 +560,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     text,
                     item_ids: Default::default(),
                 });
-                store.upsert_workspace(&workspace)?;
+                store.apply(LibraryCommand::UpsertWorkspace {
+                    workspace: workspace.clone(),
+                })?;
                 println!("{}\tquestions={}", workspace.id, workspace.questions.len());
             }
             WorkspaceCommands::Hypothesis {
@@ -575,7 +579,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     confidence,
                     evidence_item_ids: Default::default(),
                 });
-                store.upsert_workspace(&workspace)?;
+                store.apply(LibraryCommand::UpsertWorkspace {
+                    workspace: workspace.clone(),
+                })?;
                 println!(
                     "{}\thypotheses={}",
                     workspace.id,
@@ -632,7 +638,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     created_at: studium_core::time::now_iso8601(),
                 });
                 workspace.evidence_board.sort_by_key(|card| card.position);
-                store.upsert_workspace(&workspace)?;
+                store.apply(LibraryCommand::UpsertWorkspace {
+                    workspace: workspace.clone(),
+                })?;
                 println!(
                     "{}	evidence={}	board={}",
                     workspace.id,
@@ -661,7 +669,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 workspace
                     .reading_queue
                     .sort_by_key(|entry| (entry.priority, entry.position));
-                store.upsert_workspace(&workspace)?;
+                store.apply(LibraryCommand::UpsertWorkspace {
+                    workspace: workspace.clone(),
+                })?;
                 println!("{}\tqueue={}", workspace.id, workspace.reading_queue.len());
             }
         },

@@ -94,6 +94,7 @@ struct State {
     selected: usize,
     status: String,
     reader: Option<ReaderState>,
+    db_path: PathBuf,
     primary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
     secondary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
     pdf_search_results: Latest<Result<PdfDocumentSearch, String>>,
@@ -108,6 +109,9 @@ struct State {
     creator_editor: CreatorEditorState,
     tag_editor: TagEditorState,
     collection_name: TextEdit,
+    workspace_name: TextEdit,
+    workspace_question: TextEdit,
+    workspace_hypothesis: TextEdit,
     note_editor: NoteEditorState,
     annotation_comments: BTreeMap<ItemId, TextEdit>,
     evidence_quotes: BTreeMap<EvidenceId, TextEdit>,
@@ -301,6 +305,7 @@ impl State {
             selected: 0,
             status,
             reader: None,
+            db_path: db.clone(),
             primary_pdf_results: Latest::default(),
             secondary_pdf_results: Latest::default(),
             pdf_search_results: Latest::default(),
@@ -315,6 +320,9 @@ impl State {
             creator_editor: CreatorEditorState::default(),
             tag_editor: TagEditorState::default(),
             collection_name: TextEdit::default(),
+            workspace_name: TextEdit::default(),
+            workspace_question: TextEdit::default(),
+            workspace_hypothesis: TextEdit::default(),
             note_editor: NoteEditorState::default(),
             annotation_comments: BTreeMap::new(),
             evidence_quotes: BTreeMap::new(),
@@ -355,7 +363,7 @@ impl State {
         let Some(item_id) = self.items.get(self.selected).map(|item| item.id) else {
             return;
         };
-        let Ok(store) = Store::open(default_db_path()) else {
+        let Ok(store) = Store::open(self.db_path.clone()) else {
             return;
         };
         self.selected_attachments = store.attachments_for_item(item_id).unwrap_or_default();
@@ -637,7 +645,7 @@ fn create_collection_from_editor(s: &mut State) {
     if name.is_empty() {
         return;
     }
-    let Ok(mut store) = Store::open(default_db_path()) else {
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
         s.status = "Could not open library".to_owned();
         return;
     };
@@ -734,7 +742,7 @@ fn toggle_selected_collection_membership(s: &mut State) {
             collection_id,
         }
     };
-    if let Ok(mut store) = Store::open(default_db_path()) {
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
         if store.apply(command).is_ok() {
             if currently_member {
                 s.collections[collection_index].item_ids.remove(&item_id);
@@ -748,7 +756,7 @@ fn toggle_selected_collection_membership(s: &mut State) {
 }
 
 fn create_library_item(s: &mut State) {
-    let Ok(mut store) = Store::open(default_db_path()) else {
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
         s.status = "Could not open library".to_owned();
         return;
     };
@@ -805,7 +813,7 @@ fn create_child_note_for_selected(s: &mut State) {
     };
     let note_item_id = note_item.id;
     let parent_id = parent.id;
-    if let Ok(mut store) = Store::open(default_db_path()) {
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
         if store
             .apply(studium_core::LibraryCommand::CreateNote {
                 item: note_item.clone(),
@@ -844,7 +852,7 @@ fn trash_selected_item(s: &mut State) {
         return;
     };
     let item_id = s.items[item_index].id;
-    if let Ok(mut store) = Store::open(default_db_path()) {
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
         if store
             .apply(studium_core::LibraryCommand::TrashItem { item_id })
             .is_ok()
@@ -1101,13 +1109,52 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
     }
-    collections = collections.child(
-        text("Workspaces")
-            .font(type_::LABEL)
-            .color(t.text_secondary)
-            .px(8.0)
-            .py(6.0),
-    );
+    collections = collections
+        .child(
+            text("Workspaces")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .px(8.0)
+                .py(6.0),
+        )
+        .child(
+            row()
+                .key("workspace-create-row")
+                .w_full()
+                .h(30.0)
+                .px(4.0)
+                .gap(4.0)
+                .center_y()
+                .child(
+                    text_input(&s.workspace_name, type_::BODY)
+                        .key("workspace-new-name")
+                        .label("New workspace")
+                        .placeholder("New workspace", t.text_secondary)
+                        .color(t.text)
+                        .w(150.0)
+                        .h(26.0)
+                        .px(6.0)
+                        .radius(radius::SM)
+                        .fill(t.card)
+                        .border(1.0, t.card_border)
+                        .single_line()
+                        .on_edit(|s: &mut State| &mut s.workspace_name)
+                        .on_submit(|s: &mut State, _| create_workspace_from_editor(s)),
+                )
+                .child(
+                    row()
+                        .key("workspace-create")
+                        .role("button")
+                        .label("Create workspace")
+                        .h(24.0)
+                        .px(6.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(t.control_off)
+                        .child(text("New").font(type_::LABEL).color(t.text))
+                        .on_press(|s: &mut State| create_workspace_from_editor(s)),
+                ),
+        );
     for (workspace_index, workspace) in s.workspaces.iter().enumerate() {
         let selected = s.selected_workspace == Some(workspace_index);
         collections = collections.child(
@@ -1126,6 +1173,10 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     Color::TRANSPARENT
                 })
                 .on_press(move |s: &mut State| {
+                    if s.selected_workspace != Some(workspace_index) {
+                        s.workspace_question = TextEdit::default();
+                        s.workspace_hypothesis = TextEdit::default();
+                    }
                     s.selected_workspace = Some(workspace_index);
                     s.selected_collection = None;
                 })
@@ -1895,7 +1946,7 @@ fn persist_annotation_comment(s: &mut State, annotation_id: ItemId) {
             }
         }
     }
-    if let Ok(mut store) = Store::open(default_db_path()) {
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
         for annotation in changed.values() {
             let _ = store.apply(studium_core::LibraryCommand::UpsertAnnotation {
                 annotation: annotation.clone(),
@@ -1905,7 +1956,7 @@ fn persist_annotation_comment(s: &mut State, annotation_id: ItemId) {
 }
 
 fn delete_reader_annotation(s: &mut State, annotation_id: ItemId) {
-    let Ok(mut store) = Store::open(default_db_path()) else {
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
         return;
     };
     if store
@@ -2178,7 +2229,7 @@ fn persist_reader_view_state(s: &State) {
         page: reader.primary.page,
         zoom: reader.primary.zoom.get(),
     };
-    if let Ok(store) = Store::open(default_db_path()) {
+    if let Ok(store) = Store::open(s.db_path.clone()) {
         let _ = store.upsert_reader_view_state(state);
     }
 }
@@ -2209,10 +2260,164 @@ fn mark_queue_entry_read(s: &mut State, workspace_index: usize, item_id: ItemId)
     };
     entry.status = studium_core::ReadingStatus::Read;
     let workspace = workspace.clone();
-    if let Ok(store) = Store::open(default_db_path()) {
-        if store.upsert_workspace(&workspace).is_ok() {
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
+        if store
+            .apply(studium_core::LibraryCommand::UpsertWorkspace {
+                workspace: workspace.clone(),
+            })
+            .is_ok()
+        {
             s.status = format!("Marked reading-queue item as read in {}", workspace.name);
         }
+    }
+}
+
+fn persist_workspace_model(s: &mut State, workspace: &Workspace) -> bool {
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library".to_owned();
+        return false;
+    };
+    if store
+        .apply(studium_core::LibraryCommand::UpsertWorkspace {
+            workspace: workspace.clone(),
+        })
+        .is_err()
+    {
+        s.status = "Could not save workspace".to_owned();
+        return false;
+    }
+    true
+}
+
+fn create_workspace_from_editor(s: &mut State) {
+    let name = s.workspace_name.text.trim().to_owned();
+    if name.is_empty() {
+        return;
+    }
+    let Ok(store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library".to_owned();
+        return;
+    };
+    let library_id = match s
+        .items
+        .first()
+        .map(|item| item.library_id)
+        .or_else(|| {
+            s.collections
+                .first()
+                .map(|collection| collection.library_id)
+        })
+        .or_else(|| store.ensure_library("My Library").ok())
+    {
+        Some(library_id) => library_id,
+        None => {
+            s.status = "Could not create library".to_owned();
+            return;
+        }
+    };
+    let workspace = Workspace {
+        id: studium_core::WorkspaceId::new(),
+        library_id,
+        name: name.clone(),
+        questions: Vec::new(),
+        hypotheses: Vec::new(),
+        reading_queue: Vec::new(),
+        evidence_board: Vec::new(),
+        notes: Default::default(),
+    };
+    if !persist_workspace_model(s, &workspace) {
+        return;
+    }
+    s.workspaces.push(workspace);
+    s.workspaces
+        .sort_by_key(|workspace| workspace.name.to_lowercase());
+    s.selected_workspace = s
+        .workspaces
+        .iter()
+        .position(|workspace| workspace.name == name);
+    s.selected_collection = None;
+    s.workspace_name = TextEdit::default();
+    s.status = format!("Created workspace {name}");
+}
+
+fn add_workspace_question(s: &mut State, workspace_index: usize) {
+    let text = s.workspace_question.text.trim().to_owned();
+    if text.is_empty() {
+        return;
+    }
+    let Some(workspace) = s.workspaces.get_mut(workspace_index) else {
+        return;
+    };
+    workspace.questions.push(studium_core::ResearchQuestion {
+        text: text.clone(),
+        item_ids: Default::default(),
+    });
+    let workspace = workspace.clone();
+    if persist_workspace_model(s, &workspace) {
+        if let Some(slot) = s.workspaces.get_mut(workspace_index) {
+            *slot = workspace;
+        }
+        s.workspace_question = TextEdit::default();
+        s.status = "Added research question".to_owned();
+    }
+}
+
+fn add_workspace_hypothesis(s: &mut State, workspace_index: usize) {
+    let statement = s.workspace_hypothesis.text.trim().to_owned();
+    if statement.is_empty() {
+        return;
+    }
+    let Some(workspace) = s.workspaces.get_mut(workspace_index) else {
+        return;
+    };
+    workspace.hypotheses.push(studium_core::Hypothesis {
+        statement,
+        confidence: 50,
+        evidence_item_ids: Default::default(),
+    });
+    let workspace = workspace.clone();
+    if persist_workspace_model(s, &workspace) {
+        if let Some(slot) = s.workspaces.get_mut(workspace_index) {
+            *slot = workspace;
+        }
+        s.workspace_hypothesis = TextEdit::default();
+        s.status = "Added hypothesis".to_owned();
+    }
+}
+
+fn enqueue_selected_item_in_workspace(s: &mut State, workspace_index: usize) {
+    let Some(item_id) = selected_collection_target_item(s) else {
+        s.status = "Select an item before enqueueing".to_owned();
+        return;
+    };
+    let Some(workspace) = s.workspaces.get_mut(workspace_index) else {
+        return;
+    };
+    if let Some(entry) = workspace
+        .reading_queue
+        .iter_mut()
+        .find(|entry| entry.item_id == item_id)
+    {
+        entry.status = studium_core::ReadingStatus::Reading;
+    } else {
+        workspace
+            .reading_queue
+            .push(studium_core::ReadingQueueEntry {
+                item_id,
+                status: studium_core::ReadingStatus::Reading,
+                position: workspace.reading_queue.len() as u32,
+                priority: 1,
+            });
+    }
+    workspace
+        .reading_queue
+        .sort_by_key(|entry| (entry.priority, entry.position));
+    let workspace = workspace.clone();
+    if persist_workspace_model(s, &workspace) {
+        if let Some(slot) = s.workspaces.get_mut(workspace_index) {
+            *slot = workspace;
+        }
+        s.status = "Added item to reading queue".to_owned();
     }
 }
 
@@ -2263,8 +2468,13 @@ fn add_selected_item_evidence(s: &mut State, workspace_index: usize) {
         hypothesis.evidence_item_ids.insert(item_id);
     }
     let workspace = workspace.clone();
-    if let Ok(store) = Store::open(default_db_path()) {
-        if store.upsert_workspace(&workspace).is_ok() {
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
+        if store
+            .apply(studium_core::LibraryCommand::UpsertWorkspace {
+                workspace: workspace.clone(),
+            })
+            .is_ok()
+        {
             s.status = format!("Added evidence to hypothesis 0 in {}", workspace.name);
         }
     }
@@ -2295,8 +2505,13 @@ fn remove_workspace_evidence(s: &mut State, workspace_index: usize, evidence_id:
         card.position = position as u32;
     }
     let workspace = workspace.clone();
-    if let Ok(store) = Store::open(default_db_path()) {
-        if store.upsert_workspace(&workspace).is_ok() {
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
+        if store
+            .apply(studium_core::LibraryCommand::UpsertWorkspace {
+                workspace: workspace.clone(),
+            })
+            .is_ok()
+        {
             s.status = format!("Removed evidence from {}", workspace.name);
         }
     }
@@ -2407,8 +2622,10 @@ fn persist_evidence_field(s: &mut State, evidence_id: EvidenceId, key: &'static 
         _ => unreachable!(),
     }
     s.workspaces[workspace_index] = workspace.clone();
-    if let Ok(store) = Store::open(default_db_path()) {
-        let _ = store.upsert_workspace(&workspace);
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
+        let _ = store.apply(studium_core::LibraryCommand::UpsertWorkspace {
+            workspace: workspace.clone(),
+        });
     }
 }
 
@@ -2449,6 +2666,104 @@ fn workspace_pane(
             .font(type_::TITLE)
             .color(text_color),
     );
+    pane = pane
+        .child(
+            row()
+                .key("workspace-question-add-row")
+                .w_full()
+                .gap(4.0)
+                .center_y()
+                .child(
+                    text_input(&state.workspace_question, type_::BODY)
+                        .key("workspace-new-question")
+                        .label("New research question")
+                        .placeholder("Research question", secondary)
+                        .color(text_color)
+                        .w(190.0)
+                        .h(28.0)
+                        .px(6.0)
+                        .radius(radius::SM)
+                        .fill(Color::TRANSPARENT)
+                        .border(1.0, border)
+                        .single_line()
+                        .on_edit(|s: &mut State| &mut s.workspace_question)
+                        .on_submit(move |s: &mut State, _| {
+                            add_workspace_question(s, workspace_index)
+                        }),
+                )
+                .child(
+                    row()
+                        .key("workspace-add-question")
+                        .role("button")
+                        .label("Add research question")
+                        .h(26.0)
+                        .px(7.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(secondary.alpha(0.12))
+                        .child(text("Add").font(type_::LABEL).color(text_color))
+                        .on_press(move |s: &mut State| add_workspace_question(s, workspace_index)),
+                ),
+        )
+        .child(
+            row()
+                .key("workspace-hypothesis-add-row")
+                .w_full()
+                .gap(4.0)
+                .center_y()
+                .child(
+                    text_input(&state.workspace_hypothesis, type_::BODY)
+                        .key("workspace-new-hypothesis")
+                        .label("New hypothesis")
+                        .placeholder("Hypothesis", secondary)
+                        .color(text_color)
+                        .w(190.0)
+                        .h(28.0)
+                        .px(6.0)
+                        .radius(radius::SM)
+                        .fill(Color::TRANSPARENT)
+                        .border(1.0, border)
+                        .single_line()
+                        .on_edit(|s: &mut State| &mut s.workspace_hypothesis)
+                        .on_submit(move |s: &mut State, _| {
+                            add_workspace_hypothesis(s, workspace_index)
+                        }),
+                )
+                .child(
+                    row()
+                        .key("workspace-add-hypothesis")
+                        .role("button")
+                        .label("Add hypothesis")
+                        .h(26.0)
+                        .px(7.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(secondary.alpha(0.12))
+                        .child(text("Add").font(type_::LABEL).color(text_color))
+                        .on_press(move |s: &mut State| {
+                            add_workspace_hypothesis(s, workspace_index)
+                        }),
+                ),
+        )
+        .child(
+            row()
+                .key("workspace-enqueue-selected")
+                .role("button")
+                .label("Add selected item to reading queue")
+                .h(28.0)
+                .px(9.0)
+                .center()
+                .radius(radius::SM)
+                .fill(secondary.alpha(0.14))
+                .on_press(move |s: &mut State| {
+                    enqueue_selected_item_in_workspace(s, workspace_index)
+                })
+                .child(
+                    text("Enqueue selected item")
+                        .font(type_::LABEL)
+                        .color(text_color),
+                ),
+        );
     let read = workspace
         .reading_queue
         .iter()
@@ -2862,7 +3177,7 @@ fn persist_creator_rows(s: &mut State) {
         item.creators = creators.clone();
         item.modified_at = studium_core::time::now_iso8601();
     }
-    if let Ok(mut store) = Store::open(default_db_path()) {
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
         let _ = store.apply(studium_core::LibraryCommand::UpdateItemCreators { item_id, creators });
     }
 }
@@ -2991,7 +3306,7 @@ fn add_tag_to_selected(s: &mut State) {
         let _ = item.add_tag(tag.clone());
         item.modified_at = studium_core::time::now_iso8601();
     }
-    if let Ok(mut store) = Store::open(default_db_path()) {
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
         let _ = store.apply(studium_core::LibraryCommand::AddTag {
             item_id,
             tag: tag.clone(),
@@ -3005,7 +3320,7 @@ fn remove_tag_from_item(s: &mut State, item_id: ItemId, tag: String) {
         item.tags.remove(&tag);
         item.modified_at = studium_core::time::now_iso8601();
     }
-    if let Ok(mut store) = Store::open(default_db_path()) {
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
         let _ = store.apply(studium_core::LibraryCommand::RemoveTag { item_id, tag });
     }
 }
@@ -3374,7 +3689,7 @@ fn persist_note_field(s: &mut State, key: &'static str) {
             let _ = item.set_field("title", value.clone());
         }
     }
-    if let Ok(mut store) = Store::open(default_db_path()) {
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
         let _ = store.apply(studium_core::LibraryCommand::UpsertNote { note: note.clone() });
         if key == "title" {
             let fields = [("title".to_owned(), MetadataValue::Text(value))]
@@ -3455,7 +3770,7 @@ fn persist_metadata_field(s: &mut State, key: &'static str) {
         let _ = item.set_field(key, value.clone());
         item.modified_at = studium_core::time::now_iso8601();
     }
-    if let Ok(mut store) = Store::open(default_db_path()) {
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
         let fields = [(key.to_owned(), MetadataValue::Text(value))]
             .into_iter()
             .collect();
@@ -3582,8 +3897,12 @@ fn underline_color() -> Color {
     Color::srgba(0x2ea8ffcc)
 }
 
-fn load_page_annotation_models(attachment_item_id: ItemId, page: u32) -> Vec<Annotation> {
-    let Ok(store) = Store::open(default_db_path()) else {
+fn load_page_annotation_models(
+    db: PathBuf,
+    attachment_item_id: ItemId,
+    page: u32,
+) -> Vec<Annotation> {
+    let Ok(store) = Store::open(db) else {
         return Vec::new();
     };
     store
@@ -3667,7 +3986,7 @@ fn create_annotation(s: &mut State, kind: AnnotationKind) {
         return;
     };
 
-    let Ok(mut store) = Store::open(default_db_path()) else {
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
         return;
     };
     let mut annotation_item = Item::new(library_id, ItemKind::Annotation);
@@ -3863,7 +4182,8 @@ fn apply_pdf_result(
             pane.positioned =
                 positioned_from_glyphs(loaded.glyphs, loaded.page_width, loaded.page_height);
             pane.page_text = pane.positioned.text().to_owned();
-            pane.annotations = load_page_annotation_models(attachment_item_id, loaded.page);
+            pane.annotations =
+                load_page_annotation_models(s.db_path.clone(), attachment_item_id, loaded.page);
             let (highlights, underlines) = annotation_visuals(&pane.annotations);
             pane.highlights = highlights;
             pane.underline_rects = underlines;
@@ -3936,6 +4256,8 @@ mod tests {
         assert!(rt.find("trash-selected").is_some());
         assert!(rt.find("collection-new-name").is_some());
         assert!(rt.find("collection-create").is_some());
+        assert!(rt.find("workspace-new-name").is_some());
+        assert!(rt.find("workspace-create").is_some());
     }
 
     #[test]
@@ -4378,6 +4700,43 @@ second"
         assert!(
             rt.find(&format!("evidence-comment-{evidence_id}"))
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn workspace_editors_add_question_hypothesis_and_queue_entry() {
+        let mut state = State::default();
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Queue paper").unwrap();
+        let item_id = item.id;
+        state.items = vec![item];
+        state.selected = 0;
+        state.workspaces.push(Workspace {
+            id: studium_core::WorkspaceId::new(),
+            library_id: library,
+            name: "Memory safety".into(),
+            questions: vec![],
+            hypotheses: vec![],
+            reading_queue: vec![],
+            evidence_board: vec![],
+            notes: Default::default(),
+        });
+        state.workspace_question.text = "Which mitigations compose?".into();
+        add_workspace_question(&mut state, 0);
+        assert_eq!(state.workspaces[0].questions.len(), 1);
+        assert!(state.workspace_question.text.is_empty());
+        state.workspace_hypothesis.text = "Isolation helps".into();
+        add_workspace_hypothesis(&mut state, 0);
+        assert_eq!(state.workspaces[0].hypotheses.len(), 1);
+        assert_eq!(state.workspaces[0].hypotheses[0].confidence, 50);
+        enqueue_selected_item_in_workspace(&mut state, 0);
+        enqueue_selected_item_in_workspace(&mut state, 0);
+        assert_eq!(state.workspaces[0].reading_queue.len(), 1);
+        assert_eq!(state.workspaces[0].reading_queue[0].item_id, item_id);
+        assert_eq!(
+            state.workspaces[0].reading_queue[0].status,
+            studium_core::ReadingStatus::Reading
         );
     }
 

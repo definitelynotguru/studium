@@ -156,6 +156,11 @@ impl Store {
                 self.add_graph_edge(&edge)?;
                 Ok(event)
             }
+            LibraryCommand::UpsertWorkspace { workspace } => {
+                let workspace_id = workspace.id;
+                self.upsert_workspace(&workspace)?;
+                Ok(LibraryEvent::WorkspaceUpdated { workspace_id })
+            }
             LibraryCommand::CreateNote { item, note } => {
                 let item_id = note.item_id;
                 self.create_note(&item, &note)?;
@@ -435,6 +440,12 @@ impl Store {
             return Err(studium_core::Error::invalid("collection", "name cannot be empty").into());
         }
         let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO libraries (id, name, kind)
+             SELECT ?1, 'My Library', 'user'
+             WHERE NOT EXISTS (SELECT 1 FROM libraries WHERE id = ?1)",
+            params![collection.library_id.to_string()],
+        )?;
         tx.execute(
             "INSERT INTO collections (id, library_id, parent_id, name) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(id) DO UPDATE SET
@@ -849,6 +860,12 @@ impl Store {
     }
 
     pub fn upsert_workspace(&self, workspace: &Workspace) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO libraries (id, name, kind)
+             SELECT ?1, 'My Library', 'user'
+             WHERE NOT EXISTS (SELECT 1 FROM libraries WHERE id = ?1)",
+            params![workspace.library_id.to_string()],
+        )?;
         self.conn.execute(
             "INSERT INTO workspaces (id, library_id, name, model_json)
              VALUES (?1, ?2, ?3, ?4)
