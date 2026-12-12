@@ -55,12 +55,28 @@ fn kind_from_api(value: &str) -> ItemKind {
     ItemKind::parse(value).unwrap_or(ItemKind::Document)
 }
 
-/// Serialize an item into the protocol's `{key, version, data}` envelope.
+/// Serialize an item into the protocol's `{key, version, data}` envelope,
+/// carrying parent linkage and note content when the item is a child object.
 pub fn item_to_json(item: &Item, version: u64) -> Value {
+    item_to_json_with_context(item, version, None, None)
+}
+
+pub fn item_to_json_with_context(
+    item: &Item,
+    version: u64,
+    parent_item: Option<String>,
+    note_html: Option<String>,
+) -> Value {
     let mut data = Map::new();
     data.insert("key".into(), json!(item.id.to_string()));
     data.insert("version".into(), json!(version));
     data.insert("itemType".into(), json!(kind_to_api(item.kind)));
+    if let Some(parent) = parent_item {
+        data.insert("parentItem".into(), json!(parent));
+    }
+    if let Some(html) = note_html {
+        data.insert("note".into(), json!(html));
+    }
     for (key, value) in &item.fields {
         data.insert(key.clone(), json!(value.as_text()));
     }
@@ -181,6 +197,22 @@ pub fn item_from_json(library: LibraryId, object: &Value) -> Result<Item, SyncEr
     Ok(item)
 }
 
+/// Parent linkage and note content carried alongside the item envelope.
+pub fn linkage_from_json(object: &Value) -> (Option<String>, Option<String>) {
+    let data = object.get("data");
+    let parent = data
+        .and_then(|data| data.get("parentItem"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let note = data
+        .and_then(|data| data.get("note"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    (parent, note)
+}
+
 /// Serialize a collection into its protocol envelope.
 pub fn collection_to_json(collection: &Collection, version: u64) -> Value {
     json!({
@@ -238,6 +270,20 @@ pub fn collection_from_json(library: LibraryId, object: &Value) -> Result<Collec
     })
 }
 
+fn strip_html(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[derive(Debug, Default)]
 pub struct SyncOutcome {
     pub pushed_items: usize,
@@ -286,7 +332,33 @@ pub fn sync_cycle(
         if locally_dirty {
             outcome.conflicts += 1;
         }
+        let (parent_key, note_html) = linkage_from_json(object);
+        let parent_id = parent_key
+            .as_deref()
+            .map(ItemId::parse)
+            .transpose()
+            .ok()
+            .flatten();
         store.upsert_item_from_sync(&item, version)?;
+        if item.kind == ItemKind::Note {
+            if let Some(html) = note_html {
+                let plain = strip_html(&html);
+                let note = studium_core::Note {
+                    id: studium_core::NoteId::new(),
+                    item_id: item.id,
+                    parent_item_id: parent_id,
+                    title: item
+                        .fields
+                        .get("title")
+                        .map(|v| v.as_text())
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| "Note".to_owned()),
+                    html,
+                    plain_text: plain,
+                };
+                let _ = store.upsert_note(&note);
+            }
+        }
         outcome.pulled_items += 1;
         newest = newest.max(version);
     }
@@ -331,12 +403,37 @@ pub fn sync_cycle(
         }
     }
 
-    // push dirty items
+    // push dirty items, enriching child objects with linkage and note content
     let dirty_items = store.unsynced_items(library)?;
     if !dirty_items.is_empty() {
+        let child_parents: std::collections::HashMap<String, String> = store
+            .child_item_links()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|link| {
+                (
+                    link.child_item_id.to_string(),
+                    link.parent_item_id.to_string(),
+                )
+            })
+            .collect();
+        let note_htmls: std::collections::HashMap<String, String> = store
+            .all_notes()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|note| (note.item_id.to_string(), note.html))
+            .collect();
         let payload: Vec<Value> = dirty_items
             .iter()
-            .map(|item| item_to_json(item, 0))
+            .map(|item| {
+                let key = item.id.to_string();
+                item_to_json_with_context(
+                    item,
+                    0,
+                    child_parents.get(&key).cloned(),
+                    note_htmls.get(&key).cloned(),
+                )
+            })
             .collect();
         let posted = transport.post_objects("item", payload, since)?;
         let versions: Vec<(String, u64)> = posted
@@ -661,6 +758,62 @@ mod tests {
         let back = collection_from_json(library, &json).unwrap();
         assert_eq!(back.name, "Synced collection");
         assert!(back.item_ids.contains(&member));
+    }
+
+    #[test]
+    fn note_content_and_parent_linkage_round_trip() {
+        let library_a = LibraryId::new();
+        let library_b = LibraryId::new();
+        let mut transport = std::cell::RefCell::new(MockServer::default());
+
+        let mut store_a = Store::in_memory().unwrap();
+        let mut parent = Item::new(library_a, ItemKind::JournalArticle);
+        parent
+            .set_field("title", "Parent paper".to_string())
+            .unwrap();
+        let parent_id = parent.id;
+        store_a.upsert_item(&parent).unwrap();
+
+        let mut note_item = Item::new(library_a, ItemKind::Note);
+        note_item
+            .set_field("title", "Margin note".to_string())
+            .unwrap();
+        let note_item_id = note_item.id;
+        let note = studium_core::Note {
+            id: studium_core::NoteId::new(),
+            item_id: note_item_id,
+            parent_item_id: Some(parent_id),
+            title: "Margin note".into(),
+            html: "<p>Important <b>passage</b></p>".into(),
+            plain_text: "Important passage".into(),
+        };
+        store_a.create_note(&note_item, &note).unwrap();
+        let outcome = sync_cycle(&mut store_a, &mut transport, library_a).unwrap();
+        assert_eq!(outcome.pushed_items, 2, "parent and note both push");
+
+        let mut store_b = Store::in_memory().unwrap();
+        let outcome = sync_cycle(&mut store_b, &mut transport, library_b).unwrap();
+        assert_eq!(outcome.pulled_items, 2);
+        let notes = store_b.all_notes().unwrap();
+        assert_eq!(notes.len(), 1, "note row recreated on pull");
+        assert_eq!(notes[0].html, "<p>Important <b>passage</b></p>");
+        assert_eq!(
+            notes[0].parent_item_id,
+            Some(parent_id),
+            "parent linkage survives"
+        );
+        assert!(
+            notes[0].plain_text.contains("Important passage"),
+            "plaintext derived: {}",
+            notes[0].plain_text
+        );
+        let links = store_b.child_item_links().unwrap();
+        assert!(
+            links
+                .iter()
+                .any(|link| link.child_item_id == note_item_id && link.parent_item_id == parent_id),
+            "child link queryable on client B"
+        );
     }
 
     #[test]
