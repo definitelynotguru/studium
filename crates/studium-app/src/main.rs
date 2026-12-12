@@ -187,6 +187,7 @@ struct State {
     expanded_items: BTreeSet<ItemId>,
     context_menu: Option<ItemContextMenu>,
     empty_trash_armed: bool,
+    selection: BTreeSet<ItemId>,
     selected_tags: BTreeSet<String>,
     sort_column: LibrarySortColumn,
     sort_ascending: bool,
@@ -737,6 +738,7 @@ impl State {
             duplicate_field_choices: BTreeMap::new(),
             context_menu: None,
             empty_trash_armed: false,
+            selection: BTreeSet::new(),
         };
         if let Ok(store) = Store::open(db) {
             if let Ok(Some(json)) = store.ui_state("reader.tabs") {
@@ -2253,27 +2255,86 @@ fn create_child_note_for_selected(s: &mut State) {
     s.status = "Created child note".to_owned();
 }
 
-fn trash_selected_item(s: &mut State) {
-    let Some(item_index) = s
-        .items
-        .get(s.selected)
-        .map(|item| item.id)
-        .and_then(|item_id| s.items.iter().position(|item| item.id == item_id))
-    else {
+fn effective_selection(s: &State) -> BTreeSet<ItemId> {
+    if s.selection.is_empty() {
+        s.items
+            .get(s.selected)
+            .map(|item| item.id)
+            .into_iter()
+            .collect()
+    } else {
+        s.selection.clone()
+    }
+}
+
+fn handle_item_row_press(s: &mut State, item_index: usize, mods: rune::Mods) {
+    let Some(item_id) = s.items.get(item_index).map(|item| item.id) else {
         return;
     };
-    let item_id = s.items[item_index].id;
-    if let Ok(mut store) = Store::open(s.db_path.clone()) {
-        if store
-            .apply(studium_core::LibraryCommand::TrashItem { item_id })
-            .is_ok()
-        {
-            s.items[item_index].deleted = true;
-            s.items[item_index].modified_at = studium_core::time::now_iso8601();
-            s.selected = s.selected.saturating_sub(1);
-            s.refresh_graph_context();
-            s.status = "Moved item to trash".to_owned();
+    if mods.cmd {
+        if s.selection.is_empty() {
+            if let Some(anchor) = s.items.get(s.selected).map(|item| item.id) {
+                s.selection.insert(anchor);
+            }
         }
+        if !s.selection.remove(&item_id) {
+            s.selection.insert(item_id);
+        }
+        if s.selection.len() == 1 {
+            s.selection.clear();
+        }
+    } else if mods.shift {
+        let rows = library_visible_rows(s);
+        let anchor_pos = rows.iter().position(|row| row.item_index == s.selected);
+        let target_pos = rows.iter().position(|row| row.item_index == item_index);
+        if let (Some(anchor_pos), Some(target_pos)) = (anchor_pos, target_pos) {
+            let (lo, hi) = if anchor_pos <= target_pos {
+                (anchor_pos, target_pos)
+            } else {
+                (target_pos, anchor_pos)
+            };
+            s.selection = rows[lo..=hi]
+                .iter()
+                .filter_map(|row| s.items.get(row.item_index))
+                .map(|item| item.id)
+                .collect();
+        }
+    } else {
+        s.selection.clear();
+    }
+    s.selected = item_index;
+    s.refresh_graph_context();
+}
+
+fn trash_selected_item(s: &mut State) {
+    let targets = effective_selection(s);
+    if targets.is_empty() {
+        return;
+    }
+    let mut trashed = 0;
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
+        for item_id in &targets {
+            if store
+                .apply(studium_core::LibraryCommand::TrashItem { item_id: *item_id })
+                .is_ok()
+            {
+                if let Some(index) = s.items.iter().position(|item| item.id == *item_id) {
+                    s.items[index].deleted = true;
+                    s.items[index].modified_at = studium_core::time::now_iso8601();
+                }
+                trashed += 1;
+            }
+        }
+    }
+    if trashed > 0 {
+        s.selection.clear();
+        s.selected = s.selected.saturating_sub(1);
+        s.refresh_graph_context();
+        s.status = if trashed == 1 {
+            "Moved item to trash".to_owned()
+        } else {
+            format!("Moved {trashed} items to trash")
+        };
     }
 }
 
@@ -2690,7 +2751,13 @@ fn library_row_view(
     let Some(item) = s.items.get(item_index) else {
         return el();
     };
-    let selected = item_index == s.selected;
+    let selected = if s.selection.is_empty() {
+        item_index == s.selected
+    } else {
+        s.items
+            .get(item_index)
+            .is_some_and(|item| s.selection.contains(&item.id))
+    };
     let creators = item
         .creators
         .iter()
@@ -2737,13 +2804,16 @@ fn library_row_view(
         .gap(8.0)
         .center_y()
         .fill(fill)
-        .on_press(move |s: &mut State| {
-            s.selected = item_index;
-            s.refresh_graph_context();
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            handle_item_row_press(s, item_index, tx.mods());
         })
-        .on_secondary_press(move |s: &mut State, press, _| {
-            s.selected = item_index;
-            s.refresh_graph_context();
+        .on_secondary_press(move |s: &mut State, press, tx: &mut Tx| {
+            if s.selection.is_empty() || tx.mods().cmd || tx.mods().shift {
+                handle_item_row_press(s, item_index, tx.mods());
+            } else {
+                s.selected = item_index;
+                s.refresh_graph_context();
+            }
             s.context_menu = Some(ItemContextMenu {
                 item_index,
                 x: press.x,
@@ -13166,6 +13236,7 @@ fn move_library_selection(s: &mut State, delta: i32) {
     let next = (current as i32 + delta).clamp(0, rows.len() as i32 - 1) as usize;
     if rows[next].item_index != s.selected {
         s.selected = rows[next].item_index;
+        s.selection.clear();
         s.selected_workspace = None;
         s.refresh_graph_context();
     }
@@ -17761,6 +17832,113 @@ second"
             state.status.contains("already empty"),
             "second purge reports empty trash: {}",
             state.status
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ctrl_click_toggles_discontiguous_selection_and_plain_click_collapses() {
+        let library = studium_core::LibraryId::new();
+        let mut state = State::default();
+        state.items = (0..4)
+            .map(|index| {
+                let mut item = Item::new(library, ItemKind::JournalArticle);
+                item.set_field("title", format!("Paper {index}")).unwrap();
+                item
+            })
+            .collect();
+        let cmd = rune::Mods {
+            cmd: true,
+            ..Default::default()
+        };
+        let plain = rune::Mods::default();
+
+        handle_item_row_press(&mut state, 0, plain);
+        handle_item_row_press(&mut state, 2, cmd);
+        assert_eq!(
+            state.selection.len(),
+            2,
+            "ctrl-click seeds anchor plus target"
+        );
+        handle_item_row_press(&mut state, 3, cmd);
+        assert_eq!(state.selection.len(), 3);
+        handle_item_row_press(&mut state, 2, cmd);
+        assert_eq!(state.selection.len(), 2, "ctrl-click toggles back off");
+        handle_item_row_press(&mut state, 1, plain);
+        assert!(
+            state.selection.is_empty(),
+            "plain click collapses selection"
+        );
+        assert_eq!(state.selected, 1);
+    }
+
+    #[test]
+    fn shift_click_selects_visible_row_ranges_in_either_direction() {
+        let library = studium_core::LibraryId::new();
+        let mut state = State::default();
+        state.items = (0..5)
+            .map(|index| {
+                let mut item = Item::new(library, ItemKind::JournalArticle);
+                item.set_field("title", format!("Paper {index}")).unwrap();
+                item
+            })
+            .collect();
+        let shift = rune::Mods {
+            shift: true,
+            ..Default::default()
+        };
+        let plain = rune::Mods::default();
+
+        handle_item_row_press(&mut state, 1, plain);
+        handle_item_row_press(&mut state, 3, shift);
+        assert_eq!(state.selection.len(), 3, "forward range covers 1 through 3");
+
+        handle_item_row_press(&mut state, 4, plain);
+        handle_item_row_press(&mut state, 1, shift);
+        assert_eq!(state.selection.len(), 4, "reverse range covers 1 through 4");
+    }
+
+    #[test]
+    fn batch_trash_moves_every_selected_item() {
+        let (path, mut state) = isolated_test_state("batch-trash");
+        let library = studium_core::LibraryId::new();
+        state.items = (0..3)
+            .map(|index| {
+                let mut item = Item::new(library, ItemKind::JournalArticle);
+                item.set_field("title", format!("Paper {index}")).unwrap();
+                {
+                    let mut store = Store::open(&path).unwrap();
+                    store.upsert_item(&item).unwrap();
+                }
+                item
+            })
+            .collect();
+        state.selected = 0;
+        state.selection = state.items.iter().map(|item| item.id).collect();
+        trash_selected_item(&mut state);
+        assert!(
+            state.items.iter().all(|item| item.deleted),
+            "every selected item trashed"
+        );
+        assert!(state.selection.is_empty());
+        assert!(
+            state.status.contains("3 items"),
+            "batch count: {}",
+            state.status
+        );
+
+        state.items = vec![{
+            let mut item = Item::new(library, ItemKind::JournalArticle);
+            item.set_field("title", "Single").unwrap();
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+            item
+        }];
+        state.selected = 0;
+        trash_selected_item(&mut state);
+        assert_eq!(
+            state.status, "Moved item to trash",
+            "single fallback intact"
         );
         let _ = std::fs::remove_file(&path);
     }
