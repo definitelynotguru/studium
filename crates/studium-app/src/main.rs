@@ -353,6 +353,7 @@ struct ReaderState {
     active_pane: ReaderPane,
     scroll_mode: ReaderScrollMode,
     continuous_scroll_offset: Live<f32>,
+    viewport_size: Live<[f32; 2]>,
     continuous_scroll_source: Live<f32>,
     outline: Vec<PdfOutlineEntry>,
     outline_error: Option<String>,
@@ -393,6 +394,7 @@ impl ReaderState {
             active_pane: ReaderPane::Primary,
             scroll_mode: ReaderScrollMode::Continuous,
             continuous_scroll_offset: Live::new(0.0),
+            viewport_size: Live::new([0.0, 0.0]),
             continuous_scroll_source: Live::new(0.0),
             outline: Vec::new(),
             outline_error: None,
@@ -3525,6 +3527,58 @@ fn search_highlight_color() -> Color {
     Color::srgba(0xff8a003d)
 }
 
+fn reader_pane_viewport(reader: &ReaderState, viewport: [f32; 2]) -> (f32, f32) {
+    let padding = 36.0f32;
+    let mut sidebars = 0.0f32;
+    let mut panels = 1usize + usize::from(reader.secondary.is_some());
+    if reader.active().page_count > 1 {
+        sidebars += 112.0;
+        panels += 1;
+    }
+    if !reader.outline.is_empty() {
+        sidebars += 190.0;
+        panels += 1;
+    }
+    if !reader.document_annotations.is_empty() {
+        sidebars += 240.0;
+        panels += 1;
+    }
+    let gaps = 16.0 * panels.saturating_sub(1) as f32;
+    let pane_count = 1.0 + f32::from(reader.secondary.is_some() as u8);
+    let width = (viewport[0] - padding - sidebars - gaps) / pane_count;
+    let height = viewport[1] - padding;
+    (width.max(50.0), height.max(50.0))
+}
+
+fn reader_fit_zoom(reader: &ReaderState, fit_page: bool) -> Option<f32> {
+    let viewport = reader.viewport_size.get();
+    if viewport[0] < 1.0 || viewport[1] < 1.0 {
+        return None;
+    }
+    let (pane_width, pane_height) = reader_pane_viewport(reader, viewport);
+    let split = reader.secondary.is_some();
+    let base_width = if split { 510.0 } else { PDF_DISPLAY_WIDTH };
+    let active = reader.active();
+    if fit_page {
+        let base_height = base_width * active.page_height / active.page_width.max(1.0);
+        Some(pane_height / base_height.max(1.0))
+    } else {
+        Some(pane_width / base_width)
+    }
+}
+
+fn apply_reader_fit(s: &mut State, fit_page: bool) {
+    let Some(zoom) = s
+        .reader
+        .as_ref()
+        .and_then(|reader| reader_fit_zoom(reader, fit_page))
+    else {
+        s.status = "Open a document before fitting the view".to_owned();
+        return;
+    };
+    set_active_reader_zoom(s, zoom);
+}
+
 fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
@@ -3722,6 +3776,10 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             set_active_reader_zoom(s, zoom);
         },
     );
+    let fit_width = reader_button("reader-fit-width", "Fit width", t.control_off, t.text)
+        .on_press(|s: &mut State, _: &mut Tx| apply_reader_fit(s, false));
+    let fit_page = reader_button("reader-fit-page", "Fit page", t.control_off, t.text)
+        .on_press(|s: &mut State, _: &mut Tx| apply_reader_fit(s, true));
     let title = s
         .items
         .iter()
@@ -3849,7 +3907,9 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         )
-        .child(zoom_in);
+        .child(zoom_in)
+        .child(fit_width)
+        .child(fit_page);
 
     let search_match_count = pdf_search_ranges(&active.page_text, &reader.search.text).len();
     let trimmed_query = reader.search.text.trim();
@@ -3970,12 +4030,23 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
 
     let continuous_scroll_offset = reader.continuous_scroll_offset.clone();
     let continuous_scroll_source = reader.continuous_scroll_source.clone();
+    let viewport_size = reader.viewport_size.clone();
     let viewport = col()
         .key("reader-viewport")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .padding(18.0)
+        .on_layout(move |s: &mut State, rect: [f32; 4]| {
+            if let Some(reader) = s.reader.as_ref() {
+                let size = [rect[2], rect[3]];
+                if (reader.viewport_size.get()[0] - size[0]).abs() > 0.5
+                    || (reader.viewport_size.get()[1] - size[1]).abs() > 0.5
+                {
+                    viewport_size.set(size);
+                }
+            }
+        })
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
@@ -14837,6 +14908,67 @@ second"
                 .text
                 .as_deref(),
             Some("updated note")
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn fit_zoom_computes_width_and_page_ratios() {
+        let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+        reader.primary.page_count = 1;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        reader.viewport_size.set([1000.0, 800.0]);
+        let fit_width = reader_fit_zoom(&reader, false).unwrap();
+        let expected = (1000.0 - 36.0) / 720.0;
+        assert!(
+            (fit_width - expected).abs() < 0.001,
+            "{fit_width} vs {expected}"
+        );
+        let fit_page = reader_fit_zoom(&reader, true).unwrap();
+        let base_height = 720.0 * 792.0 / 612.0;
+        let expected_page = (800.0 - 36.0) / base_height;
+        assert!(
+            (fit_page - expected_page).abs() < 0.001,
+            "{fit_page} vs {expected_page}"
+        );
+        reader.viewport_size.set([0.0, 0.0]);
+        assert!(reader_fit_zoom(&reader, false).is_none());
+    }
+
+    #[test]
+    fn fit_width_action_applies_measured_viewport_zoom() {
+        let (path, mut state) = isolated_test_state("fit-zoom");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let item_id = item.id;
+        let attachment_item_id = ItemId::new();
+        state.items = vec![item];
+        let mut reader = ReaderState::new(item_id, attachment_item_id, PathBuf::from("paper.pdf"));
+        reader.primary.page_count = 1;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        reader.primary.loading = false;
+        state.reader = Some(reader);
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        let viewport = rt.state.reader.as_ref().unwrap().viewport_size.get();
+        assert!(
+            viewport[0] > 100.0,
+            "viewport should be measured, got {viewport:?}"
+        );
+        assert!(rt.find("reader-fit-width").is_some());
+        apply_reader_fit(&mut rt.state, false);
+        let zoom = rt.state.reader.as_ref().unwrap().active().zoom.get();
+        let expected = (viewport[0] - 36.0) / 720.0;
+        assert!(
+            (zoom - expected).abs() < 0.02,
+            "fit-width zoom {zoom} should match viewport-derived {expected}"
         );
         let _ = std::fs::remove_file(&path);
     }

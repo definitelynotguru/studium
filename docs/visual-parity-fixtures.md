@@ -121,6 +121,7 @@ Behavioral fixtures extending this baseline:
 - `text_annotation_content_edits_persist_and_render_on_page` verifies freeform text renders on the page and sidebar edits persist
 - `dragging_on_ink_stroke_moves_annotation_but_missing_stroke_does_not` verifies stroke hit-tested ink moving; `ink_hit_testing_respects_distance_threshold` verifies segment-distance geometry
 - `ink_merge_window_survives_reader_reopen_within_ten_seconds` verifies merge recency persists across reader sessions
+- `fit_zoom_computes_width_and_page_ratios` and `fit_width_action_applies_measured_viewport_zoom` verify fit-width/fit-page against measured viewport layout
 - `png_encoding_round_trips_rgba_pixels` and `adding_crop_to_note_creates_and_appends_extracted_images_note` verify lossless crop encoding and note embedding
 - `annotation_color_change_persists_and_updates_visuals` verifies preset color persistence and overlay repainting
 - `reader-annotation-filter` / `annotation-open-N`: document-wide annotation filtering and cross-page navigation controls
