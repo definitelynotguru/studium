@@ -9,7 +9,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Area | Behavior | Status |
 | --- | --- | --- |
 | Window | Opens at persisted size and position with platform-correct titlebar behavior | inventory |
-| Tabs | Library and reader tabs can open, close, reorder, restore, duplicate and display close-state affordances | inventory |
+| Tabs | Reader documents open in a native tab strip beside the library tab with close controls, per-document state parking/restoration across tab switches, and layout verified inside the window; reorder, duplicate and cross-restart tab restoration remain inventory | scenario |
 | Menus | File, Edit, View, Go, Tools, Window and Help commands match platform conventions and enablement | inventory |
 | Keyboard | New tab/window, close, search, advanced search, import, copy citation/bibliography, navigation and editing shortcuts | inventory |
 | Command state | Commands disable when selection, editable state or active tab makes them invalid | inventory |

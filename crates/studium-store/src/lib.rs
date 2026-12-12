@@ -1308,6 +1308,18 @@ impl Store {
         Ok(attachments)
     }
 
+    pub fn attachment_by_item_id(&self, item_id: ItemId) -> Result<Option<Attachment>> {
+        self.conn
+            .query_row(
+                "SELECT id, item_id, parent_item_id, link_mode, content_type, path, content_hash, title
+                 FROM attachments WHERE item_id = ?1",
+                params![item_id.to_string()],
+                attachment_from_row,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     pub fn child_item_links(&self) -> Result<Vec<ChildItemLink>> {
         let mut stmt = self.conn.prepare(
             "SELECT item_id, parent_item_id, 'attachment' AS kind FROM attachments WHERE parent_item_id IS NOT NULL

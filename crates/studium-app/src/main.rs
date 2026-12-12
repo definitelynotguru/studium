@@ -161,6 +161,8 @@ struct State {
     selected: usize,
     status: String,
     reader: Option<ReaderState>,
+    reader_tabs: Vec<ItemId>,
+    parked_readers: BTreeMap<ItemId, ReaderState>,
     db_path: PathBuf,
     primary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
     secondary_pdf_results: Latest<Result<LoadedPdfPage, String>>,
@@ -674,6 +676,8 @@ impl State {
             selected: 0,
             status,
             reader: None,
+            reader_tabs: Vec::new(),
+            parked_readers: BTreeMap::new(),
             db_path: db.clone(),
             primary_pdf_results: Latest::default(),
             secondary_pdf_results: Latest::default(),
@@ -1000,12 +1004,104 @@ fn default_db_path() -> PathBuf {
     home.join(".local/share/studium/studium.db")
 }
 
+fn tab_strip(s: &State, dark: bool) -> El {
+    let t = tok::theme(dark);
+    let accent = tok::accent(0, dark);
+    let library_active = s.reader.is_none();
+    let mut strip = row()
+        .key("tab-strip")
+        .h(36.0)
+        .w_full()
+        .px(6.0)
+        .gap(4.0)
+        .center_y()
+        .fill(t.control_off);
+    let library_fill = if library_active { accent } else { t.card };
+    let library_color = if library_active { Color::WHITE } else { t.text };
+    strip = strip.child(
+        row()
+            .key("tab-library")
+            .role("button")
+            .label("My Library")
+            .h(28.0)
+            .px(12.0)
+            .center()
+            .radius(radius::SM)
+            .fill(library_fill)
+            .child(text("My Library").font(type_::LABEL).color(library_color))
+            .on_press(|s: &mut State| {
+                park_active_reader(s);
+            }),
+    );
+    for (tab_index, attachment_id) in s.reader_tabs.iter().enumerate() {
+        let active = s
+            .reader
+            .as_ref()
+            .is_some_and(|reader| reader.attachment_item_id == *attachment_id);
+        let title = s
+            .items
+            .iter()
+            .find(|item| item.id == *attachment_id)
+            .map(|item| item.title())
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| "Document".to_owned());
+        let fill = if active { accent } else { t.card };
+        let color = if active { Color::WHITE } else { t.text };
+        let id = *attachment_id;
+        strip = strip.child(
+            row()
+                .key(format!("tab-doc-{tab_index}"))
+                .role("button")
+                .label(title.clone())
+                .h(28.0)
+                .px(8.0)
+                .gap(6.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(fill)
+                .child(
+                    text(title)
+                        .font(type_::LABEL)
+                        .color(color)
+                        .w(160.0)
+                        .truncate(),
+                )
+                .child(
+                    text("x")
+                        .font(type_::LABEL)
+                        .color(color)
+                        .key(format!("tab-close-{tab_index}"))
+                        .role("button")
+                        .label("Close tab")
+                        .on_press(move |s: &mut State| {
+                            close_reader_tab(s, id);
+                        }),
+                )
+                .on_press(move |s: &mut State| {
+                    activate_reader_tab(s, id);
+                }),
+        );
+    }
+    strip
+}
+
 fn view(s: &State, cx: &mut Cx<State>) -> El {
-    if s.reader.is_some() {
+    let content = if s.reader.is_some() {
         reader_view(s, cx)
     } else {
         library_view(s, cx)
-    }
+    };
+    col()
+        .key("app-shell")
+        .w_full()
+        .h_full()
+        .child(tab_strip(s, cx.system_dark()))
+        .child(
+            el().key("tab-content")
+                .w_full()
+                .growth(GrowthSpec::default())
+                .child(content),
+        )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2128,6 +2224,8 @@ fn delete_selected_item_permanently(s: &mut State) {
         .retain(|link| !descendants.contains(&link.child_item_id));
     s.note_texts.retain(|id, _| !descendants.contains(id));
     s.selected = 0;
+    s.reader_tabs.retain(|id| !descendants.contains(id));
+    s.parked_readers.retain(|id, _| !descendants.contains(id));
     s.reader = None;
     s.refresh_graph_context();
     s.status = format!("Permanently deleted {} item(s)", descendants.len());
@@ -3650,13 +3748,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
 
     let back =
         reader_button("reader-back", "Library", accent, Color::WHITE).on_press(|s: &mut State| {
-            persist_reader_view_state(s);
-            s.primary_pdf_results.cancel();
-            s.secondary_pdf_results.cancel();
-            s.pdf_search_results.cancel();
-            s.pdf_outline_results.cancel();
-            s.pdf_thumbnail_results.cancel();
-            s.reader = None;
+            park_active_reader(s);
         });
     let previous = reader_button("reader-previous", "Previous", t.control_off, t.text)
         .on_press(|s: &mut State| change_reader_page(s, -1));
@@ -6156,6 +6248,66 @@ fn epoch_ms_now() -> i64 {
 
 const INK_MERGE_WINDOW_MS: i64 = 10_000;
 
+fn cancel_reader_channels(s: &mut State) {
+    s.primary_pdf_results.cancel();
+    s.secondary_pdf_results.cancel();
+    s.pdf_search_results.cancel();
+    s.pdf_outline_results.cancel();
+    s.pdf_thumbnail_results.cancel();
+    s.pdf_image_crop_results.cancel();
+}
+
+fn park_active_reader(s: &mut State) {
+    persist_reader_view_state(s);
+    cancel_reader_channels(s);
+    if let Some(reader) = s.reader.take() {
+        s.parked_readers.insert(reader.attachment_item_id, reader);
+    }
+}
+
+fn close_reader_tab(s: &mut State, attachment_id: ItemId) {
+    s.reader_tabs.retain(|id| *id != attachment_id);
+    s.parked_readers.remove(&attachment_id);
+    if s.reader
+        .as_ref()
+        .is_some_and(|reader| reader.attachment_item_id == attachment_id)
+    {
+        persist_reader_view_state(s);
+        cancel_reader_channels(s);
+        s.reader = None;
+    }
+}
+
+fn activate_reader_tab(s: &mut State, attachment_id: ItemId) {
+    if s.reader
+        .as_ref()
+        .is_some_and(|reader| reader.attachment_item_id == attachment_id)
+    {
+        return;
+    }
+    if !s.reader_tabs.contains(&attachment_id) {
+        return;
+    }
+    park_active_reader(s);
+    if let Some(parked) = s.parked_readers.remove(&attachment_id) {
+        s.reader = Some(parked);
+        request_pdf_page(s, ReaderPane::Primary);
+        request_pdf_outline(s);
+    } else {
+        let fallback = s
+            .items
+            .get(s.selected)
+            .map(|item| item.id)
+            .unwrap_or_else(|| attachment_id);
+        let attachment = Store::open(s.db_path.clone())
+            .ok()
+            .and_then(|store| store.attachment_by_item_id(attachment_id).ok().flatten());
+        if let Some(attachment) = attachment {
+            open_pdf_attachment_reader(s, &attachment, fallback);
+        }
+    }
+}
+
 fn persist_reader_view_state(s: &State) {
     let Some(reader) = s.reader.as_ref() else {
         return;
@@ -6639,7 +6791,7 @@ fn open_workspace_evidence_item(s: &mut State, item_id: ItemId) {
     if let Some(index) = s.items.iter().position(|item| item.id == item_id) {
         s.selected = index;
         s.selected_workspace = None;
-        s.reader = None;
+        park_active_reader(s);
         s.refresh_graph_context();
     }
 }
@@ -8355,7 +8507,7 @@ fn select_item_by_id(s: &mut State, item_id: ItemId) {
     if let Some(index) = s.items.iter().position(|item| item.id == item_id) {
         s.selected = index;
         s.selected_workspace = None;
-        s.reader = None;
+        park_active_reader(s);
         s.refresh_graph_context();
     }
 }
@@ -9571,6 +9723,23 @@ fn detail_section(label: &str, value: String, text_color: Color, secondary: Colo
 fn open_pdf_attachment_reader(s: &mut State, attachment: &Attachment, fallback_parent: ItemId) {
     let item_id = attachment.parent_item_id.unwrap_or(fallback_parent);
     let attachment_item_id = attachment.item_id;
+    if s.reader
+        .as_ref()
+        .is_some_and(|reader| reader.attachment_item_id == attachment_item_id)
+    {
+        return;
+    }
+    park_active_reader(s);
+    if !s.reader_tabs.contains(&attachment_item_id) {
+        s.reader_tabs.push(attachment_item_id);
+    }
+    if let Some(parked) = s.parked_readers.remove(&attachment_item_id) {
+        s.reader = Some(parked);
+        s.status = "Opening PDF".to_owned();
+        request_pdf_page(s, ReaderPane::Primary);
+        request_pdf_outline(s);
+        return;
+    }
     let mut reader = ReaderState::new(
         item_id,
         attachment_item_id,
@@ -16889,6 +17058,123 @@ second"
         assert_eq!(items[rows[0].item_index].title(), "Two");
         assert_eq!(items[rows[1].item_index].title(), "Three");
         assert_eq!(items[rows[2].item_index].title(), "One");
+    }
+
+    #[test]
+    fn reader_tabs_park_restore_and_close_documents() {
+        let (path, mut state) = isolated_test_state("reader-tabs");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut attachments = Vec::new();
+        for title in ["First paper", "Second paper"] {
+            let mut item = Item::new(library, ItemKind::JournalArticle);
+            item.set_field("title", title).unwrap();
+            let parent_id = item.id;
+            let mut backing = Item::new(library, ItemKind::Attachment);
+            backing.set_field("title", format!("{title} pdf")).unwrap();
+            let attachment_item_id = backing.id;
+            {
+                let mut store = Store::open(&path).unwrap();
+                store.upsert_item(&item).unwrap();
+                store.upsert_item(&backing).unwrap();
+                store
+                    .add_attachment(&Attachment {
+                        id: studium_core::AttachmentId::new(),
+                        item_id: attachment_item_id,
+                        parent_item_id: Some(parent_id),
+                        link_mode: studium_core::AttachmentLinkMode::ImportedFile,
+                        content_type: "application/pdf".into(),
+                        path: "paper.pdf".into(),
+                        content_hash: None,
+                        title: format!("{title} pdf"),
+                    })
+                    .unwrap();
+            }
+            state.items.push(item);
+            state.items.push(backing);
+            attachments.push((parent_id, attachment_item_id));
+        }
+        let open = |state: &mut State, index: usize| {
+            let (parent_id, attachment_item_id) = attachments[index];
+            let attachment = Store::open(state.db_path.clone())
+                .unwrap()
+                .attachment_by_item_id(attachment_item_id)
+                .unwrap()
+                .unwrap();
+            open_pdf_attachment_reader(state, &attachment, parent_id);
+        };
+
+        open(&mut state, 0);
+        assert_eq!(state.reader_tabs.len(), 1);
+        assert_eq!(
+            state.reader.as_ref().unwrap().attachment_item_id,
+            attachments[0].1
+        );
+        state.reader.as_mut().unwrap().primary.page = 3;
+
+        open(&mut state, 1);
+        assert_eq!(state.reader_tabs.len(), 2);
+        assert_eq!(
+            state.reader.as_ref().unwrap().attachment_item_id,
+            attachments[1].1,
+            "second document becomes active"
+        );
+        assert!(
+            state.parked_readers.contains_key(&attachments[0].1),
+            "first document parks with its state"
+        );
+
+        activate_reader_tab(&mut state, attachments[0].1);
+        assert_eq!(
+            state.reader.as_ref().unwrap().attachment_item_id,
+            attachments[0].1
+        );
+        assert_eq!(
+            state.reader.as_ref().unwrap().primary.page,
+            3,
+            "parked page position survives tab switching"
+        );
+
+        park_active_reader(&mut state);
+        assert!(state.reader.is_none(), "library tab shows the library");
+        assert!(state.parked_readers.contains_key(&attachments[0].1));
+
+        activate_reader_tab(&mut state, attachments[1].1);
+        close_reader_tab(&mut state, attachments[1].1);
+        assert_eq!(state.reader_tabs.len(), 1);
+        assert!(
+            state.reader.is_none(),
+            "closing the active tab returns to the library"
+        );
+        assert!(!state.parked_readers.contains_key(&attachments[1].1));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn tab_strip_mounts_library_and_document_tabs() {
+        let (path, mut state) = isolated_test_state("tab-strip");
+        state.reader_tabs = vec![ItemId::new(), ItemId::new()];
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("tab-strip").is_some());
+        assert!(rt.find("tab-library").is_some());
+        assert!(rt.find("tab-doc-0").is_some());
+        assert!(rt.find("tab-doc-1").is_some());
+        assert!(rt.find("tab-close-0").is_some());
+        let strip = element_rect(&rt, "tab-strip").expect("strip rect");
+        assert_eq!(strip[1], 0.0, "strip docks at the top: {strip:?}");
+        let table = element_rect(&rt, "item-table").expect("table rect");
+        assert!(
+            table[1] + table[3] <= 760.0 + 0.5,
+            "library content stays inside the window below the strip: {table:?}"
+        );
+        assert!(
+            table[1] >= strip[1] + strip[3] - 0.5,
+            "content starts below the strip: strip {strip:?} table {table:?}"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
