@@ -270,6 +270,8 @@ struct State {
     theme_override: Option<bool>,
     empty_trash_armed: bool,
     selection: BTreeSet<ItemId>,
+    rubber_band: Option<[f32; 4]>,
+    library_scroll_offset: Live<f32>,
     selection_pivot: Option<usize>,
     undo_stack: Vec<UndoEntry>,
     redo_stack: Vec<UndoEntry>,
@@ -930,6 +932,8 @@ impl State {
                 }),
             empty_trash_armed: false,
             selection: BTreeSet::new(),
+            rubber_band: None,
+            library_scroll_offset: Live::new(0.0),
             selection_pivot: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -5983,16 +5987,67 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(feed_index) = s.selected_feed {
         center = center.child(feed_entries_pane(s, feed_index, t, accent));
     } else {
-        center = center.child(header).child(
-            col()
-                .key("items-scroll")
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .grow(1.0)
-                .min_h(0.0)
-                .child(rows),
-        );
+        let rubber = s.rubber_band;
+        let scroll_live = s.library_scroll_offset.clone();
+        let mut scroll_col = col()
+            .key("items-scroll")
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .on_scroll_offset(move |pos: rune::ScrollPos| {
+                scroll_live.set(pos.offset[1]);
+            })
+            .on_drag(move |s: &mut State, drag, _| {
+                if s.reader.is_some() || s.ebook.is_some() {
+                    return;
+                }
+                match drag.phase {
+                    Phase::Down => {
+                        s.rubber_band = Some([drag.x, drag.y, drag.x, drag.y]);
+                    }
+                    Phase::Move => {
+                        if let Some(band) = s.rubber_band.as_mut() {
+                            band[2] = drag.x;
+                            band[3] = drag.y;
+                        }
+                        if let Some(band) = s.rubber_band {
+                            let ids = rubber_band_item_ids(s, band[1], band[3]);
+                            if !ids.is_empty() {
+                                s.selection = ids;
+                            }
+                        }
+                    }
+                    Phase::Up => {
+                        if let Some(band) = s.rubber_band.take() {
+                            if !drag.cancelled() {
+                                let ids = rubber_band_item_ids(s, band[1], band[3]);
+                                s.selection = ids.clone();
+                                let count = ids.len();
+                                if count > 1 {
+                                    s.status = format!("Selected {count} items");
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+            .grow(1.0)
+            .min_h(0.0)
+            .child(rows);
+        if let Some([x0, y0, x1, y1]) = rubber {
+            let left = x0.min(x1);
+            let top = y0.min(y1);
+            let width = (x0 - x1).abs().max(1.0);
+            let height = (y0 - y1).abs().max(1.0);
+            scroll_col = scroll_col.child(
+                el().key("rubber-band")
+                    .absolute(left, top)
+                    .size(width, height)
+                    .fill(accent.alpha(0.18))
+                    .border(1.0, accent.alpha(0.6)),
+            );
+        }
+        center = center.child(header).child(scroll_col);
     }
 
     let detail = if s.selected_feed.is_some() {
@@ -16973,6 +17028,25 @@ fn handle_reader_key(s: &mut State, key: &Key) -> bool {
     true
 }
 
+/// Item ids whose 30 px rows intersect the given container-local vertical span,
+/// accounting for the current scroll offset.
+fn rubber_band_item_ids(s: &State, start_y: f32, end_y: f32) -> BTreeSet<ItemId> {
+    let scroll = s.library_scroll_offset.get();
+    let top = start_y.min(end_y) + scroll;
+    let bottom = start_y.max(end_y) + scroll;
+    library_visible_rows(s)
+        .iter()
+        .enumerate()
+        .filter(|(row_index, _)| {
+            let row_top = *row_index as f32 * 30.0;
+            let row_bottom = row_top + 30.0;
+            row_bottom > top && row_top < bottom
+        })
+        .filter_map(|(_, row)| s.items.get(row.item_index))
+        .map(|item| item.id)
+        .collect()
+}
+
 fn library_visible_rows(s: &State) -> Vec<LibraryRow> {
     let query = s.filter.text.trim().to_lowercase();
     let collection_items = s
@@ -21992,6 +22066,62 @@ second"
         });
         rt.frame(0.1);
         assert!(rt.find_by_role("button", "Move 2 items to trash").is_ok());
+    }
+
+    #[test]
+    fn rubber_band_hit_testing_and_drag_selects_intersecting_rows() {
+        let library = studium_core::LibraryId::new();
+        let mut state = State::default();
+        state.items = (0..6)
+            .map(|index| {
+                let mut item = Item::new(library, ItemKind::JournalArticle);
+                item.set_field("title", format!("Paper {index}")).unwrap();
+                item
+            })
+            .collect();
+        // logic: a band over rows 1..3 selects those items
+        let ids = rubber_band_item_ids(&state, 35.0, 95.0);
+        assert_eq!(ids.len(), 3, "three rows intersect the band");
+        assert!(ids.contains(&state.items[1].id));
+        assert!(ids.contains(&state.items[3].id));
+        assert!(!ids.contains(&state.items[0].id));
+        // scroll offset shifts the window: same container coords hit earlier rows
+        state.library_scroll_offset.set(30.0);
+        let ids = rubber_band_item_ids(&state, 5.0, 25.0);
+        assert!(
+            ids.contains(&state.items[1].id),
+            "scrolled rows shift: {ids:?}"
+        );
+        state.library_scroll_offset.set(0.0);
+
+        // runtime: drag from empty space below rows upward across them
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let Some([rx, ry, rw, rh]) = element_rect(&rt, "items-scroll") else {
+            panic!("items scroll renders");
+        };
+        // rows occupy the first 180 px of the scroll viewport; press below them
+        // (but inside the container) and drag up across the first rows
+        let press_x = rx + rw / 2.0;
+        let press_y = ry + 210.0;
+        let end_y = ry + 20.0;
+        rt.pointer_down(press_x, press_y);
+        rt.pointer_move(press_x, end_y);
+        rt.frame(0.0);
+        rt.update(|state, _| {
+            assert!(state.rubber_band.is_some(), "band tracks during the drag");
+        });
+        rt.pointer_up(press_x, end_y);
+        rt.frame(0.0);
+        rt.update(|state, _| {
+            assert!(state.rubber_band.is_none(), "band clears after release");
+            assert!(
+                state.selection.len() >= 2,
+                "rows under the band end up selected: {}",
+                state.selection.len()
+            );
+        });
+        let _ = rh;
     }
 
     #[test]
