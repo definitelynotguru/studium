@@ -27,6 +27,7 @@ rust-version = "1.100"
 studium-core = { path = "crates/studium-core" }
 studium-store = { path = "crates/studium-store" }
 studium-cite = { path = "crates/studium-cite" }
+studium-pdf = { path = "crates/studium-pdf" }
 studium-graph = { path = "crates/studium-graph" }
 clap = { version = "4.6.10", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }

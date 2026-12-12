@@ -2,9 +2,9 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 use studium_core::{
-    normalize_text, Attachment, AttachmentId, AttachmentLinkMode, CollectionId, CreatorName,
+    normalize_text, Annotation, AnnotationKind, Attachment, AttachmentId, AttachmentLinkMode, Collection, CollectionId, CreatorName,
     CreatorRole, GraphEdge, Item, ItemId, ItemKind, LibraryEvent, LibraryId, MetadataValue,
-    Provenance, RelationshipKind,
+    Provenance, RelationshipKind, Note, Workspace,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -281,6 +281,70 @@ impl Store {
         Ok(())
     }
 
+
+    pub fn remove_item_from_collection(&self, collection_id: CollectionId, item_id: ItemId) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM collection_items WHERE collection_id = ?1 AND item_id = ?2",
+            params![collection_id.to_string(), item_id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_collections(&self, library_id: LibraryId) -> Result<Vec<Collection>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, parent_id, name FROM collections WHERE library_id = ?1 ORDER BY name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map(params![library_id.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut collections = Vec::new();
+        for row in rows {
+            let (id, parent_id, name) = row?;
+            let id = CollectionId::parse(&id)?;
+            let mut item_stmt = self.conn.prepare(
+                "SELECT item_id FROM collection_items WHERE collection_id = ?1 ORDER BY position, rowid",
+            )?;
+            let item_rows = item_stmt.query_map(params![id.to_string()], |row| row.get::<_, String>(0))?;
+            let mut item_ids = BTreeSet::new();
+            for item_id in item_rows {
+                item_ids.insert(ItemId::parse(&item_id?)?);
+            }
+            collections.push(Collection {
+                id,
+                library_id,
+                parent_id: parent_id.map(|value| CollectionId::parse(&value)).transpose()?,
+                name,
+                item_ids,
+            });
+        }
+        Ok(collections)
+    }
+
+    pub fn items_in_collection(&self, collection_id: CollectionId) -> Result<Vec<Item>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT item_id FROM collection_items WHERE collection_id = ?1 ORDER BY position, rowid",
+        )?;
+        let rows = stmt.query_map(params![collection_id.to_string()], |row| row.get::<_, String>(0))?;
+        let mut items = Vec::new();
+        for row in rows {
+            if let Some(item) = self.item(ItemId::parse(&row?)?)? {
+                if !item.deleted {
+                    items.push(item);
+                }
+            }
+        }
+        Ok(items)
+    }
+
+    pub fn delete_collection(&self, collection_id: CollectionId) -> Result<()> {
+        self.conn.execute("DELETE FROM collections WHERE id = ?1", params![collection_id.to_string()])?;
+        Ok(())
+    }
+
     pub fn add_attachment(&self, attachment: &Attachment) -> Result<()> {
         self.conn.execute(
             "INSERT INTO attachments (id, item_id, parent_item_id, link_mode, content_type, path, content_hash, title)
@@ -329,6 +393,152 @@ impl Store {
             attachments.push(row?);
         }
         Ok(attachments)
+    }
+
+    pub fn upsert_note(&self, note: &Note) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO notes (id, item_id, parent_item_id, title, html, plain_text)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+               item_id = excluded.item_id,
+               parent_item_id = excluded.parent_item_id,
+               title = excluded.title,
+               html = excluded.html,
+               plain_text = excluded.plain_text",
+            params![
+                note.id.to_string(),
+                note.item_id.to_string(),
+                note.parent_item_id.map(|id| id.to_string()),
+                note.title,
+                note.html,
+                note.plain_text,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn notes_for_item(&self, item_id: ItemId) -> Result<Vec<Note>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, item_id, parent_item_id, title, html, plain_text
+             FROM notes WHERE item_id = ?1 OR parent_item_id = ?1 ORDER BY title",
+        )?;
+        let rows = stmt.query_map(params![item_id.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })?;
+        let mut notes = Vec::new();
+        for row in rows {
+            let (id, note_item_id, parent_item_id, title, html, plain_text) = row?;
+            notes.push(Note {
+                id: studium_core::NoteId::parse(&id)?,
+                item_id: ItemId::parse(&note_item_id)?,
+                parent_item_id: parent_item_id.map(|value| ItemId::parse(&value)).transpose()?,
+                title,
+                html,
+                plain_text,
+            });
+        }
+        Ok(notes)
+    }
+
+    pub fn upsert_annotation(&self, annotation: &Annotation) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO annotations (item_id, attachment_item_id, kind, page_label, sort_index, position_json, text, comment, color)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(item_id) DO UPDATE SET
+               attachment_item_id = excluded.attachment_item_id,
+               kind = excluded.kind,
+               page_label = excluded.page_label,
+               sort_index = excluded.sort_index,
+               position_json = excluded.position_json,
+               text = excluded.text,
+               comment = excluded.comment,
+               color = excluded.color",
+            params![
+                annotation.id.to_string(),
+                annotation.attachment_item_id.to_string(),
+                annotation_kind_name(annotation.kind),
+                annotation.page_label,
+                annotation.sort_index,
+                serde_json::to_string(&annotation.position)?,
+                annotation.text,
+                annotation.comment,
+                annotation.color,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn annotations_for_attachment(&self, attachment_item_id: ItemId) -> Result<Vec<Annotation>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT item_id, attachment_item_id, kind, page_label, sort_index, position_json, text, comment, color
+             FROM annotations WHERE attachment_item_id = ?1 ORDER BY sort_index",
+        )?;
+        let rows = stmt.query_map(params![attachment_item_id.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, String>(8)?,
+            ))
+        })?;
+        let mut annotations = Vec::new();
+        for row in rows {
+            let (id, attachment_id, kind, page_label, sort_index, position_json, text, comment, color) = row?;
+            annotations.push(Annotation {
+                id: ItemId::parse(&id)?,
+                attachment_item_id: ItemId::parse(&attachment_id)?,
+                kind: parse_annotation_kind(&kind).ok_or_else(|| StoreError::InvalidEnum(kind.clone()))?,
+                page_label,
+                sort_index,
+                position: serde_json::from_str(&position_json)?,
+                text,
+                comment,
+                color,
+            });
+        }
+        Ok(annotations)
+    }
+
+    pub fn upsert_workspace(&self, workspace: &Workspace) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO workspaces (id, library_id, name, model_json)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+               library_id = excluded.library_id,
+               name = excluded.name,
+               model_json = excluded.model_json",
+            params![
+                workspace.id.to_string(),
+                workspace.library_id.to_string(),
+                workspace.name,
+                serde_json::to_string(workspace)?,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn workspaces(&self, library_id: LibraryId) -> Result<Vec<Workspace>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT model_json FROM workspaces WHERE library_id = ?1 ORDER BY name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map(params![library_id.to_string()], |row| row.get::<_, String>(0))?;
+        let mut workspaces = Vec::new();
+        for row in rows {
+            workspaces.push(serde_json::from_str(&row?)?);
+        }
+        Ok(workspaces)
     }
 
     pub fn add_graph_edge(&self, edge: &GraphEdge) -> Result<()> {
@@ -415,6 +625,29 @@ fn parse_attachment_link_mode(value: &str) -> Option<AttachmentLinkMode> {
         "linkedFile" => AttachmentLinkMode::LinkedFile,
         "embeddedImage" => AttachmentLinkMode::EmbeddedImage,
         "urlSnapshot" => AttachmentLinkMode::UrlSnapshot,
+        _ => return None,
+    })
+}
+
+fn annotation_kind_name(value: AnnotationKind) -> &'static str {
+    match value {
+        AnnotationKind::Highlight => "highlight",
+        AnnotationKind::Underline => "underline",
+        AnnotationKind::Ink => "ink",
+        AnnotationKind::Text => "text",
+        AnnotationKind::Image => "image",
+        AnnotationKind::Note => "note",
+    }
+}
+
+fn parse_annotation_kind(value: &str) -> Option<AnnotationKind> {
+    Some(match value {
+        "highlight" => AnnotationKind::Highlight,
+        "underline" => AnnotationKind::Underline,
+        "ink" => AnnotationKind::Ink,
+        "text" => AnnotationKind::Text,
+        "image" => AnnotationKind::Image,
+        "note" => AnnotationKind::Note,
         _ => return None,
     })
 }
@@ -630,7 +863,7 @@ INSERT OR IGNORE INTO schema_migrations (version) VALUES (1);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use studium_core::Creator;
+    use studium_core::{Creator, Hypothesis, ReadingQueueEntry, ReadingStatus, ResearchQuestion, WorkspaceId};
 
     #[test]
     fn item_round_trips_through_sqlite() {
@@ -683,4 +916,84 @@ mod tests {
         assert_eq!(store.graph_edges(a.id).unwrap().len(), 1);
         assert_eq!(store.graph_edges(b.id).unwrap().len(), 1);
     }
+    #[test]
+    fn collection_membership_round_trips_without_owning_items() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("Test").unwrap();
+        let root = store.create_collection(library, "Systems", None).unwrap();
+        let child = store.create_collection(library, "Memory safety", Some(root)).unwrap();
+        let item = Item::new(library, ItemKind::JournalArticle);
+        store.upsert_item(&item).unwrap();
+        store.add_item_to_collection(child, item.id).unwrap();
+
+        let collections = store.list_collections(library).unwrap();
+        assert_eq!(collections.len(), 2);
+        let child_loaded = collections.iter().find(|collection| collection.id == child).unwrap();
+        assert_eq!(child_loaded.parent_id, Some(root));
+        assert!(child_loaded.item_ids.contains(&item.id));
+        assert_eq!(store.items_in_collection(child).unwrap()[0].id, item.id);
+
+        store.remove_item_from_collection(child, item.id).unwrap();
+        assert!(store.items_in_collection(child).unwrap().is_empty());
+        assert!(store.item(item.id).unwrap().is_some(), "collection membership never owns the item");
+        store.delete_collection(child).unwrap();
+        assert_eq!(store.list_collections(library).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn notes_annotations_and_workspaces_round_trip() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("Test").unwrap();
+        let document = Item::new(library, ItemKind::Document);
+        let attachment_item = Item::new(library, ItemKind::Attachment);
+        let note_item = Item::new(library, ItemKind::Note);
+        let annotation_item = Item::new(library, ItemKind::Annotation);
+        store.upsert_item(&document).unwrap();
+        store.upsert_item(&attachment_item).unwrap();
+        store.upsert_item(&note_item).unwrap();
+        store.upsert_item(&annotation_item).unwrap();
+
+        let note = Note {
+            id: studium_core::NoteId::new(),
+            item_id: note_item.id,
+            parent_item_id: Some(document.id),
+            title: "Reading note".into(),
+            html: "<p>Evidence matters</p>".into(),
+            plain_text: "Evidence matters".into(),
+        };
+        store.upsert_note(&note).unwrap();
+        assert_eq!(store.notes_for_item(document.id).unwrap()[0].plain_text, "Evidence matters");
+
+        let annotation = Annotation {
+            id: annotation_item.id,
+            attachment_item_id: attachment_item.id,
+            kind: AnnotationKind::Highlight,
+            page_label: "1".into(),
+            sort_index: "00001".into(),
+            position: serde_json::json!({"page": 0, "rects": [[10.0, 20.0, 100.0, 30.0]]}),
+            text: Some("Memory safety".into()),
+            comment: Some("Core claim".into()),
+            color: "#ffd400".into(),
+        };
+        store.upsert_annotation(&annotation).unwrap();
+        let loaded = store.annotations_for_attachment(attachment_item.id).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].text.as_deref(), Some("Memory safety"));
+
+        let workspace = Workspace {
+            id: WorkspaceId::new(),
+            library_id: library,
+            name: "Memory safety".into(),
+            questions: vec![ResearchQuestion { text: "Which mitigations compose?".into(), item_ids: [document.id].into_iter().collect() }],
+            hypotheses: vec![Hypothesis { statement: "Capability isolation reduces exploitability".into(), confidence: 70, evidence_item_ids: [document.id].into_iter().collect() }],
+            reading_queue: vec![ReadingQueueEntry { item_id: document.id, status: ReadingStatus::Queued, position: 0, priority: 1 }],
+            notes: [note.id].into_iter().collect(),
+        };
+        store.upsert_workspace(&workspace).unwrap();
+        let workspaces = store.workspaces(library).unwrap();
+        assert_eq!(workspaces.len(), 1);
+        assert_eq!(workspaces[0].questions[0].text, "Which mitigations compose?");
+        assert_eq!(workspaces[0].reading_queue[0].status, ReadingStatus::Queued);
+    }
+
 }

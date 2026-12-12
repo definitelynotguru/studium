@@ -47,6 +47,7 @@ The CLI and UI are intentionally thin adapters over the same core commands and q
 - [Architecture](docs/architecture.md)
 - [Parity inventory](docs/parity-inventory.md)
 - [Rune gap log](docs/rune-gap-log.md)
+- [Technology decisions](docs/technology-decisions.md)
 - [Domain glossary](GLOSSARY.md)
 
 ## Development
@@ -55,7 +56,17 @@ The CLI and UI are intentionally thin adapters over the same core commands and q
 cargo check
 cargo test
 cargo run -p studium-cli -- --help
+cargo run -p studium-app
 ```
+
+PDF features use PDFium at runtime. On a Linux x86_64 development machine, bootstrap the pinned PDFium build with:
+
+```sh
+scripts/fetch-pdfium.sh
+export STUDIUM_PDFIUM_LIBRARY="$PWD/vendor/pdfium/linux-x64/lib/libpdfium.so"
+```
+
+The `vendor/pdfium` directory is local machine state and is not committed.
 
 Rune is pinned to an exact development revision because it is pre-release. The workspace root carries the required `[patch.crates-io]` entries at the same revision.
 

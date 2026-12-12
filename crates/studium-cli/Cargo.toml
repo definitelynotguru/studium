@@ -20,3 +20,4 @@ walkdir.workspace = true
 sha2.workspace = true
 studium-cite.workspace = true
 studium-graph.workspace = true
+studium-pdf.workspace = true

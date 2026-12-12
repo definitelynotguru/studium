@@ -3944,6 +3944,7 @@ dependencies = [
  "studium-cite",
  "studium-core",
  "studium-graph",
+ "studium-pdf",
  "studium-store",
  "thiserror 2.0.21",
  "walkdir",
@@ -3977,8 +3978,6 @@ name = "studium-pdf"
 version = "0.1.0"
 dependencies = [
  "pdfium-render",
- "studium-core",
- "thiserror 2.0.21",
 ]
 
 [[package]]

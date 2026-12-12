@@ -10,6 +10,7 @@ use studium_core::{
     Attachment, AttachmentId, AttachmentLinkMode, Item, ItemId, ItemKind, LibraryId,
 };
 use studium_graph::KnowledgeGraph;
+use studium_pdf::{PdfEngine, PdfiumEngine};
 use studium_store::Store;
 use walkdir::WalkDir;
 
@@ -59,14 +60,55 @@ enum Commands {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+    /// Manage collection hierarchies and membership
+    Collection {
+        #[command(subcommand)]
+        command: CollectionCommands,
+    },
     /// Show knowledge-graph relationships
     Graph {
         /// Center item ID
         #[arg(long)]
         item: Option<String>,
+        /// Collection name or ID
+        #[arg(long)]
+        collection: Option<String>,
         /// Neighborhood depth
         #[arg(long, default_value_t = 1)]
         depth: u8,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CollectionCommands {
+    /// List collections
+    List,
+    /// Create a collection
+    Create {
+        /// Collection name
+        name: String,
+        /// Parent collection ID
+        #[arg(long)]
+        parent: Option<String>,
+    },
+    /// Add an item to a collection
+    Add {
+        /// Collection ID
+        collection_id: String,
+        /// Item ID
+        item_id: String,
+    },
+    /// Remove an item from a collection
+    Remove {
+        /// Collection ID
+        collection_id: String,
+        /// Item ID
+        item_id: String,
+    },
+    /// List items in a collection
+    Items {
+        /// Collection ID
+        collection_id: String,
     },
 }
 
@@ -118,20 +160,58 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{rendered}");
             }
         }
-        Commands::Graph { item, depth } => {
+        Commands::Collection { command } => match command {
+            CollectionCommands::List => {
+                for collection in store.list_collections(library)? {
+                    let parent = collection.parent_id.map(|id| id.to_string()).unwrap_or_else(|| "-".to_owned());
+                    println!("{}\t{}\t{}\t{} items", collection.id, collection.name, parent, collection.item_ids.len());
+                }
+            }
+            CollectionCommands::Create { name, parent } => {
+                let parent = parent.map(|value| studium_core::CollectionId::parse(&value)).transpose()?;
+                let id = store.create_collection(library, &name, parent)?;
+                println!("{id}\t{name}");
+            }
+            CollectionCommands::Add { collection_id, item_id } => {
+                store.add_item_to_collection(studium_core::CollectionId::parse(&collection_id)?, ItemId::parse(&item_id)?)?;
+                println!("added");
+            }
+            CollectionCommands::Remove { collection_id, item_id } => {
+                store.remove_item_from_collection(studium_core::CollectionId::parse(&collection_id)?, ItemId::parse(&item_id)?)?;
+                println!("removed");
+            }
+            CollectionCommands::Items { collection_id } => {
+                for item in store.items_in_collection(studium_core::CollectionId::parse(&collection_id)?)? {
+                    println!("{}\t{}", item.id, item.title());
+                }
+            }
+        },
+        Commands::Graph { item, collection, depth } => {
             if let Some(item) = item {
                 let item_id = ItemId::parse(&item)?;
                 let edges = store.graph_edges(item_id)?;
                 let graph = KnowledgeGraph::new(edges.clone());
                 let neighborhood = graph.neighborhood(item_id, depth);
                 for edge in &edges {
-                    println!("{}\t{:?}\t{}\t{:?}\t{:.2}", edge.source, edge.kind, edge.target, edge.provenance, edge.confidence);
+                    print_edge(&edge);
                 }
                 for (id, level) in neighborhood {
                     println!("node\t{id}\tdepth={level}");
                 }
+            } else if let Some(collection) = collection {
+                let collection_id = resolve_collection(&store, library, &collection)?;
+                let items = store.items_in_collection(collection_id)?;
+                let mut seen = std::collections::BTreeSet::new();
+                for item in items {
+                    for edge in store.graph_edges(item.id)? {
+                        let key = (edge.source.to_string(), edge.target.to_string(), format!("{:?}", edge.kind), format!("{:?}", edge.provenance));
+                        if seen.insert(key) {
+                            print_edge(&edge);
+                        }
+                    }
+                }
             } else {
-                println!("graph output currently requires --item <id>; collection-wide graph export is next");
+                println!("graph output requires --item <id> or --collection <name-or-id>");
             }
         }
     }
@@ -168,6 +248,11 @@ fn import_path(store: &mut Store, library: LibraryId, path: &Path) -> Result<(),
         }
         let mut item = Item::new(library, ItemKind::Document);
         item.set_field("title", title_from_filename(&file))?;
+        if extension == "pdf" {
+            if let Some(text) = extract_pdf_text(&file) {
+                item.set_field("_fullText", text)?;
+            }
+        }
         store.upsert_item(&item)?;
         let attachment = Attachment {
             id: AttachmentId::new(),
@@ -211,6 +296,27 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
         hasher.update(&buffer[..read]);
     }
     Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn extract_pdf_text(path: &Path) -> Option<String> {
+    const MAX_INDEXED_CHARS: usize = 2_000_000;
+
+    let mut engine = PdfiumEngine;
+    let page_count = engine.page_count(path).ok()?;
+    let mut text = String::new();
+    for page in 0..page_count {
+        if text.len() >= MAX_INDEXED_CHARS {
+            break;
+        }
+        if let Ok(page_text) = engine.extract_text(path, page) {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&page_text);
+        }
+    }
+    text.truncate(MAX_INDEXED_CHARS);
+    (!text.trim().is_empty()).then_some(text)
 }
 
 fn title_from_filename(path: &Path) -> String {
@@ -315,4 +421,20 @@ fn bibtex_key(item: &Item) -> String {
     let mut key = format!("{}{}{}", family.replace(' ', ""), year, word);
     key.retain(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'));
     if key.is_empty() { item.id.to_string().replace('-', "") } else { key }
+}
+
+fn print_edge(edge: &studium_core::GraphEdge) {
+    println!("{}\t{:?}\t{}\t{:?}\t{:.2}", edge.source, edge.kind, edge.target, edge.provenance, edge.confidence);
+}
+
+fn resolve_collection(store: &Store, library: LibraryId, value: &str) -> Result<studium_core::CollectionId, Box<dyn std::error::Error>> {
+    if let Ok(id) = studium_core::CollectionId::parse(value) {
+        return Ok(id);
+    }
+    store
+        .list_collections(library)?
+        .into_iter()
+        .find(|collection| collection.name.eq_ignore_ascii_case(value))
+        .map(|collection| collection.id)
+        .ok_or_else(|| format!("collection not found: {value}").into())
 }
