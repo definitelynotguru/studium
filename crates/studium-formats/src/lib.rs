@@ -116,6 +116,309 @@ pub fn item_from_bibtex_entry(library: LibraryId, entry: &BibtexEntry) -> Result
     Ok(item)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RisEntry {
+    pub entry_type: String,
+    pub fields: BTreeMap<String, Vec<String>>,
+}
+
+pub fn parse_ris(input: &str) -> Result<Vec<RisEntry>> {
+    let mut entries = Vec::new();
+    let mut current_type: Option<String> = None;
+    let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut last_tag: Option<String> = None;
+    for raw_line in input.lines() {
+        let line = raw_line.trim_end();
+        if line.trim().is_empty() {
+            continue;
+        }
+        if line.len() >= 6 && line.as_bytes().get(2..=5) == Some(b"  - ") {
+            let tag = line[..2].to_ascii_uppercase();
+            let value = line[6..].trim().to_owned();
+            if tag == "TY" {
+                if current_type.is_some() {
+                    entries.push(RisEntry {
+                        entry_type: current_type.take().unwrap_or_default(),
+                        fields: std::mem::take(&mut fields),
+                    });
+                }
+                current_type = Some(value.to_ascii_uppercase());
+                fields.clear();
+            } else if tag == "ER" {
+                if let Some(entry_type) = current_type.take() {
+                    entries.push(RisEntry {
+                        entry_type,
+                        fields: std::mem::take(&mut fields),
+                    });
+                }
+                last_tag = None;
+                continue;
+            } else {
+                fields.entry(tag.clone()).or_default().push(value);
+            }
+            last_tag = Some(tag);
+        } else if let Some(tag) = &last_tag {
+            if let Some(values) = fields.get_mut(tag) {
+                if let Some(value) = values.last_mut() {
+                    if !value.is_empty() {
+                        value.push(' ');
+                    }
+                    value.push_str(line.trim());
+                }
+            }
+        }
+    }
+    if let Some(entry_type) = current_type {
+        entries.push(RisEntry {
+            entry_type,
+            fields: std::mem::take(&mut fields),
+        });
+    }
+    Ok(entries)
+}
+
+pub fn item_from_ris_entry(library: LibraryId, entry: &RisEntry) -> Result<Item> {
+    let kind = match entry.entry_type.as_str() {
+        "JOUR" | "ARTICLE" => ItemKind::JournalArticle,
+        "CONF" | "CPAPER" => ItemKind::ConferencePaper,
+        "BOOK" => ItemKind::Book,
+        "CHAP" => ItemKind::BookSection,
+        "THES" => ItemKind::Thesis,
+        "RPRT" => ItemKind::Report,
+        "ELEC" => ItemKind::Webpage,
+        "BLOG" => ItemKind::BlogPost,
+        "DATA" => ItemKind::Dataset,
+        "MANSCPT" => ItemKind::Manuscript,
+        _ => ItemKind::Document,
+    };
+    let mut item = Item::new(library, kind);
+    item.set_field(
+        "title",
+        first_ris_value(entry, &["TI", "T1"]).unwrap_or_else(|| "Untitled".into()),
+    )?;
+    item.set_field("_risType", entry.entry_type.as_str())?;
+    if let Some(id) = first_ris_value(entry, &["ID"]) {
+        item.set_field("_risId", id)?;
+    }
+    for tag in ["AU", "A1"] {
+        for name in ris_values(entry, tag) {
+            item.creators.push(Creator {
+                name: parse_ris_person(&name),
+                role: CreatorRole::Author,
+                order: item.creators.len() as u32,
+            });
+        }
+    }
+    for tag in ["ED", "A2"] {
+        for name in ris_values(entry, tag) {
+            item.creators.push(Creator {
+                name: parse_ris_person(&name),
+                role: CreatorRole::Editor,
+                order: item.creators.len() as u32,
+            });
+        }
+    }
+    if let Some(date) = first_ris_value(entry, &["PY", "Y1", "DA"]) {
+        item.set_field("date", normalize_ris_date(date))?;
+    }
+    for (tags, target) in [
+        (&["JO", "JF", "T2"][..], "publicationTitle"),
+        (&["BT"][..], "bookTitle"),
+        (&["PB"][..], "publisher"),
+        (&["DO"][..], "DOI"),
+        (&["UR"][..], "url"),
+        (&["VL"][..], "volume"),
+        (&["IS"][..], "issue"),
+        (&["AB", "N2"][..], "abstractNote"),
+        (&["SN"][..], "ISBN"),
+        (&["LA"][..], "language"),
+    ] {
+        if let Some(value) = first_ris_value(entry, tags) {
+            item.set_field(target, value)?;
+        }
+    }
+    let start = first_ris_value(entry, &["SP"]);
+    let end = first_ris_value(entry, &["EP"]);
+    match (start, end) {
+        (Some(start), Some(end)) if start != end => {
+            item.set_field("pages", format!("{start}-{end}"))?
+        }
+        (Some(start), _) => item.set_field("pages", start)?,
+        (None, Some(end)) => item.set_field("pages", end)?,
+        _ => {}
+    }
+    for keyword in ris_values(entry, "KW") {
+        for keyword in keyword
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            item.add_tag(keyword)?;
+        }
+    }
+    let known = [
+        "TY", "ER", "TI", "T1", "ID", "AU", "A1", "ED", "A2", "PY", "Y1", "DA", "JO", "JF", "T2",
+        "BT", "PB", "DO", "UR", "VL", "IS", "AB", "N2", "SN", "LA", "SP", "EP", "KW",
+    ];
+    let unknown = entry
+        .fields
+        .iter()
+        .filter(|(tag, _)| !known.contains(&tag.as_str()))
+        .map(|(tag, values)| (tag.clone(), values.clone()))
+        .collect::<BTreeMap<_, _>>();
+    if !unknown.is_empty() {
+        item.set_field("_risUnknown", serde_json::to_string(&unknown)?)?;
+    }
+    Ok(item)
+}
+
+pub fn export_ris(items: &[Item]) -> Result<String> {
+    let mut output = String::new();
+    for item in items {
+        if matches!(
+            item.kind,
+            ItemKind::Attachment | ItemKind::Annotation | ItemKind::Note
+        ) {
+            continue;
+        }
+        let ris_type = item
+            .fields
+            .get("_risType")
+            .map(|value| value.as_text())
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| match item.kind {
+                ItemKind::JournalArticle => "JOUR".into(),
+                ItemKind::ConferencePaper => "CONF".into(),
+                ItemKind::Book => "BOOK".into(),
+                ItemKind::BookSection => "CHAP".into(),
+                ItemKind::Thesis => "THES".into(),
+                ItemKind::Report => "RPRT".into(),
+                ItemKind::Webpage => "ELEC".into(),
+                ItemKind::BlogPost => "BLOG".into(),
+                ItemKind::Dataset => "DATA".into(),
+                ItemKind::Manuscript => "MANSCPT".into(),
+                _ => "GEN".into(),
+            });
+        push_ris_line(&mut output, "TY", &ris_type);
+        if let Some(id) = item.fields.get("_risId") {
+            push_ris_line(&mut output, "ID", &id.as_text());
+        }
+        push_ris_line(&mut output, "TI", &item.title());
+        for creator in item
+            .creators
+            .iter()
+            .filter(|creator| creator.role == CreatorRole::Author)
+        {
+            push_ris_line(&mut output, "AU", &creator.name.display());
+        }
+        for creator in item
+            .creators
+            .iter()
+            .filter(|creator| creator.role == CreatorRole::Editor)
+        {
+            push_ris_line(&mut output, "ED", &creator.name.display());
+        }
+        for (tag, key) in [
+            ("PY", "date"),
+            ("JO", "publicationTitle"),
+            ("BT", "bookTitle"),
+            ("PB", "publisher"),
+            ("DO", "DOI"),
+            ("UR", "url"),
+            ("VL", "volume"),
+            ("IS", "issue"),
+            ("AB", "abstractNote"),
+            ("SN", "ISBN"),
+            ("LA", "language"),
+        ] {
+            if let Some(value) = item.fields.get(key) {
+                let value = value.as_text();
+                let value = if tag == "PY" {
+                    value.chars().take(4).collect()
+                } else {
+                    value
+                };
+                push_ris_line(&mut output, tag, &value);
+            }
+        }
+        if let Some(pages) = item.fields.get("pages").map(|value| value.as_text()) {
+            if let Some((start, end)) = pages.split_once('-') {
+                push_ris_line(&mut output, "SP", start);
+                push_ris_line(&mut output, "EP", end);
+            } else {
+                push_ris_line(&mut output, "SP", &pages);
+            }
+        }
+        for tag in &item.tags {
+            push_ris_line(&mut output, "KW", tag);
+        }
+        if let Some(unknown) = item.fields.get("_risUnknown") {
+            if let Ok(fields) =
+                serde_json::from_str::<BTreeMap<String, Vec<String>>>(&unknown.as_text())
+            {
+                for (tag, values) in fields {
+                    for value in values {
+                        push_ris_line(&mut output, &tag, &value);
+                    }
+                }
+            }
+        }
+        push_ris_line(&mut output, "ER", "");
+        output.push('\n');
+    }
+    Ok(output)
+}
+
+fn ris_values(entry: &RisEntry, tag: &str) -> Vec<String> {
+    entry.fields.get(tag).cloned().unwrap_or_default()
+}
+
+fn first_ris_value(entry: &RisEntry, tags: &[&str]) -> Option<String> {
+    tags.iter()
+        .find_map(|tag| entry.fields.get(*tag).and_then(|values| values.first()))
+        .filter(|value| !value.trim().is_empty())
+        .cloned()
+}
+
+fn parse_ris_person(value: &str) -> CreatorName {
+    if let Some((last, first)) = value.split_once(',') {
+        CreatorName::Person {
+            first: first.trim().to_owned(),
+            last: last.trim().to_owned(),
+        }
+    } else {
+        CreatorName::Organization {
+            name: value.trim().to_owned(),
+        }
+    }
+}
+
+fn normalize_ris_date(value: String) -> String {
+    let value = value.trim().replace('/', "-");
+    let mut parts = value.split('-').filter(|part| !part.is_empty());
+    let Some(year) = parts.next() else {
+        return value;
+    };
+    let mut normalized = year.to_owned();
+    if let Some(month) = parts.next() {
+        if let Ok(month) = month.parse::<u32>() {
+            normalized.push_str(&format!("-{month:02}"));
+        }
+    }
+    if let Some(day) = parts.next() {
+        if let Ok(day) = day.parse::<u32>() {
+            normalized.push_str(&format!("-{day:02}"));
+        }
+    }
+    normalized
+}
+
+fn push_ris_line(output: &mut String, tag: &str, value: &str) {
+    if tag.len() == 2 && !value.trim().is_empty() || tag == "ER" {
+        output.push_str(&format!("{tag}  - {}\n", value.trim()));
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CslItem {
@@ -900,5 +1203,24 @@ mod tests {
         assert_eq!(csl.item_type, "paper-conference");
         assert_eq!(csl.issued.unwrap().date_parts, vec![vec![2024, 5, 6]]);
         assert_eq!(csl.author[0].family.as_deref(), Some("Lovelace"));
+    }
+
+    #[test]
+    fn ris_round_trip_preserves_core_metadata_and_unknown_tags() {
+        let entries = parse_ris(
+            "TY  - JOUR\nID  - ris-1\nTI  - Memory safety\nAU  - Hopper, Grace\nED  - Editor, Eve\nPY  - 2024\nJO  - Journal of RIS\nDO  - 10.3/ris\nSP  - 10\nEP  - 20\nKW  - rust\nZZ  - preserved\nER  - \n",
+        )
+        .unwrap();
+        let item = item_from_ris_entry(LibraryId::new(), &entries[0]).unwrap();
+        assert_eq!(item.kind, ItemKind::JournalArticle);
+        assert_eq!(item.creators.len(), 2);
+        assert_eq!(item.fields["pages"].as_text(), "10-20");
+        assert!(item.tags.contains("rust"));
+        let exported = export_ris(&[item]).unwrap();
+        assert!(exported.contains("ID  - ris-1"));
+        assert!(exported.contains("ZZ  - preserved"));
+        let round_trip = parse_ris(&exported).unwrap();
+        assert_eq!(round_trip[0].entry_type, "JOUR");
+        assert_eq!(round_trip[0].fields["AU"][0], "Hopper, Grace");
     }
 }

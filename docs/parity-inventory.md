@@ -124,7 +124,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 
 | Area | Behavior | Status |
 | --- | --- | --- |
-| File import | BibTeX and CSL JSON round-trip core metadata with duplicate detection; RIS, RDF, MODS, CSV and library archives remain inventory | scenario |
+| File import | BibTeX, CSL JSON and RIS round-trip core metadata with duplicate detection; RDF, MODS, CSV and library archives remain inventory | scenario |
 | Folder import | PDFs and document files create parent/child structures, extract metadata and avoid duplicates | inventory |
 | Clipboard import | Supported bibliographic text imports from clipboard | inventory |
 | Identifier lookup | DOI, ISBN, PMID, arXiv and URL identifiers fetch metadata with explicit network behavior | inventory |
@@ -136,7 +136,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 
 | Area | Behavior | Status |
 | --- | --- | --- |
-| Bibliographic export | BibTeX and CSL JSON exports preserve stable ids, fields, creators and unknown CSL fields; BibLaTeX, RIS and RDF remain inventory | scenario |
+| Bibliographic export | BibTeX, CSL JSON and RIS exports preserve stable ids, fields, creators and unknown source fields; BibLaTeX and RDF remain inventory | scenario |
 | Bibliography copy | Selected items copy formatted bibliography using current citation style and locale | inventory |
 | Citation copy | Selected items copy in-text citations with correct ordering and locators | inventory |
 | Quick copy | Configurable quick-copy format works from keyboard and drag/drop | inventory |

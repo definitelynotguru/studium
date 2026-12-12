@@ -158,6 +158,31 @@ need "$csl_export" "csl-memory-1" "CSL stable id export"
 need "$csl_export" "custom-note" "CSL unknown field export"
 rm -f "$CSL_FILE"
 
+step "RIS import, duplicate detection, search, and export"
+RIS_FILE=$(mktemp /tmp/studium-ris.XXXXXX.ris)
+cat >"$RIS_FILE" <<'RISDATA'
+TY  - JOUR
+ID  - ris-memory-1
+TI  - RIS memory safety
+AU  - Turing, Alan
+PY  - 2022
+JO  - Journal of RIS
+DO  - 10.4/ris-memory
+KW  - ris
+ZZ  - preserved
+ER  - 
+RISDATA
+ris_import=$($BIN --db "$DB" import "$RIS_FILE")
+need "$ris_import" "imported=1" "RIS import"
+ris_duplicate=$($BIN --db "$DB" import "$RIS_FILE")
+need "$ris_duplicate" "duplicates=1" "RIS duplicate detection"
+ris_search=$($BIN --db "$DB" search "RIS memory")
+need "$ris_search" "Turing, Alan" "RIS creator search visibility"
+ris_export=$($BIN --db "$DB" export --format ris)
+need "$ris_export" "ris-memory-1" "RIS stable id export"
+need "$ris_export" "ZZ  - preserved" "RIS unknown field export"
+rm -f "$RIS_FILE"
+
 step "local HTTP API health, search, and typed commands"
   $BIN --db "$DB" serve --addr 127.0.0.1:18645 >/tmp/studium-parity-api.log 2>&1 &
   API_PID=$!

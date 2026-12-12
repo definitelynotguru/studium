@@ -21,7 +21,7 @@ Known limitations:
 - LaTeX accents and text-formatting commands are not fully translated to Unicode rich text yet.
 - Corporate-author brace provenance is not preserved perfectly after cleanup.
 - Crossref/series relationships and BibLaTeX-specific data models are incomplete.
-- RIS, MODS, RDF, and translator-driven web imports remain unimplemented.
+- MODS, RDF, CSV, library-archive, and translator-driven web imports remain unimplemented.
 
 These limitations belong in executable fixtures as import fidelity grows; they should not be hidden behind permissive parsing.
 
@@ -45,3 +45,23 @@ Known limitations:
 - Name particles, suffixes, non-dropping particles, and institutional-author nuance are simplified.
 - Date seasons, circa flags, literals, and range dates are not fully modeled yet.
 - The importer intentionally ignores Studium's internal debugging JSON export rather than treating it as CSL input.
+
+## RIS
+
+Implemented now:
+
+- `.ris` file import through `studium import`
+- Repeated entries, repeated tags, and continuation-line concatenation
+- Common kind mapping for journal articles, conference papers, books, chapters, theses, reports, webpages, blog posts, datasets, manuscripts, and generic documents
+- Author and editor parsing with comma-style names
+- Core metadata mapping for title, publication/book title, publisher, year/date, DOI, URL, pages, volume, issue, abstract, identifier, and language
+- Keyword import into tags and tag export as repeated `KW` lines
+- RIS identifiers, original types, and unknown tags preserved for round trips
+- Duplicate detection by RIS id when present, otherwise by normalized title/date/DOI fallback
+- Export through `studium export --format ris`
+
+Known limitations:
+
+- RIS subtypes and platform-specific vendor extensions are only partially normalized.
+- Person-name suffixes, roles beyond author/editor, and structured dates are simplified.
+- Page ranges are normalized to one `pages` field and may lose unusual non-range forms.

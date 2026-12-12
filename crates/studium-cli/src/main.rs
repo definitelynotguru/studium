@@ -13,8 +13,8 @@ use studium_core::{
     Workspace, WorkspaceId,
 };
 use studium_formats::{
-    export_bibtex, export_csl_json, item_from_bibtex_entry, item_from_csl_item, parse_bibtex,
-    parse_csl_json,
+    export_bibtex, export_csl_json, export_ris, item_from_bibtex_entry, item_from_csl_item,
+    item_from_ris_entry, parse_bibtex, parse_csl_json, parse_ris,
 };
 use studium_graph::{KnowledgeGraph, OpenAlexClient, enrich_item_metadata};
 use studium_pdf::{PdfEngine, PdfiumEngine};
@@ -382,6 +382,7 @@ enum ExportFormat {
     Bibtex,
     Json,
     CslJson,
+    Ris,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -429,6 +430,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ExportFormat::Bibtex => export_bibtex(&items),
                 ExportFormat::Json => serde_json::to_string_pretty(&items)?,
                 ExportFormat::CslJson => export_csl_json(&items)?,
+                ExportFormat::Ris => export_ris(&items)?,
             };
             if let Some(output) = output {
                 std::fs::write(output, rendered)?;
@@ -916,6 +918,12 @@ fn import_path(
             duplicates += bibtex_duplicates;
             continue;
         }
+        if extension == "ris" {
+            let (ris_imported, ris_duplicates) = import_ris_file(store, library, &file)?;
+            imported += ris_imported;
+            duplicates += ris_duplicates;
+            continue;
+        }
         if extension == "json" {
             let (csl_imported, csl_duplicates) = import_csl_json_file(store, library, &file)?;
             if csl_imported == 0 && csl_duplicates == 0 {
@@ -966,6 +974,56 @@ fn import_path(
     }
     println!("imported={imported} duplicates={duplicates} skipped={skipped}");
     Ok(())
+}
+
+fn import_ris_file(
+    store: &mut Store,
+    library: LibraryId,
+    path: &Path,
+) -> Result<(usize, usize), Box<dyn std::error::Error>> {
+    let input = std::fs::read_to_string(path)?;
+    let entries = parse_ris(&input)?;
+    let existing = store.list_items(100_000)?;
+    let mut seen_ids = existing
+        .iter()
+        .filter_map(|item| item.fields.get("_risId").map(|value| value.as_text()))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut seen_fallbacks = existing
+        .iter()
+        .map(|item| item_identity_fallback(item))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut imported = 0usize;
+    let mut duplicates = 0usize;
+    for entry in &entries {
+        let item = item_from_ris_entry(library, entry)?;
+        let duplicate = item
+            .fields
+            .get("_risId")
+            .map(|value| !seen_ids.insert(value.as_text()))
+            .unwrap_or_else(|| !seen_fallbacks.insert(item_identity_fallback(&item)));
+        if duplicate {
+            duplicates += 1;
+            continue;
+        }
+        store.apply(LibraryCommand::CreateItem { item })?;
+        imported += 1;
+    }
+    Ok((imported, duplicates))
+}
+
+fn item_identity_fallback(item: &Item) -> String {
+    format!(
+        "{}|{}|{}",
+        item.title().to_lowercase(),
+        item.fields
+            .get("date")
+            .map(|value| value.as_text())
+            .unwrap_or_default(),
+        item.fields
+            .get("DOI")
+            .map(|value| value.as_text().to_lowercase())
+            .unwrap_or_default()
+    )
 }
 
 fn import_csl_json_file(
