@@ -55,7 +55,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Creator editing | Add/remove creators and edit person names, organization names and roles in-place through the shared command executor | scenario |
 | Creator ordering/modes | Creators reorder through native up/down controls and switch person/organization modes with name-carrying conversion; drag reordering and complete role-picker ergonomics remain inventory | scenario |
 | Tag editing | Add, deduplicate and remove tags in-place through the shared command executor | scenario |
-| Tag selector/filter | Tags in the current view list with counts, toggle cumulatively with AND semantics, clear and compose with collection/search filters; autocomplete, color assignment, automatic-tag controls and context actions remain inventory | scenario |
+| Tag selector/filter | Tags in the current view list with counts, toggle cumulatively with AND semantics, clear and compose with collection/search filters; color assignment is native with a cycling palette, colored dots and persistence; autocomplete, automatic-tag controls and context actions remain inventory | scenario |
 | Notes list | Child notes display with previews and open into the backing note editor from clickable detail rows; manual ordering remains inventory | scenario |
 | Child-note creation | Child notes create backing item and note row atomically from CLI or shell | scenario |
 | Attachments list | PDF attachments open internally, web links open externally, local files open or reveal through the desktop system launcher from clickable detail rows with type labels; type-specific icons, snapshots and conversion actions remain inventory | scenario |

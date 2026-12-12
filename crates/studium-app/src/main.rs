@@ -237,6 +237,7 @@ struct State {
     undo_stack: Vec<UndoEntry>,
     redo_stack: Vec<UndoEntry>,
     selected_tags: BTreeSet<String>,
+    tag_colors: BTreeMap<String, String>,
     sort_column: LibrarySortColumn,
     sort_ascending: bool,
     metadata: MetadataEditorState,
@@ -788,6 +789,10 @@ impl State {
                 })
                 .unwrap_or_else(|| child_links.iter().map(|link| link.parent_item_id).collect()),
             selected_tags: BTreeSet::new(),
+            tag_colors: Store::open(db)
+                .ok()
+                .and_then(|store| store.tag_colors().ok())
+                .unwrap_or_default(),
             sort_column: LibrarySortColumn::Title,
             sort_ascending: true,
             child_links,
@@ -3088,6 +3093,51 @@ fn advanced_search_panel(
     panel
 }
 
+/// Reference-style tag color palette; assignment cycles through these and then clears.
+const TAG_COLOR_PALETTE: [&str; 7] = [
+    "#e05252", // red
+    "#e08b4f", // orange
+    "#e0c04f", // yellow
+    "#59b36a", // green
+    "#4f8fd0", // blue
+    "#9a6fd0", // purple
+    "#8a8a8a", // gray
+];
+
+fn cycle_tag_color(s: &mut State, tag: &str) {
+    let current = s.tag_colors.get(tag).cloned();
+    let next = match current.as_deref() {
+        None => Some(TAG_COLOR_PALETTE[0].to_owned()),
+        Some(color) => {
+            let position = TAG_COLOR_PALETTE.iter().position(|entry| *entry == color);
+            match position {
+                Some(index) if index + 1 < TAG_COLOR_PALETTE.len() => {
+                    Some(TAG_COLOR_PALETTE[index + 1].to_owned())
+                }
+                _ => None,
+            }
+        }
+    };
+    match &next {
+        Some(color) => {
+            s.tag_colors.insert(tag.to_owned(), color.clone());
+        }
+        None => {
+            s.tag_colors.remove(tag);
+        }
+    }
+    if let Ok(store) = Store::open(s.db_path.clone()) {
+        match &next {
+            Some(color) => {
+                let _ = store.set_tag_color(tag, color);
+            }
+            None => {
+                let _ = store.remove_tag_color(tag);
+            }
+        }
+    }
+}
+
 fn persist_expanded_items(s: &State) {
     let ids = s
         .expanded_items
@@ -4654,33 +4704,73 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     for (tag_index, (tag, count)) in tag_counts.iter().enumerate() {
         let selected = s.selected_tags.contains(tag);
         let tag_value = tag.clone();
+        let color_tag = tag.clone();
+        let assigned = s.tag_colors.get(tag).cloned();
+        let mut tag_row = row()
+            .key(format!("tag-filter-{tag_index}"))
+            .role("button")
+            .label(format!("Filter by tag {tag}"))
+            .w_full()
+            .h(26.0)
+            .px(8.0)
+            .radius(radius::SM)
+            .center_y()
+            .fill(if selected {
+                accent.alpha(0.18)
+            } else {
+                Color::TRANSPARENT
+            })
+            .on_press(move |s: &mut State| {
+                if !s.selected_tags.remove(&tag_value) {
+                    s.selected_tags.insert(tag_value.clone());
+                }
+                s.selected = 0;
+            });
+        if let Some(hex) = &assigned {
+            let dot_color = parse_hex_color(hex).unwrap_or(t.text_secondary);
+            tag_row = tag_row.child(
+                el().key(format!("tag-color-dot-{tag_index}"))
+                    .w(8.0)
+                    .h(8.0)
+                    .radius(4.0)
+                    .fill(dot_color)
+                    .mr(5.0),
+            );
+        }
         collections = collections.child(
-            row()
-                .key(format!("tag-filter-{tag_index}"))
-                .role("button")
-                .label(format!("Filter by tag {tag}"))
-                .w_full()
-                .h(26.0)
-                .px(8.0)
-                .radius(radius::SM)
-                .center_y()
-                .fill(if selected {
-                    accent.alpha(0.18)
-                } else {
-                    Color::TRANSPARENT
-                })
-                .on_press(move |s: &mut State| {
-                    if !s.selected_tags.remove(&tag_value) {
-                        s.selected_tags.insert(tag_value.clone());
-                    }
-                    s.selected = 0;
-                })
+            tag_row
                 .child(
                     text(tag.clone())
                         .font(type_::BODY)
                         .color(if selected { t.text } else { t.text_secondary })
                         .grow(1.0)
                         .truncate(),
+                )
+                .child(
+                    row()
+                        .key(format!("tag-color-{tag_index}"))
+                        .role("button")
+                        .label(format!("Cycle color for tag {tag}"))
+                        .w(18.0)
+                        .h(18.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(if assigned.is_some() {
+                            parse_hex_color(assigned.as_deref().unwrap_or(""))
+                                .map(|color| color.alpha(0.35))
+                                .unwrap_or(Color::TRANSPARENT)
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .on_press(move |s: &mut State| cycle_tag_color(s, &color_tag))
+                        .child(
+                            text("●").font(type_::LABEL).color(
+                                assigned
+                                    .as_deref()
+                                    .and_then(|hex| parse_hex_color(hex))
+                                    .unwrap_or(t.text_secondary),
+                            ),
+                        ),
                 )
                 .child(
                     text(count.to_string())
@@ -12005,6 +12095,15 @@ fn load_pdf_page(
     })
 }
 
+fn parse_hex_color(hex: &str) -> Option<Color> {
+    let digits = hex.trim_start_matches('#');
+    if digits.len() != 6 {
+        return None;
+    }
+    let rgb = u32::from_str_radix(digits, 16).ok()? & 0x00ff_ffff;
+    Some(Color::srgba((rgb << 8) | 0xff))
+}
+
 fn annotation_color(annotation: &Annotation, alpha: u32) -> Color {
     let rgb = u32::from_str_radix(annotation.color.trim_start_matches('#'), 16).unwrap_or(0xffd400)
         & 0x00ff_ffff;
@@ -19207,6 +19306,77 @@ second"
             &BTreeMap::new(),
         );
         assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    #[test]
+    fn tag_color_cycles_palette_and_persists() {
+        let (path, _) = isolated_test_state("tag-colors");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Tagged paper").unwrap();
+        item.tags.insert("methods".to_owned());
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        assert!(state.tag_colors.is_empty());
+
+        // first cycle assigns red, subsequent cycles walk the palette
+        cycle_tag_color(&mut state, "methods");
+        assert_eq!(
+            state.tag_colors.get("methods").map(String::as_str),
+            Some("#e05252")
+        );
+        cycle_tag_color(&mut state, "methods");
+        assert_eq!(
+            state.tag_colors.get("methods").map(String::as_str),
+            Some("#e08b4f")
+        );
+
+        // persistence: a fresh state reads the same assignment
+        let reloaded = State::with_db(&path);
+        assert_eq!(
+            reloaded.tag_colors.get("methods").map(String::as_str),
+            Some("#e08b4f"),
+            "tag colors reload from the database"
+        );
+
+        // cycling past the end clears the assignment
+        let mut state = reloaded;
+        for _ in 0..6 {
+            cycle_tag_color(&mut state, "methods");
+        }
+        assert!(
+            state.tag_colors.get("methods").is_none(),
+            "palette wrap clears"
+        );
+        {
+            let store = Store::open(&path).unwrap();
+            assert!(store.tag_colors().unwrap().is_empty(), "clearing persists");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn tag_color_controls_render_in_selector() {
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        item.tags.insert("methods".to_owned());
+        let mut state = State::default();
+        state.items = vec![item];
+        state
+            .tag_colors
+            .insert("methods".to_owned(), "#e05252".to_owned());
+        let mut rt = Runtime::new(state, view, (1180.0, 1400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("tag-color-0").is_some(), "color swatch renders");
+        assert!(rt.find("tag-color-dot-0").is_some(), "assigned dot renders");
     }
 
     #[test]

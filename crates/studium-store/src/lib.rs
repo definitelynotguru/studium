@@ -1597,6 +1597,34 @@ impl Store {
         Self::upsert_attachment_tx(&self.conn, attachment)
     }
 
+    pub fn set_tag_color(&self, tag: &str, color: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO tag_colors (tag, color) VALUES (?1, ?2)
+             ON CONFLICT(tag) DO UPDATE SET color = excluded.color",
+            params![tag, color],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_tag_color(&self, tag: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM tag_colors WHERE tag = ?1", params![tag])?;
+        Ok(())
+    }
+
+    pub fn tag_colors(&self) -> Result<std::collections::BTreeMap<String, String>> {
+        let mut stmt = self.conn.prepare("SELECT tag, color FROM tag_colors")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut out = std::collections::BTreeMap::new();
+        for row in rows {
+            let (tag, color) = row?;
+            out.insert(tag, color);
+        }
+        Ok(out)
+    }
+
     pub fn update_attachment_path(&self, item_id: ItemId, path: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE attachments SET path = ?1 WHERE item_id = ?2",
@@ -2660,6 +2688,11 @@ CREATE TABLE IF NOT EXISTS attachments (
     title TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS attachments_parent ON attachments(parent_item_id);
+
+CREATE TABLE IF NOT EXISTS tag_colors (
+    tag TEXT PRIMARY KEY,
+    color TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS attachments_hash ON attachments(content_hash);
 
 CREATE TABLE IF NOT EXISTS notes (
