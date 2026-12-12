@@ -85,6 +85,11 @@ impl Store {
             "ALTER TABLE external_works ADD COLUMN work_type TEXT",
         )?;
         self.ensure_column(
+            "external_works",
+            "is_retracted",
+            "ALTER TABLE external_works ADD COLUMN is_retracted INTEGER NOT NULL DEFAULT 0",
+        )?;
+        self.ensure_column(
             "attachment_view_states",
             "scroll_mode",
             "ALTER TABLE attachment_view_states ADD COLUMN scroll_mode TEXT NOT NULL DEFAULT 'continuous'",
@@ -1880,8 +1885,8 @@ impl Store {
 
     pub fn upsert_external_work(&self, work: &ExternalWork) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO external_works (id, title, doi, work_type, publication_year, cited_by_count, authorships_json, topics_json, referenced_works_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CURRENT_TIMESTAMP)
+            "INSERT INTO external_works (id, title, doi, work_type, publication_year, cited_by_count, authorships_json, topics_json, referenced_works_json, is_retracted, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, CURRENT_TIMESTAMP)
              ON CONFLICT(id) DO UPDATE SET
                title = excluded.title,
                doi = excluded.doi,
@@ -1891,6 +1896,7 @@ impl Store {
                authorships_json = excluded.authorships_json,
                topics_json = excluded.topics_json,
                referenced_works_json = excluded.referenced_works_json,
+               is_retracted = excluded.is_retracted,
                updated_at = CURRENT_TIMESTAMP",
             params![
                 work.id,
@@ -1902,6 +1908,7 @@ impl Store {
                 serde_json::to_string(&work.authorships)?,
                 serde_json::to_string(&work.topics)?,
                 serde_json::to_string(&work.referenced_work_ids)?,
+                work.is_retracted as i64,
             ],
         )?;
         Ok(())
@@ -1919,7 +1926,7 @@ impl Store {
     pub fn external_work(&self, external_work_id: &str) -> Result<Option<ExternalWork>> {
         self.conn
             .query_row(
-                "SELECT id, title, doi, work_type, publication_year, cited_by_count, authorships_json, topics_json, referenced_works_json
+                "SELECT id, title, doi, work_type, publication_year, cited_by_count, authorships_json, topics_json, referenced_works_json, is_retracted
                  FROM external_works WHERE id = ?1",
                 params![external_work_id],
                 external_work_from_row,
@@ -1930,7 +1937,7 @@ impl Store {
 
     pub fn external_works_for_item(&self, item_id: ItemId) -> Result<Vec<ExternalWork>> {
         let mut stmt = self.conn.prepare(
-            "SELECT w.id, w.title, w.doi, w.work_type, w.publication_year, w.cited_by_count, w.authorships_json, w.topics_json, w.referenced_works_json
+            "SELECT w.id, w.title, w.doi, w.work_type, w.publication_year, w.cited_by_count, w.authorships_json, w.topics_json, w.referenced_works_json, w.is_retracted
              FROM external_works w
              JOIN item_external_works link ON link.external_work_id = w.id
              WHERE link.item_id = ?1
@@ -2272,6 +2279,7 @@ fn external_work_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExternalW
         authorships: serde_json::from_str(&authorships_json).unwrap_or_default(),
         topics: serde_json::from_str(&topics_json).unwrap_or_default(),
         referenced_work_ids: serde_json::from_str(&referenced_json).unwrap_or_default(),
+        is_retracted: row.get::<_, i64>(9).unwrap_or(0) != 0,
     })
 }
 
@@ -2796,6 +2804,7 @@ mod tests {
             authorships: vec!["Ada Lovelace".into()],
             topics: vec!["Memory safety".into()],
             referenced_work_ids: vec!["https://openalex.org/W0".into()],
+            is_retracted: false,
         };
         store.upsert_external_work(&work).unwrap();
         store.link_external_work(item.id, &work.id).unwrap();
@@ -2804,6 +2813,32 @@ mod tests {
         assert_eq!(
             store.item(item.id).unwrap().unwrap().kind,
             ItemKind::JournalArticle
+        );
+    }
+
+    #[test]
+    fn external_work_retraction_round_trips() {
+        let mut store = Store::in_memory().unwrap();
+        let mut work = ExternalWork {
+            id: "W1".to_owned(),
+            title: "Retracted paper".to_owned(),
+            doi: None,
+            work_type: None,
+            publication_year: None,
+            cited_by_count: 0,
+            authorships: Vec::new(),
+            topics: Vec::new(),
+            referenced_work_ids: Vec::new(),
+            is_retracted: true,
+        };
+        store.upsert_external_work(&work).unwrap();
+        let loaded = store.external_work("W1").unwrap().unwrap();
+        assert!(loaded.is_retracted, "retraction persists");
+        work.is_retracted = false;
+        store.upsert_external_work(&work).unwrap();
+        assert!(
+            !store.external_work("W1").unwrap().unwrap().is_retracted,
+            "retraction updates"
         );
     }
 

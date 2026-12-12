@@ -43,7 +43,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Quick search | Search updates incrementally, handles empty state and preserves selection behavior | inventory |
 | Advanced search | Multi-condition boolean queries with field-specific operators run through CLI/store and a native clause builder with All/Any composition, editing, removal, live filtering and persistence; dropdown ergonomics and query conversion remain inventory | scenario |
 | Duplicate view | Deterministic title/creator/year candidates appear in the native duplicate view and a selected candidate can absorb the next match through a typed merge that combines metadata, creators, tags, memberships, children and workspace references while moving the duplicate to trash; the native review surface supports primary-version choice and differing-field selection, while exact content-hash and matching web attachments consolidate annotations and reader state; batch multi-item selection, text-similarity attachment matching and full embedded-file mastering remain inventory | scenario |
-| Retraction state | Retracted works surface visible warnings and metadata provenance | inventory |
+| Retraction state | OpenAlex retraction parses, caches through migration-backed storage, propagates to collected/enriched items, and surfaces a visible warning banner in the details pane | scenario |
 
 ## Item details pane
 

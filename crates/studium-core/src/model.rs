@@ -591,6 +591,8 @@ pub struct ExternalWork {
     pub authorships: Vec<String>,
     pub topics: Vec<String>,
     pub referenced_work_ids: Vec<String>,
+    #[serde(default)]
+    pub is_retracted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

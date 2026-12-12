@@ -485,6 +485,7 @@ struct ItemEnrichment {
     work_title: String,
     discovered_count: usize,
     discovery_failures: usize,
+    is_retracted: bool,
 }
 
 struct PdfDocumentSearch {
@@ -6709,7 +6710,7 @@ fn request_item_enrichment(s: &mut State) {
 }
 
 fn enrich_item_background(db: PathBuf, item_id: ItemId) -> Result<ItemEnrichment, String> {
-    let store = Store::open(db).map_err(|error| error.to_string())?;
+    let mut store = Store::open(db).map_err(|error| error.to_string())?;
     let item = store
         .item(item_id)
         .map_err(|error| error.to_string())?
@@ -6734,11 +6735,22 @@ fn enrich_item_background(db: PathBuf, item_id: ItemId) -> Result<ItemEnrichment
             .link_external_work(item_id, &referenced.id)
             .map_err(|error| error.to_string())?;
     }
+    if work.is_retracted {
+        let fields = [(
+            "retracted".to_owned(),
+            MetadataValue::Text("true".to_owned()),
+        )]
+        .into_iter()
+        .collect();
+        let _ = store.apply(studium_core::LibraryCommand::UpdateItemFields { item_id, fields });
+    }
+    let is_retracted = work.is_retracted;
     Ok(ItemEnrichment {
         item_id,
         work_title: work.title,
         discovered_count,
         discovery_failures: enrichment.discovery_failures,
+        is_retracted,
     })
 }
 
@@ -6752,6 +6764,11 @@ fn apply_item_enrichment(s: &mut State, result: Result<ItemEnrichment, String>) 
                 "Matched '{}'; cached {} related works",
                 result.work_title, result.discovered_count
             );
+            if result.is_retracted {
+                reload_item_state(s, result.item_id);
+                s.status
+                    .push_str(" — warning: this work has been retracted");
+            }
             if result.discovery_failures > 0 {
                 s.status.push_str(&format!(
                     " ({} discovery failures)",
@@ -9652,6 +9669,25 @@ fn detail_pane(
                 .font(type_::TITLE)
                 .color(text_color),
         );
+    let retracted = item
+        .and_then(|item| item.fields.get("retracted"))
+        .is_some_and(|value| value.as_text() == "true");
+    if retracted {
+        pane = pane.child(
+            row()
+                .key("retraction-warning")
+                .w_full()
+                .px(8.0)
+                .py(6.0)
+                .radius(radius::SM)
+                .fill(Color::srgb(0x7f1d1d).alpha(0.14))
+                .child(
+                    text("Warning: this work has been retracted")
+                        .font(type_::LABEL)
+                        .color(Color::srgb(0x7f1d1d)),
+                ),
+        );
+    }
     let Some(item) = item else {
         return pane.child(
             text("Select an item to inspect its metadata.")
@@ -17578,6 +17614,7 @@ second"
             authorships: vec!["Ada Lovelace".into()],
             topics: vec![],
             referenced_work_ids: vec![],
+            is_retracted: false,
         };
         assert!(apply_identifier_lookup(&mut state, Ok(work.clone())));
         assert!(
@@ -18779,6 +18816,50 @@ second"
     }
 
     #[test]
+    fn retracted_items_surface_a_warning_banner() {
+        let (path, mut state) = isolated_test_state("retraction-banner");
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Retracted paper").unwrap();
+        item.set_field("retracted", "true").unwrap();
+        state.items = vec![item];
+
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(
+            rt.find("retraction-warning").is_some(),
+            "retracted items render a warning banner"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn collecting_retracted_discoveries_marks_items() {
+        let work = ExternalWork {
+            id: "W9".to_owned(),
+            title: "Retracted discovery".to_owned(),
+            doi: None,
+            work_type: None,
+            publication_year: Some(2020),
+            cited_by_count: 3,
+            authorships: Vec::new(),
+            topics: Vec::new(),
+            referenced_work_ids: Vec::new(),
+            is_retracted: true,
+        };
+        let item =
+            studium_graph::item_from_external_work(studium_core::LibraryId::new(), &work).unwrap();
+        assert_eq!(
+            item.fields.get("retracted").map(|v| v.as_text()).as_deref(),
+            Some("true"),
+            "converted discoveries carry retraction state"
+        );
+    }
+
+    #[test]
     fn undo_and_redo_restore_trashed_items() {
         let (path, mut state) = isolated_test_state("undo-trash");
         let library = studium_core::LibraryId::new();
@@ -19446,6 +19527,7 @@ second"
             authorships: vec!["Ada Lovelace".into()],
             topics: vec!["memory safety".into()],
             referenced_work_ids: Vec::new(),
+            is_retracted: false,
         };
         {
             let mut store = Store::open(&path).unwrap();
@@ -19491,6 +19573,7 @@ second"
             authorships: vec![],
             topics: topics.iter().map(|topic| topic.to_string()).collect(),
             referenced_work_ids: Vec::new(),
+            is_retracted: false,
         }
     }
 

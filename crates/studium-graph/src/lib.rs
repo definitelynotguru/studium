@@ -64,6 +64,9 @@ pub fn item_from_external_work(
     let mut item = Item::new(library, kind);
     item.set_field("title", work.title.as_str())?;
     item.set_field("_openAlexId", work.id.as_str())?;
+    if work.is_retracted {
+        item.set_field("retracted", "true")?;
+    }
     if let Some(doi) = &work.doi {
         item.set_field("DOI", doi.as_str())?;
     }
@@ -426,6 +429,8 @@ struct OpenAlexWork {
     primary_topic: Option<OpenAlexTopic>,
     #[serde(default)]
     referenced_works: Vec<String>,
+    #[serde(default)]
+    is_retracted: bool,
 }
 
 impl OpenAlexWork {
@@ -450,6 +455,7 @@ impl OpenAlexWork {
                 .into_iter()
                 .collect(),
             referenced_work_ids: self.referenced_works,
+            is_retracted: self.is_retracted,
         }
     }
 }
@@ -517,12 +523,22 @@ mod tests {
         )
         .unwrap();
         let external = work.into_external_work();
+        assert!(!external.is_retracted, "unmarked works are not retracted");
         assert_eq!(external.doi.as_deref(), Some("10.1234/test"));
         assert_eq!(external.authorships, vec!["Ada"]);
         assert_eq!(
             external.referenced_work_ids,
             vec!["https://openalex.org/W0"]
         );
+    }
+
+    #[test]
+    fn openalex_retraction_parses() {
+        let work: OpenAlexWork = serde_json::from_str(
+            r#"{"id":"https://openalex.org/W2","title":"Bad paper","is_retracted":true}"#,
+        )
+        .unwrap();
+        assert!(work.into_external_work().is_retracted);
     }
 
     #[test]
@@ -537,6 +553,7 @@ mod tests {
             authorships: vec!["Ada Lovelace".into()],
             topics: vec!["Memory safety".into()],
             referenced_work_ids: vec![],
+            is_retracted: false,
         };
         let item = item_from_external_work(studium_core::LibraryId::new(), &work).unwrap();
         assert_eq!(item.kind, ItemKind::Preprint);
@@ -567,6 +584,7 @@ mod tests {
                 authorships: vec![],
                 topics: vec![],
                 referenced_work_ids: vec!["reference".into()],
+                is_retracted: false,
             }))
         }
 
@@ -590,6 +608,7 @@ mod tests {
                 authorships: vec![],
                 topics: vec![],
                 referenced_work_ids: vec![],
+                is_retracted: false,
             }))
         }
 
@@ -609,6 +628,7 @@ mod tests {
                 authorships: vec![],
                 topics: vec![],
                 referenced_work_ids: vec![],
+                is_retracted: false,
             }])
         }
     }
