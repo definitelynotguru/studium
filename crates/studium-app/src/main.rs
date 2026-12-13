@@ -54,6 +54,8 @@ struct NoteEditorState {
     note_item_id: Option<ItemId>,
     title: TextEdit,
     body: TextEdit,
+    link_draft: TextEdit,
+    link_editing: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13113,6 +13115,9 @@ fn detail_pane(
             .child(note_format_toolbar(
                 state, text_color, secondary, border, accent,
             ))
+            .child(note_link_editor_row(
+                state, text_color, secondary, border, accent,
+            ))
             .child(note_input(
                 "body",
                 "Note",
@@ -13685,6 +13690,81 @@ fn note_block_button(
         )
 }
 
+fn note_link_editor_row(
+    state: &State,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+    accent: Color,
+) -> El {
+    if !state.note_editor.link_editing {
+        return col().key("note-link-editor-empty").w_full().h(0.0).into();
+    }
+    row()
+        .key("note-link-editor")
+        .w_full()
+        .gap(5.0)
+        .center_y()
+        .child(
+            text_input(&state.note_editor.link_draft, type_::BODY)
+                .key("note-link-url")
+                .label("Link URL")
+                .placeholder("https://", secondary)
+                .single_line()
+                .color(text_color)
+                .grow(1.0)
+                .h(26.0)
+                .px(6.0)
+                .radius(radius::SM)
+                .fill(Color::TRANSPARENT)
+                .border(1.0, border)
+                .on_edit(|s: &mut State| &mut s.note_editor.link_draft)
+                .on_submit(|s: &mut State, _| apply_note_link(s)),
+        )
+        .child(
+            row()
+                .key("note-link-apply")
+                .role("button")
+                .label("Apply link to selection")
+                .h(24.0)
+                .px(7.0)
+                .center()
+                .radius(radius::SM)
+                .fill(accent.alpha(0.16))
+                .on_press(|s: &mut State| apply_note_link(s))
+                .child(text("Apply").font(type_::LABEL).color(text_color)),
+        )
+        .child(
+            row()
+                .key("note-link-remove")
+                .role("button")
+                .label("Remove link from selection")
+                .h(24.0)
+                .px(7.0)
+                .center()
+                .radius(radius::SM)
+                .fill(secondary.alpha(0.14))
+                .on_press(|s: &mut State| {
+                    s.note_editor.body.set_link(None);
+                    persist_note_field(s, "body");
+                    s.note_editor.link_editing = false;
+                })
+                .child(text("Unlink").font(type_::LABEL).color(secondary)),
+        )
+        .into()
+}
+
+fn apply_note_link(s: &mut State) {
+    let url = s.note_editor.link_draft.text.trim().to_owned();
+    if url.is_empty() {
+        s.note_editor.link_editing = false;
+        return;
+    }
+    s.note_editor.body.set_link(Some(&url));
+    persist_note_field(s, "body");
+    s.note_editor.link_editing = false;
+}
+
 const NOTE_TEXT_COLORS: [&str; 6] = [
     "#e05252", "#e08b4f", "#e0c04f", "#59b36a", "#4f8fd0", "#9a6fd0",
 ];
@@ -13769,6 +13849,41 @@ fn note_format_toolbar(
             border,
             accent,
         ))
+        .child(
+            row()
+                .key("note-format-link")
+                .role("button")
+                .label("Link selected note text")
+                .h(26.0)
+                .px(6.0)
+                .center()
+                .radius(radius::SM)
+                .fill(
+                    if state.note_editor.link_editing || has(&rune::edit::Mark::Link(String::new()))
+                    {
+                        accent.alpha(0.18)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .border(1.0, border)
+                .on_press(|s: &mut State| {
+                    if s.note_editor.link_editing {
+                        s.note_editor.link_editing = false;
+                    } else {
+                        let existing = s.note_editor.body.active_link().unwrap_or("").to_owned();
+                        s.note_editor.link_draft = TextEdit::new(existing);
+                        s.note_editor.link_editing = true;
+                    }
+                })
+                .child(text("\u{1f517}").font(type_::LABEL).color(
+                    if state.note_editor.link_editing {
+                        text_color
+                    } else {
+                        secondary
+                    },
+                )),
+        )
         .child(note_block_button(
             "note-format-bullet",
             "•",
@@ -27589,6 +27704,61 @@ print(json.dumps({"section_items": [
             .filter(|item| item.title() == "Memory safety" && !item.deleted)
             .count();
         assert_eq!(visible, 1, "only the primary remains visible");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn note_links_apply_and_round_trip_through_html() {
+        let (path, _) = isolated_test_state("note-links");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let parent = Item::new(library, ItemKind::JournalArticle);
+        let mut note_item = Item::new(library, ItemKind::Note);
+        note_item.set_field("title", "Linked note").unwrap();
+        let note_item_id = note_item.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&parent).unwrap();
+            store
+                .apply(studium_core::LibraryCommand::CreateNote {
+                    item: note_item,
+                    note: studium_core::Note {
+                        id: studium_core::NoteId::new(),
+                        item_id: note_item_id,
+                        parent_item_id: Some(parent.id),
+                        title: "Linked note".into(),
+                        html: "<p>linked body text</p>".into(),
+                        plain_text: "linked body text".into(),
+                    },
+                })
+                .unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.selected = state
+            .items
+            .iter()
+            .position(|item| item.id == note_item_id)
+            .unwrap();
+        state.sync_note_editor();
+        state.note_editor.body.set_selection(0, 6);
+        state.note_editor.link_draft = TextEdit::new("https://example.com/paper".to_owned());
+        apply_note_link(&mut state);
+        let store = Store::open(&path).unwrap();
+        let html = store.notes_for_item(parent.id).unwrap()[0].html.clone();
+        assert!(
+            html.contains("https://example.com/paper"),
+            "link survives: {html}"
+        );
+        let mut restored = TextEdit::from_html_with_color(&html);
+        restored.set_selection(0, 6);
+        assert_eq!(restored.active_link(), Some("https://example.com/paper"));
+        // removal path
+        state.note_editor.body.set_link(None);
+        persist_note_field(&mut state, "body");
+        let cleared = store.notes_for_item(parent.id).unwrap()[0].html.clone();
+        assert!(!cleared.contains("example.com"), "link removed: {cleared}");
         let _ = std::fs::remove_file(&path);
     }
 
