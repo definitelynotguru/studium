@@ -41,6 +41,18 @@ need_not() {
   fi
 }
 
+wait_port() {
+  local port=$1
+  for _ in $(seq 1 50); do
+    if (echo >/dev/tcp/127.0.0.1/"$port") 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "[parity] FAILED: port $port never became ready" >&2
+  exit 1
+}
+
 step "item metadata, creators, tags, and search"
 created=$($BIN --db "$DB" item create journalArticle --title "Memory safety in systems research")
 item_id=$(cut -f1 <<<"$created")
@@ -299,12 +311,13 @@ if command -v python3 >/dev/null 2>&1; then
 HTML
   python3 -m http.server 18933 --directory "$WEB_DIR" >/dev/null 2>&1 &
   WEB_SERVER_PID=$!
-  sleep 1
+  wait_port 18933
   out=$($BIN --db "$DB" import-url http://127.0.0.1:18933/paper.html)
   need "$out" "Imported 'Parity web paper'" "webpage metadata import"
   results=$($BIN --db "$DB" search "Parity web paper")
   need "$results" "Parity web paper" "webpage import searchable"
   kill "$WEB_SERVER_PID" 2>/dev/null || true
+  wait "$WEB_SERVER_PID" 2>/dev/null || true
   rm -rf "$WEB_DIR"
 fi
 
@@ -319,7 +332,7 @@ XML
 if command -v python3 >/dev/null 2>&1; then
   python3 -m http.server 18932 --directory "$FEED_DIR" >/dev/null 2>&1 &
   FEED_SERVER_PID=$!
-  sleep 1
+  wait_port 18932
   out=$($BIN --db "$DB" feed add http://127.0.0.1:18932/feed.xml)
   need "$out" "Subscribed to Parity Feed" "feed subscription"
   feed_id=$($BIN --db "$DB" feed list | cut -f1 | head -1)
@@ -342,6 +355,7 @@ if command -v python3 >/dev/null 2>&1; then
   need "$out" "Imported 1 subscriptions" "opml import subscribes"
   rm -f "$DB3" "$DB3-shm" "$DB3-wal" "$OPML_FILE"
   kill "$FEED_SERVER_PID" 2>/dev/null || true
+  wait "$FEED_SERVER_PID" 2>/dev/null || true
   rm -rf "$FEED_DIR"
 fi
 
@@ -349,7 +363,7 @@ fi
 if command -v python3 >/dev/null 2>&1; then
   python3 scripts/mock-sync-server.py 18934 >/dev/null 2>&1 &
   SYNC_SERVER_PID=$!
-  sleep 1
+  wait_port 18934
   out=$($BIN --db "$DB" sync --server http://127.0.0.1:18934 --user 1)
   need "$out" "Sync complete" "sync cycle runs"
   # second cycle pushes nothing (dirty flags cleared) but still completes
@@ -369,6 +383,7 @@ if command -v python3 >/dev/null 2>&1; then
   fi
   rm -rf "$SYNC_DIR"
   kill "$SYNC_SERVER_PID" 2>/dev/null || true
+  wait "$SYNC_SERVER_PID" 2>/dev/null || true
 fi
 
 echo "[parity] PASS"

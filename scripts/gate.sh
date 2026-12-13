@@ -10,7 +10,11 @@ if cargo test --workspace 2>&1 | grep -E "test result: FAILED|failures:|^error(\
     exit 1
 fi
 echo tests-ok
-bash scripts/parity-check.sh >/dev/null 2>&1 || { echo "PARITY FAILED"; exit 1; }
+if ! bash scripts/parity-check.sh >/tmp/studium-parity-gate.log 2>&1; then
+    echo "PARITY FAILED — see /tmp/studium-parity-gate.log"
+    tail -30 /tmp/studium-parity-gate.log
+    exit 1
+fi
 echo parity-ok
 git diff --check || exit 1
 echo diff-ok
