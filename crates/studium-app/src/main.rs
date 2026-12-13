@@ -14465,7 +14465,7 @@ fn set_active_reader_zoom(s: &mut State, zoom: f32) {
     let continuous = reader.scroll_mode == ReaderScrollMode::Continuous;
     let old_zoom = reader.active().zoom.get();
     let new_zoom = zoom.clamp(0.5, 4.0);
-    if continuous && (new_zoom - old_zoom).abs() > f32::EPSILON && old_zoom > 0.0 {
+    if (new_zoom - old_zoom).abs() > f32::EPSILON && old_zoom > 0.0 {
         // Focal-point anchoring: page dimensions scale linearly with zoom, so the
         // document-space scroll position scales by the same ratio. Stash the target
         // offset for the programmatic re-sync instead of snapping to the page top.
@@ -14493,6 +14493,12 @@ fn sync_continuous_scroll(s: &mut State, tx: &mut Tx) -> bool {
         return false;
     };
     if reader.scroll_mode != ReaderScrollMode::Continuous {
+        if let Some(reader) = s.reader.as_mut() {
+            if let Some(target) = reader.pending_zoom_anchor.take() {
+                tx.scroll_to_y("reader-viewport", target);
+                return true;
+            }
+        }
         return false;
     }
     let offset = reader.continuous_scroll_offset.get();
@@ -26315,13 +26321,19 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             state.reader.as_ref().unwrap().pending_zoom_anchor,
             Some(300.0)
         );
-        // paginated mode never anchors: page navigation re-syncs instead
+        // paginated mode anchors too: within-page scroll scales with zoom
+        state
+            .reader
+            .as_mut()
+            .unwrap()
+            .continuous_scroll_offset
+            .set(150.0);
         state.reader.as_mut().unwrap().scroll_mode = ReaderScrollMode::Paginated;
         set_active_reader_zoom(&mut state, 2.0);
         assert_eq!(
             state.reader.as_ref().unwrap().pending_zoom_anchor,
             Some(300.0),
-            "paginated zoom leaves any previous anchor untouched"
+            "paginated zoom anchors the within-page scroll position"
         );
     }
 
