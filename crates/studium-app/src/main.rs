@@ -16379,7 +16379,12 @@ fn persist_ebook_annotation_comment(s: &mut State, annotation_id: ItemId) {
         return;
     };
     if let Ok(mut store) = Store::open(s.db_path.clone()) {
-        let _ = store.apply(studium_core::LibraryCommand::UpsertAnnotation { annotation });
+        apply_undoable(
+            s,
+            &mut store,
+            studium_core::LibraryCommand::UpsertAnnotation { annotation },
+            "annotation edit",
+        );
     }
     s.status = "Highlight comment saved".to_owned();
 }
@@ -16400,7 +16405,12 @@ fn set_ebook_annotation_color(s: &mut State, annotation_id: ItemId, color: &'sta
         return;
     };
     if let Ok(mut store) = Store::open(s.db_path.clone()) {
-        let _ = store.apply(studium_core::LibraryCommand::UpsertAnnotation { annotation });
+        apply_undoable(
+            s,
+            &mut store,
+            studium_core::LibraryCommand::UpsertAnnotation { annotation },
+            "annotation edit",
+        );
     }
     s.status = "Highlight color updated".to_owned();
 }
@@ -17003,6 +17013,16 @@ fn reload_collection_state(s: &mut State, store: &Store) {
 }
 
 fn reload_reader_annotations_from_store(s: &mut State) {
+    if let Some(ebook_attachment) = s.ebook.as_ref().map(|ebook| ebook.attachment_item_id) {
+        if let Some(store) = open_store(s) {
+            let annotations = store
+                .annotations_for_attachment(ebook_attachment)
+                .unwrap_or_default();
+            if let Some(ebook) = s.ebook.as_mut() {
+                ebook.annotations = annotations;
+            }
+        }
+    }
     let Some(attachment_item_id) = s.reader.as_ref().map(|reader| reader.attachment_item_id) else {
         return;
     };
