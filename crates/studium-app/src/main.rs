@@ -10112,6 +10112,10 @@ fn persist_workspace_hypothesis_statement(
             return false;
         }
         hypothesis.statement = statement;
+        hypothesis.history.push(studium_core::HypothesisEvent {
+            at: studium_core::time::now_iso8601(),
+            detail: "statement revised".to_owned(),
+        });
         true
     }) {
         s.status = "Updated hypothesis".to_owned();
@@ -10132,7 +10136,12 @@ fn adjust_workspace_hypothesis_confidence(
         if next == hypothesis.confidence {
             return false;
         }
+        let previous = hypothesis.confidence;
         hypothesis.confidence = next;
+        hypothesis.history.push(studium_core::HypothesisEvent {
+            at: studium_core::time::now_iso8601(),
+            detail: format!("confidence {previous}% → {next}%"),
+        });
         true
     }) {
         s.status = "Updated hypothesis confidence".to_owned();
@@ -10286,6 +10295,7 @@ fn add_workspace_hypothesis(s: &mut State, workspace_index: usize) {
         statement,
         confidence: 50,
         evidence_item_ids: Default::default(),
+        history: Vec::new(),
     });
     let workspace = workspace.clone();
     if persist_workspace_model(s, &workspace) {
@@ -10379,6 +10389,10 @@ fn add_selected_item_evidence(s: &mut State, workspace_index: usize) {
     workspace.evidence_board.push(card.clone());
     if let Some(hypothesis) = workspace.hypotheses.get_mut(0) {
         hypothesis.evidence_item_ids.insert(item_id);
+        hypothesis.history.push(studium_core::HypothesisEvent {
+            at: studium_core::time::now_iso8601(),
+            detail: format!("supporting evidence added: {}", card.quote),
+        });
     }
     let workspace = workspace.clone();
     if let Ok(mut store) = Store::open(s.db_path.clone()) {
@@ -10392,6 +10406,54 @@ fn add_selected_item_evidence(s: &mut State, workspace_index: usize) {
         }
     }
     s.sync_evidence_editors();
+}
+
+fn cycle_evidence_polarity(s: &mut State, evidence_id: EvidenceId) {
+    for workspace_index in 0..s.workspaces.len() {
+        let found = s.workspaces[workspace_index]
+            .evidence_board
+            .iter()
+            .any(|card| card.id == evidence_id);
+        if !found {
+            continue;
+        }
+        if mutate_workspace_model(s, workspace_index, |workspace| {
+            let Some(position) = workspace
+                .evidence_board
+                .iter()
+                .position(|card| card.id == evidence_id)
+            else {
+                return false;
+            };
+            let card = &mut workspace.evidence_board[position];
+            card.polarity = match card.polarity {
+                studium_core::EvidencePolarity::Supports => {
+                    studium_core::EvidencePolarity::Contradicts
+                }
+                studium_core::EvidencePolarity::Contradicts => {
+                    studium_core::EvidencePolarity::Neutral
+                }
+                studium_core::EvidencePolarity::Neutral => studium_core::EvidencePolarity::Supports,
+            };
+            let polarity = match card.polarity {
+                studium_core::EvidencePolarity::Supports => "supports",
+                studium_core::EvidencePolarity::Contradicts => "contradicts",
+                studium_core::EvidencePolarity::Neutral => "neutral",
+            };
+            let quote = card.quote.clone();
+            let hypothesis_index = card.hypothesis_index;
+            if let Some(hypothesis) = workspace.hypotheses.get_mut(hypothesis_index) {
+                hypothesis.history.push(studium_core::HypothesisEvent {
+                    at: studium_core::time::now_iso8601(),
+                    detail: format!("evidence now {polarity}: {quote}"),
+                });
+            }
+            true
+        }) {
+            s.status = "Updated evidence polarity".to_owned();
+        }
+        return;
+    }
 }
 
 fn open_workspace_evidence_item(s: &mut State, item_id: ItemId) {
@@ -10990,7 +11052,14 @@ fn workspace_pane(
                                     )
                                 }),
                             ),
-                    ),
+                    )
+                    .children(hypothesis.history.iter().rev().take(4).rev().map(|event| {
+                        text(format!("{} — {}", event.at, event.detail))
+                            .font(type_::LABEL)
+                            .color(secondary)
+                            .truncate()
+                            .w_full()
+                    })),
             );
         }
     }
@@ -11058,6 +11127,19 @@ fn workspace_pane(
                                 .color(secondary)
                                 .truncate(),
                             ),
+                    )
+                    .child(
+                        row()
+                            .key(format!("evidence-polarity-{}", card.id))
+                            .role("button")
+                            .label("Cycle evidence polarity")
+                            .h(24.0)
+                            .px(7.0)
+                            .center()
+                            .radius(radius::SM)
+                            .fill(secondary.alpha(0.12))
+                            .child(text(polarity).font(type_::LABEL).color(text_color))
+                            .on_press(move |s: &mut State| cycle_evidence_polarity(s, evidence_id)),
                     )
                     .child(
                         row()
@@ -19740,6 +19822,7 @@ second"
                 statement: "Isolation helps".into(),
                 confidence: 70,
                 evidence_item_ids: Default::default(),
+                history: Vec::new(),
             }],
             reading_queue: vec![],
             evidence_board: vec![studium_core::EvidenceCard {
@@ -19769,6 +19852,78 @@ second"
             rt.find(&format!("evidence-comment-{evidence_id}"))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn evidence_polarity_cycles_and_hypothesis_history_accumulates() {
+        let (path, mut state) = isolated_test_state("evidence-polarity");
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Evidence paper").unwrap();
+        let source_item_id = item.id;
+        state.items = vec![item];
+        let evidence_id = EvidenceId::new();
+        state.workspaces.push(Workspace {
+            id: studium_core::WorkspaceId::new(),
+            library_id: library,
+            name: "Memory safety".into(),
+            questions: vec![],
+            hypotheses: vec![studium_core::Hypothesis {
+                statement: "Isolation helps".into(),
+                confidence: 70,
+                evidence_item_ids: Default::default(),
+                history: Vec::new(),
+            }],
+            reading_queue: vec![],
+            evidence_board: vec![studium_core::EvidenceCard {
+                id: evidence_id,
+                hypothesis_index: 0,
+                source_item_id,
+                source_kind: studium_core::EvidenceSourceKind::Item,
+                polarity: studium_core::EvidencePolarity::Supports,
+                quote: "Isolation reduced exploitation".into(),
+                comment: String::new(),
+                position: 0,
+                created_at: "2026-01-01T00:00:00Z".into(),
+            }],
+            notes: Default::default(),
+        });
+
+        cycle_evidence_polarity(&mut state, evidence_id);
+        assert_eq!(
+            state.workspaces[0].evidence_board[0].polarity,
+            studium_core::EvidencePolarity::Contradicts
+        );
+        cycle_evidence_polarity(&mut state, evidence_id);
+        assert_eq!(
+            state.workspaces[0].evidence_board[0].polarity,
+            studium_core::EvidencePolarity::Neutral
+        );
+        cycle_evidence_polarity(&mut state, evidence_id);
+        assert_eq!(
+            state.workspaces[0].evidence_board[0].polarity,
+            studium_core::EvidencePolarity::Supports
+        );
+        let history = &state.workspaces[0].hypotheses[0].history;
+        assert_eq!(history.len(), 3, "each polarity change is logged");
+        assert!(history[0].detail.contains("contradicts"));
+        assert!(history[2].detail.contains("supports"));
+
+        adjust_workspace_hypothesis_confidence(&mut state, 0, 0, 10);
+        assert_eq!(state.workspaces[0].hypotheses[0].history.len(), 4);
+        assert!(
+            state.workspaces[0].hypotheses[0].history[3]
+                .detail
+                .contains("confidence 70% → 80%")
+        );
+
+        // persisted workspace reload carries the history
+        {
+            let store = Store::open(&path).unwrap();
+            let workspaces = store.workspaces(library).unwrap();
+            assert_eq!(workspaces[0].hypotheses[0].history.len(), 4);
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -19834,6 +19989,7 @@ second"
                 statement: "Original hypothesis".into(),
                 confidence: 50,
                 evidence_item_ids: Default::default(),
+                history: Vec::new(),
             }],
             reading_queue: vec![
                 studium_core::ReadingQueueEntry {
@@ -19927,6 +20083,7 @@ second"
                 statement: "Hypothesis".into(),
                 confidence: 50,
                 evidence_item_ids: Default::default(),
+                history: Vec::new(),
             }],
             reading_queue: vec![studium_core::ReadingQueueEntry {
                 item_id,
@@ -20020,6 +20177,7 @@ second"
                 statement: "Isolation helps".into(),
                 confidence: 70,
                 evidence_item_ids: Default::default(),
+                history: Vec::new(),
             }],
             reading_queue: vec![],
             evidence_board: vec![],

@@ -3488,6 +3488,7 @@ mod tests {
                 statement: "Capability isolation reduces exploitability".into(),
                 confidence: 70,
                 evidence_item_ids: [document.id].into_iter().collect(),
+                history: Vec::new(),
             }],
             reading_queue: vec![ReadingQueueEntry {
                 item_id: document.id,

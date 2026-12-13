@@ -1199,6 +1199,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     statement,
                     confidence,
                     evidence_item_ids: Default::default(),
+                    history: Vec::new(),
                 });
                 store.apply(LibraryCommand::UpsertWorkspace {
                     workspace: workspace.clone(),

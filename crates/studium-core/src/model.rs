@@ -1044,10 +1044,18 @@ pub struct ReadingQueueEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HypothesisEvent {
+    pub at: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hypothesis {
     pub statement: String,
     pub confidence: u8,
     pub evidence_item_ids: BTreeSet<ItemId>,
+    #[serde(default)]
+    pub history: Vec<HypothesisEvent>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
