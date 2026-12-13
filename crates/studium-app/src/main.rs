@@ -17007,9 +17007,13 @@ fn apply_feed_result(
                 });
                 added += 1;
             }
+            let purged = store.purge_feed_entries(feed.id, 30).unwrap_or(0);
             match existing {
                 Some(index) => {
                     s.feeds[index] = feed.clone();
+                    if purged > 0 && s.selected_feed == Some(index) {
+                        load_feed_entries(s, index);
+                    }
                     if s.selected_feed == Some(index) {
                         load_feed_entries(s, index);
                     }
@@ -25688,6 +25692,90 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             let entries = store.feed_entries(feed_id).unwrap();
             assert!(entries.iter().all(|entry| entry.read), "bulk read persists");
         }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn feed_purge_removes_only_old_read_unlinked_entries() {
+        let (path, _) = isolated_test_state("feed-purge");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let feed_id = studium_core::FeedId::new();
+        let store = Store::open(&path).unwrap();
+        store
+            .upsert_feed(&studium_core::Feed {
+                id: feed_id,
+                library_id: library,
+                url: "https://example.com/feed".into(),
+                title: "Example".into(),
+                last_refreshed: None,
+            })
+            .unwrap();
+        let entry = |guid: &str, published: Option<String>, read: bool, linked: bool| {
+            studium_core::FeedEntry {
+                id: studium_core::FeedEntryId::new(),
+                feed_id,
+                guid: guid.into(),
+                title: guid.into(),
+                url: None,
+                published,
+                summary: String::new(),
+                read,
+                item_id: if linked { Some(ItemId::new()) } else { None },
+            }
+        };
+        store
+            .upsert_feed_entry(&entry(
+                "old-read",
+                Some("2020-01-01T00:00:00Z".into()),
+                true,
+                false,
+            ))
+            .unwrap();
+        store
+            .upsert_feed_entry(&entry(
+                "old-unread",
+                Some("2020-01-01T00:00:00Z".into()),
+                false,
+                false,
+            ))
+            .unwrap();
+        store
+            .upsert_feed_entry(&entry(
+                "old-linked",
+                Some("2020-01-01T00:00:00Z".into()),
+                true,
+                true,
+            ))
+            .unwrap();
+        store
+            .upsert_feed_entry(&entry(
+                "new-read",
+                Some("2999-01-01T00:00:00Z".into()),
+                true,
+                false,
+            ))
+            .unwrap();
+        store
+            .upsert_feed_entry(&entry("no-date-read", None, true, false))
+            .unwrap();
+        let purged = store.purge_feed_entries(feed_id, 30).unwrap();
+        assert_eq!(purged, 1, "only old+read+unlinked purges");
+        let survivors: Vec<String> = store
+            .feed_entries(feed_id)
+            .unwrap()
+            .iter()
+            .map(|entry| entry.guid.clone())
+            .collect();
+        for expected in ["old-unread", "old-linked", "new-read", "no-date-read"] {
+            assert!(
+                survivors.iter().any(|guid| guid == expected),
+                "{expected} survives"
+            );
+        }
+        assert!(!survivors.iter().any(|guid| guid == "old-read"));
         let _ = std::fs::remove_file(&path);
     }
 

@@ -2150,6 +2150,25 @@ impl Store {
         Ok(changed)
     }
 
+    /// Purges read entries older than `retention_days` that were never
+    /// converted into library items. Unread entries always survive.
+    pub fn purge_feed_entries(
+        &self,
+        feed_id: studium_core::FeedId,
+        retention_days: i64,
+    ) -> Result<usize> {
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        let cutoff = studium_core::time::unix_iso8601(now_unix - retention_days * 86_400);
+        let changed = self.conn.execute(
+            "DELETE FROM feed_entries WHERE feed_id = ?1 AND read = 1 AND item_id IS NULL AND published < ?2",
+            params![feed_id.to_string(), cutoff],
+        )?;
+        Ok(changed)
+    }
+
     pub fn set_feed_entry_item(
         &self,
         entry_id: studium_core::FeedEntryId,
