@@ -15777,12 +15777,15 @@ fn finish_eraser_drag(s: &mut State, cancelled: bool) {
         return;
     }
     let persisted = Store::open(s.db_path.clone()).is_ok_and(|mut store| {
-        store
-            .apply(studium_core::LibraryCommand::EraseInkAnnotations {
+        apply_undoable(
+            s,
+            &mut store,
+            studium_core::LibraryCommand::EraseInkAnnotations {
                 updated: updated.clone(),
                 deleted: deleted.clone(),
-            })
-            .is_ok()
+            },
+            "ink erasure",
+        )
     });
     if !persisted {
         restore_eraser_originals(s, &originals);
@@ -16625,6 +16628,25 @@ fn invert_command(store: &Store, command: &LibraryCommand) -> Option<Vec<Inverse
                 item,
                 annotation: current,
             }])
+        }
+        LibraryCommand::EraseInkAnnotations { updated, deleted } => {
+            let mut inverses = Vec::new();
+            for annotation in updated {
+                if let Ok(Some(original)) = store.annotation(annotation.id) {
+                    inverses.push(InverseCommand::UpsertAnnotation {
+                        annotation: original,
+                    });
+                }
+            }
+            for annotation_item_id in deleted {
+                if let (Ok(Some(annotation)), Ok(Some(item))) = (
+                    store.annotation(*annotation_item_id),
+                    store.item(*annotation_item_id),
+                ) {
+                    inverses.push(InverseCommand::RecreateAnnotation { item, annotation });
+                }
+            }
+            Some(inverses)
         }
         _ => None,
     }
@@ -25713,6 +25735,96 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             let store = Store::open(&path).unwrap();
             let entries = store.feed_entries(feed_id).unwrap();
             assert!(entries.iter().all(|entry| entry.read), "bulk read persists");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn undo_restores_ink_erasure_updates_and_deletions() {
+        let (path, mut state) = isolated_test_state("undo-eraser");
+        let library = studium_core::LibraryId::new();
+        let attachment_item = Item::new(library, ItemKind::Attachment);
+        let backing_updated = Item::new(library, ItemKind::Annotation);
+        let backing_deleted = Item::new(library, ItemKind::Annotation);
+        let ink = |backing: &Item, paths: serde_json::Value| studium_core::Annotation {
+            id: backing.id,
+            attachment_item_id: attachment_item.id,
+            kind: studium_core::AnnotationKind::Ink,
+            page_label: "1".into(),
+            sort_index: "00001".into(),
+            position: serde_json::json!({"page": 0, "width": 2.0, "paths": paths}),
+            text: None,
+            comment: None,
+            color: "#ffd400".into(),
+        };
+        let original_updated = ink(&backing_updated, serde_json::json!([[0.0, 0.0, 10.0, 0.0]]));
+        let original_deleted = ink(
+            &backing_deleted,
+            serde_json::json!([[20.0, 0.0, 30.0, 0.0]]),
+        );
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&attachment_item).unwrap();
+            store
+                .apply(LibraryCommand::CreateAnnotation {
+                    item: backing_updated.clone(),
+                    annotation: original_updated.clone(),
+                })
+                .unwrap();
+            store
+                .apply(LibraryCommand::CreateAnnotation {
+                    item: backing_deleted.clone(),
+                    annotation: original_deleted.clone(),
+                })
+                .unwrap();
+        }
+        state.items = vec![attachment_item.clone()];
+        let shrunk = {
+            let mut annotation = original_updated.clone();
+            annotation.position =
+                serde_json::json!({"page": 0, "width": 2.0, "paths": [[0.0, 0.0]]});
+            annotation
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            assert!(apply_undoable(
+                &mut state,
+                &mut store,
+                LibraryCommand::EraseInkAnnotations {
+                    updated: vec![shrunk.clone()],
+                    deleted: vec![backing_deleted.id],
+                },
+                "ink erasure"
+            ));
+        }
+        {
+            let store = Store::open(&path).unwrap();
+            assert!(
+                store.annotation(backing_deleted.id).unwrap().is_none(),
+                "erase deletes"
+            );
+            let updated = store.annotation(backing_updated.id).unwrap().unwrap();
+            assert_eq!(
+                updated.position["paths"],
+                serde_json::json!([[0.0, 0.0]]),
+                "erase updates"
+            );
+        }
+        undo_last(&mut state);
+        {
+            let store = Store::open(&path).unwrap();
+            let restored_deleted = store.annotation(backing_deleted.id).unwrap().unwrap();
+            assert_eq!(
+                restored_deleted.position["paths"],
+                serde_json::json!([[20.0, 0.0, 30.0, 0.0]]),
+                "undo recreates the deleted stroke"
+            );
+            let restored_updated = store.annotation(backing_updated.id).unwrap().unwrap();
+            assert_eq!(
+                restored_updated.position["paths"],
+                serde_json::json!([[0.0, 0.0, 10.0, 0.0]]),
+                "undo restores the pre-erase geometry"
+            );
         }
         let _ = std::fs::remove_file(&path);
     }
