@@ -3964,7 +3964,7 @@ fn request_folder_picker(tx: &mut Tx) {
     tx.open_folder(options, |s: &mut State, result, _| match result {
         Ok(Some(choice)) => {
             let mut pdfs = Vec::new();
-            collect_pdfs(&choice.path, &mut pdfs, 0);
+            collect_pdfs(&choice, &mut pdfs, 0);
             if pdfs.is_empty() {
                 s.status = "No PDFs found in the selected folder".to_owned();
             } else {
@@ -26844,6 +26844,23 @@ print(json.dumps({"section_items": [
             assert_eq!(current.title(), "Remote title", "remote version applied");
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn collect_pdfs_recurses_and_skips_hidden() {
+        let root = std::env::temp_dir().join(format!("studium-collect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("nested/deep")).unwrap();
+        std::fs::create_dir_all(root.join(".hidden")).unwrap();
+        std::fs::write(root.join("a.pdf"), b"x").unwrap();
+        std::fs::write(root.join("nested/b.pdf"), b"x").unwrap();
+        std::fs::write(root.join("nested/deep/c.pdf"), b"x").unwrap();
+        std::fs::write(root.join("nested/notes.txt"), b"x").unwrap();
+        std::fs::write(root.join(".hidden/d.pdf"), b"x").unwrap();
+        let mut pdfs = Vec::new();
+        collect_pdfs(&root, &mut pdfs, 0);
+        assert_eq!(pdfs.len(), 3, "recursive pdfs only, hidden skipped");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
