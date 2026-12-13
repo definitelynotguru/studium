@@ -17867,6 +17867,7 @@ fn apply_feed_result(
                     read: false,
                     item_id: None,
                     categories: entry.categories.clone(),
+                    authors: entry.authors.clone(),
                 });
                 added += 1;
             }
@@ -17958,6 +17959,19 @@ fn convert_feed_entry(s: &mut State, entry_index: usize) {
     }
     if !entry.summary.is_empty() {
         let _ = item.set_field("abstract", entry.summary.clone());
+    }
+    for (order, author) in entry.authors.iter().enumerate() {
+        let mut parts = author.trim().split_whitespace().collect::<Vec<_>>();
+        if parts.is_empty() {
+            continue;
+        }
+        let last = parts.pop().unwrap_or_default();
+        let first = parts.join(" ");
+        item.creators.push(studium_core::Creator::person(
+            first,
+            last.to_string(),
+            order as u32,
+        ));
     }
     for category in &entry.categories {
         let _ = item.add_tag(category.clone());
@@ -23110,7 +23124,6 @@ second"
     }
 
     #[test]
-    #[test]
     fn tag_color_cycles_palette_and_persists() {
         let (path, _) = isolated_test_state("tag-colors");
         let library = {
@@ -25502,6 +25515,7 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
                     read: false,
                     item_id: None,
                     categories: Vec::new(),
+                    authors: Vec::new(),
                 })
                 .unwrap();
         }
@@ -26216,6 +26230,7 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
                 read: false,
                 item_id: None,
                 categories: Vec::new(),
+                authors: Vec::new(),
             };
             store.upsert_feed_entry(&entry).unwrap();
             (feed.id, entry.id)
@@ -26684,7 +26699,6 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
     }
 
     #[test]
-    #[test]
     fn collection_context_menu_opens_and_deletes() {
         let library = studium_core::LibraryId::new();
         let collection = Collection {
@@ -26745,6 +26759,7 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
                     read: false,
                     item_id: None,
                     categories: Vec::new(),
+                    authors: Vec::new(),
                 };
                 store.upsert_feed_entry(&entry).unwrap();
             }
@@ -26946,6 +26961,7 @@ print(json.dumps({"section_items": [
             read: false,
             item_id: None,
             categories: vec!["machine learning".into(), "rust".into()],
+            authors: vec!["Ada Lovelace".into()],
         }];
         {
             let mut store = Store::open(&path).unwrap();
@@ -26962,6 +26978,11 @@ print(json.dumps({"section_items": [
             "category becomes tag"
         );
         assert!(item.tags.contains("rust"));
+        let creator = item.creators.first().expect("author becomes creator");
+        assert!(matches!(
+            &creator.name,
+            studium_core::CreatorName::Person { last, .. } if last == "Lovelace"
+        ));
         let _ = std::fs::remove_file(&path);
     }
 
@@ -27397,6 +27418,7 @@ print(json.dumps({"section_items": [
                 read,
                 item_id: if linked { Some(ItemId::new()) } else { None },
                 categories: Vec::new(),
+                authors: Vec::new(),
             }
         };
         store

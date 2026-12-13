@@ -145,6 +145,11 @@ impl Store {
             "ALTER TABLE feed_entries ADD COLUMN categories TEXT NOT NULL DEFAULT ''",
         )?;
         self.ensure_column(
+            "feed_entries",
+            "authors",
+            "ALTER TABLE feed_entries ADD COLUMN authors TEXT NOT NULL DEFAULT ''",
+        )?;
+        self.ensure_column(
             "external_works",
             "work_type",
             "ALTER TABLE external_works ADD COLUMN work_type TEXT",
@@ -2233,10 +2238,10 @@ impl Store {
 
     pub fn upsert_feed_entry(&self, entry: &studium_core::FeedEntry) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO feed_entries (id, feed_id, guid, title, url, summary, published, read, item_id, categories)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            "INSERT INTO feed_entries (id, feed_id, guid, title, url, summary, published, read, item_id, categories, authors)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(feed_id, guid) DO UPDATE SET
-                title = excluded.title, url = excluded.url, summary = excluded.summary, published = excluded.published, categories = excluded.categories",
+                title = excluded.title, url = excluded.url, summary = excluded.summary, published = excluded.published, categories = excluded.categories, authors = excluded.authors",
             params![
                 entry.id.to_string(),
                 entry.feed_id.to_string(),
@@ -2248,6 +2253,7 @@ impl Store {
                 entry.read as i64,
                 entry.item_id.map(|id| id.to_string()),
                 serde_json::to_string(&entry.categories).unwrap_or_else(|_| "[]".to_owned()),
+                serde_json::to_string(&entry.authors).unwrap_or_else(|_| "[]".to_owned()),
             ],
         )?;
         Ok(())
@@ -2258,7 +2264,7 @@ impl Store {
         feed_id: studium_core::FeedId,
     ) -> Result<Vec<studium_core::FeedEntry>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, feed_id, guid, title, url, summary, published, read, item_id, categories
+            "SELECT id, feed_id, guid, title, url, summary, published, read, item_id, categories, authors
              FROM feed_entries WHERE feed_id = ?1 ORDER BY published DESC, rowid DESC",
         )?;
         let rows = stmt.query_map(params![feed_id.to_string()], |row| {
@@ -2278,6 +2284,11 @@ impl Store {
                     .and_then(|id| studium_core::ItemId::parse(&id).ok()),
                 categories: row
                     .get::<_, String>(9)
+                    .ok()
+                    .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
+                    .unwrap_or_default(),
+                authors: row
+                    .get::<_, String>(10)
                     .ok()
                     .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
                     .unwrap_or_default(),
@@ -2351,7 +2362,7 @@ impl Store {
     ) -> Result<Option<studium_core::FeedEntry>> {
         self.conn
             .query_row(
-                "SELECT id, feed_id, guid, title, url, summary, published, read, item_id, categories
+                "SELECT id, feed_id, guid, title, url, summary, published, read, item_id, categories, authors
                  FROM feed_entries WHERE id = ?1",
                 params![entry_id.to_string()],
                 |row| {
@@ -2371,6 +2382,11 @@ impl Store {
                             .and_then(|id| studium_core::ItemId::parse(&id).ok()),
                         categories: row
                             .get::<_, String>(9)
+                            .ok()
+                            .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
+                            .unwrap_or_default(),
+                        authors: row
+                            .get::<_, String>(10)
                             .ok()
                             .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
                             .unwrap_or_default(),

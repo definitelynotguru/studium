@@ -75,7 +75,7 @@ pub fn parse_feed(body: &str) -> Result<ParsedFeed> {
                 authors: entry
                     .authors
                     .into_iter()
-                    .map(|person| person.name)
+                    .filter_map(|person| person.name)
                     .filter(|name| !name.trim().is_empty())
                     .collect(),
             }

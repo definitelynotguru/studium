@@ -619,6 +619,7 @@ fn refresh_feed_entries(
             read: false,
             item_id: None,
             categories: entry.categories.clone(),
+            authors: entry.authors.clone(),
         })?;
         added += 1;
     }
