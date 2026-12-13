@@ -12,6 +12,7 @@ use studium_store::Store;
 pub struct PreparedPdfImport {
     pub path: PathBuf,
     pub title: String,
+    pub author: Option<String>,
     pub content_hash: String,
     pub full_text: Option<String>,
 }
@@ -43,9 +44,16 @@ pub enum ImportError {
 }
 
 pub fn prepare_pdf_import(path: &Path) -> Result<PreparedPdfImport, ImportError> {
+    let metadata = studium_pdf::extract_document_metadata(path);
+    let title = metadata
+        .as_ref()
+        .and_then(|(title, _)| title.clone())
+        .unwrap_or_else(|| title_from_filename(path));
+    let author = metadata.and_then(|(_, author)| author);
     Ok(PreparedPdfImport {
         path: path.to_path_buf(),
-        title: title_from_filename(path),
+        title,
+        author,
         content_hash: sha256_file(path)?,
         full_text: extract_pdf_text(path),
     })
@@ -63,6 +71,21 @@ pub fn persist_pdf_import(
     parent_item.set_field("title", prepared.title.clone())?;
     if let Some(text) = prepared.full_text {
         parent_item.set_field("_fullText", text)?;
+    }
+    if let Some(author) = &prepared.author {
+        let names: Vec<&str> = author
+            .split([';', '&'])
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .collect();
+        for (order, name) in names.iter().enumerate() {
+            let mut parts = name.rsplitn(2, ' ');
+            let last = parts.next().unwrap_or("");
+            let first = parts.next().unwrap_or("");
+            parent_item
+                .creators
+                .push(studium_core::Creator::person(first, last, order as u32));
+        }
     }
     let mut attachment_item = Item::new(library, ItemKind::Attachment);
     attachment_item.set_field("title", prepared.title.clone())?;
@@ -237,6 +260,33 @@ fn title_from_filename(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prepare_pdf_import_prefers_embedded_metadata() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-pdf/tests/fixtures/metadata.pdf");
+        let prepared = prepare_pdf_import(&path).expect("prepares");
+        assert_eq!(prepared.title, "Embedded Title");
+        assert_eq!(
+            prepared.author.as_deref(),
+            Some("Ada Lovelace; Charles Babbage")
+        );
+    }
+
+    #[test]
+    fn persist_pdf_import_creates_creators_from_metadata() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-pdf/tests/fixtures/metadata.pdf");
+        let prepared = prepare_pdf_import(&path).expect("prepares");
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("Test").unwrap();
+        let outcome = persist_pdf_import(&mut store, library, prepared).expect("imports");
+        let PdfImportOutcome::Imported { parent_item, .. } = outcome else {
+            panic!("expected import");
+        };
+        assert_eq!(parent_item.creators.len(), 2);
+        assert_eq!(parent_item.title(), "Embedded Title");
+    }
+
     use super::*;
 
     #[test]

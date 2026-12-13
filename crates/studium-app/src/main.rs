@@ -2046,6 +2046,7 @@ fn menu_definitions() -> [(
                 ("file-new-item", "New Item"),
                 ("file-new-note", "New Child Note"),
                 ("file-import", "Import PDF…"),
+                ("file-import-folder", tr("Import Folder…")),
                 ("file-import-clipboard", "Import from Clipboard"),
                 ("file-export", "Export Library…"),
                 ("file-close-tab", "Close Tab"),
@@ -2190,6 +2191,7 @@ fn run_menu_command(s: &mut State, tx: &mut Tx, command: &str) {
         "file-new-item" => create_library_item(s),
         "file-new-note" => create_child_note_for_selected(s),
         "file-import" => request_pdf_picker(tx),
+        "file-import-folder" => request_folder_picker(tx),
         "file-import-clipboard" => {
             tx.read_clipboard(|s: &mut State, content, _tx| {
                 let text = content.text().to_owned();
@@ -3952,6 +3954,53 @@ fn request_pdf_picker(tx: &mut Tx) {
             s.status = format!("Could not open PDF picker: {error}");
         }
     });
+}
+
+fn request_folder_picker(tx: &mut Tx) {
+    let options = rune::FileDialogOptions {
+        title: tr("Import Folder…").into(),
+        ..Default::default()
+    };
+    tx.open_folder(options, |s: &mut State, result, _| match result {
+        Ok(Some(choice)) => {
+            let mut pdfs = Vec::new();
+            collect_pdfs(&choice.path, &mut pdfs, 0);
+            if pdfs.is_empty() {
+                s.status = "No PDFs found in the selected folder".to_owned();
+            } else {
+                request_pdf_imports(s, pdfs);
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            s.status = format!("Could not open folder picker: {error}");
+        }
+    });
+}
+
+fn collect_pdfs(dir: &std::path::Path, out: &mut Vec<PathBuf>, depth: usize) {
+    if depth > 8 || out.len() >= 2000 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            collect_pdfs(&path, out, depth + 1);
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+        {
+            out.push(path);
+        }
+    }
 }
 
 fn export_library_to_path(s: &mut State, path: &std::path::Path, format_index: usize) {

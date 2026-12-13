@@ -592,6 +592,22 @@ fn append_outline_siblings(
     }
 }
 
+/// Extract the document information dictionary title and author, when present.
+/// Returns `(title, author)` with each field independently optional.
+pub fn extract_document_metadata(path: &Path) -> Option<(Option<String>, Option<String>)> {
+    let document = open_pdf(PdfiumEngine::pdfium().ok()?, path).ok()?;
+    let metadata = document.metadata();
+    let title = metadata
+        .get(pdfium_render::prelude::PdfDocumentMetadataTagType::Title)
+        .map(|tag| tag.value().to_owned())
+        .filter(|value| !value.trim().is_empty());
+    let author = metadata
+        .get(pdfium_render::prelude::PdfDocumentMetadataTagType::Author)
+        .map(|tag| tag.value().to_owned())
+        .filter(|value| !value.trim().is_empty());
+    Some((title, author))
+}
+
 impl PdfEngine for PdfiumEngine {
     fn page_count(&mut self, path: &Path) -> Result<u32> {
         let document = open_pdf(Self::pdfium()?, path)?;
@@ -705,6 +721,25 @@ impl PdfEngine for PdfiumEngine {
         let mut entries = Vec::new();
         append_outline_siblings(document.bookmarks().root(), 0, &mut entries);
         Ok(entries)
+    }
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    #[test]
+    fn extract_document_metadata_reads_info_dictionary() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/metadata.pdf");
+        let (title, author) = super::extract_document_metadata(&path).expect("metadata parses");
+        assert_eq!(title.as_deref(), Some("Embedded Title"));
+        assert_eq!(author.as_deref(), Some("Ada Lovelace; Charles Babbage"));
+    }
+
+    #[test]
+    fn extract_document_metadata_handles_absent_info() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/text.pdf");
+        let result = super::extract_document_metadata(&path);
+        assert!(result.is_some(), "documents without metadata still open");
     }
 }
 
