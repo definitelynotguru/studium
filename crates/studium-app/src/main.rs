@@ -4450,6 +4450,22 @@ fn item_sort_button(
     }
 }
 
+fn humanize_kind(kind: &ItemKind) -> String {
+    let slug = kind.as_str();
+    let mut out = String::with_capacity(slug.len() + 4);
+    for (index, ch) in slug.chars().enumerate() {
+        if ch.is_uppercase() && index > 0 {
+            out.push(' ');
+            out.push(ch);
+        } else if index == 0 {
+            out.push(ch.to_ascii_uppercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn kind_badge(kind: &ItemKind) -> (&'static str, &'static str) {
     // Muted palette indexed by kind so types read at a glance, mirroring
     // the reference item table's type-specific icons.
@@ -5643,6 +5659,9 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .key("collections")
         .w(220.0)
         .h_full()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
         .py(10.0)
         .px(8.0)
         .gap(2.0)
@@ -12770,7 +12789,7 @@ fn item_type_section(
                 .border(1.0, border)
                 .on_press(|s: &mut State| s.type_picker_open = !s.type_picker_open)
                 .child(
-                    text(item.kind.as_str())
+                    text(humanize_kind(&item.kind))
                         .font(type_::BODY)
                         .color(text_color)
                         .grow(1.0),
@@ -12789,7 +12808,7 @@ fn item_type_section(
                 row()
                     .key(format!("item-type-{}", kind.as_str()))
                     .role("button")
-                    .label(format!("Change item type to {}", kind.as_str()))
+                    .label(format!("Change item type to {}", humanize_kind(&kind)))
                     .w_full()
                     .h(24.0)
                     .px(7.0)
@@ -12804,7 +12823,7 @@ fn item_type_section(
                         change_selected_item_kind(s, kind);
                         s.type_picker_open = false;
                     })
-                    .child(text(kind.as_str()).font(type_::LABEL).color(if selected {
+                    .child(text(humanize_kind(&kind)).font(type_::LABEL).color(if selected {
                         text_color
                     } else {
                         secondary
@@ -13086,7 +13105,7 @@ fn detail_pane(
         ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
     ) {
         pane = pane.child(
-            text(format!("Type: {}", item.kind.as_str()))
+            text(format!("Type: {}", humanize_kind(&item.kind)))
                 .font(type_::BODY)
                 .color(secondary),
         );
