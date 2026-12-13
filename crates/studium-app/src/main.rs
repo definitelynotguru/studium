@@ -12760,30 +12760,76 @@ fn remove_related_item(s: &mut State, other: ItemId) {
     s.status = "Removed related item".to_owned();
 }
 
+fn citation_sort_key(item: &Item) -> (String, String, String) {
+    let family = item
+        .creators
+        .first()
+        .map(|creator| match &creator.name {
+            studium_core::CreatorName::Person { last, .. } => last.clone(),
+            studium_core::CreatorName::Organization { name } => name.clone(),
+        })
+        .unwrap_or_default()
+        .to_lowercase();
+    (
+        family,
+        item.fields
+            .get("date")
+            .map(|value| value.as_text())
+            .unwrap_or_default(),
+        item.title().to_lowercase(),
+    )
+}
+
 fn copy_selected_citation(s: &mut State, tx: &mut Tx, bibliography: bool) {
-    let Some(item) = s.items.get(s.selected) else {
+    // Batch across the multi-selection when present, ordered deterministically by
+    // first-creator family name, then date, then title — reference bibliography order.
+    let mut chosen: Vec<&Item> = if s.selection.is_empty() {
+        s.items.get(s.selected).into_iter().collect()
+    } else {
+        s.items
+            .iter()
+            .filter(|item| s.selection.contains(&item.id))
+            .collect()
+    };
+    chosen.sort_by_key(|item| citation_sort_key(item));
+    if chosen.is_empty() {
         s.status = "Select an item before copying citation text".to_owned();
         return;
-    };
+    }
+    let single = chosen.len() == 1;
     let formatted = if bibliography {
-        format_bibliography(&[item], &citation_style(s)).map(|entries| entries.join("\n"))
+        format_bibliography(&chosen, &citation_style(s)).map(|entries| entries.join("\n"))
     } else {
-        let locator = s
-            .reader
-            .as_ref()
-            .filter(|reader| reader.item_id == item.id)
-            .map(|reader| (reader.primary.page + 1).to_string());
-        studium_cite::format_citations_with_locator(&[item], &citation_style(s), locator.as_deref())
-            .map(|citations| citations.join("; "))
+        let citations = chosen
+            .iter()
+            .map(|item| {
+                let locator = s
+                    .reader
+                    .as_ref()
+                    .filter(|reader| reader.item_id == item.id)
+                    .map(|reader| (reader.primary.page + 1).to_string());
+                studium_cite::format_citations_with_locator(
+                    &[item],
+                    &citation_style(s),
+                    locator.as_deref(),
+                )
+                .map(|items| items.join("; "))
+            })
+            .collect::<Result<Vec<String>, _>>();
+        citations.map(|items| items.join("; "))
     };
     let (text, fallback) = match formatted {
         Ok(text) if !text.trim().is_empty() => (text, false),
-        _ => (fallback_reference(item), true),
+        _ => (fallback_reference(chosen[0]), true),
     };
     let label = if bibliography {
-        "bibliography entry"
+        if single {
+            "bibliography entry"
+        } else {
+            "bibliography entries"
+        }
     } else {
-        "citation"
+        if single { "citation" } else { "citations" }
     };
     tx.copy_then(text, move |s: &mut State, result, _| {
         s.status = if result.is_ok() {
@@ -27792,6 +27838,31 @@ print(json.dumps({"section_items": [
             .count();
         assert_eq!(visible, 1, "only the primary remains visible");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn citation_sort_key_orders_by_family_date_title() {
+        let library = studium_core::LibraryId::new();
+        let make = |last: &str, date: &str, title: &str| {
+            let mut item = Item::new(library, ItemKind::JournalArticle);
+            item.set_field("title", title).unwrap();
+            item.set_field("date", date).unwrap();
+            item.creators
+                .push(studium_core::Creator::person("X", last, 0));
+            item
+        };
+        let zebra = make("Zebra", "2024", "Alpha title");
+        let alpha_late = make("Alpha", "2025", "Zulu title");
+        let alpha_early = make("Alpha", "2020", "Zulu title");
+        let mut items = vec![&zebra, &alpha_late, &alpha_early];
+        items.sort_by_key(|item| citation_sort_key(item));
+        let order: Vec<String> = items.iter().map(|item| item.title()).collect();
+        assert_eq!(order, vec!["Zulu title", "Zulu title", "Alpha title"]);
+        assert_eq!(
+            citation_sort_key(items[0]).1,
+            "2020",
+            "earlier date sorts first within a family"
+        );
     }
 
     #[test]
