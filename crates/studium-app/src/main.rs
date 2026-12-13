@@ -12181,6 +12181,111 @@ fn remove_tag_from_item(s: &mut State, item_id: ItemId, tag: String) {
     }
 }
 
+fn extract_note_links(text: &str) -> Vec<String> {
+    let mut links = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("[[") {
+        rest = &rest[start + 2..];
+        let Some(end) = rest.find("]]") else {
+            break;
+        };
+        let target = rest[..end].trim();
+        if !target.is_empty() {
+            links.push(target.to_string());
+        }
+        rest = &rest[end + 2..];
+    }
+    links
+}
+
+fn note_backlinks(note_texts: &BTreeMap<ItemId, String>, target_title: &str) -> Vec<ItemId> {
+    note_texts
+        .iter()
+        .filter(|(_, text)| {
+            extract_note_links(text)
+                .iter()
+                .any(|link| link.eq_ignore_ascii_case(target_title))
+        })
+        .map(|(note_item, _)| *note_item)
+        .collect()
+}
+
+fn backlinks_section(
+    state: &State,
+    item: &Item,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+) -> Option<El> {
+    let title = item.title();
+    if title.is_empty() {
+        return None;
+    }
+    let backlinks = note_backlinks(&state.note_texts, &title)
+        .into_iter()
+        .filter(|note_item| *note_item != item.id)
+        .collect::<Vec<_>>();
+    if backlinks.is_empty() {
+        return None;
+    }
+    let mut section = col()
+        .key("detail-backlinks")
+        .w_full()
+        .gap(4.0)
+        .child(text(tr("Linked From")).font(type_::LABEL).color(secondary));
+    for note_item in backlinks {
+        let label = state
+            .items
+            .iter()
+            .find(|candidate| candidate.id == note_item)
+            .map(|note| {
+                let text = state
+                    .note_texts
+                    .get(&note_item)
+                    .cloned()
+                    .unwrap_or_default();
+                let first_line = text.lines().next().unwrap_or("").trim().to_string();
+                if first_line.is_empty() {
+                    note.title()
+                } else {
+                    first_line.chars().take(48).collect()
+                }
+            })
+            .unwrap_or_else(|| "Note".to_owned());
+        section = section.child(
+            row()
+                .key(format!("backlink-{note_item}"))
+                .role("button")
+                .label(format!("Open note {label}"))
+                .w_full()
+                .h(24.0)
+                .px(6.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(secondary.alpha(0.08))
+                .border(1.0, border.alpha(0.4))
+                .child(
+                    text(label)
+                        .font(type_::BODY)
+                        .color(text_color)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .on_press(move |s: &mut State| {
+                    if let Some(index) = s
+                        .items
+                        .iter()
+                        .position(|candidate| candidate.id == note_item)
+                    {
+                        s.selected = index;
+                        s.selection.clear();
+                    }
+                }),
+        );
+    }
+    Some(section)
+}
+
 fn tag_editor_section(
     state: &State,
     item: &Item,
@@ -13337,6 +13442,9 @@ fn detail_pane(
     pane = pane.child(tag_editor_section(
         state, item, text_color, secondary, border,
     ));
+    if let Some(backlinks) = backlinks_section(state, item, text_color, secondary, border) {
+        pane = pane.child(backlinks);
+    }
     pane
 }
 
@@ -26990,6 +27098,23 @@ print(json.dumps({"section_items": [
             studium_core::CreatorName::Person { last, .. } if last == "Lovelace"
         ));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn note_links_extract_and_backlinks_resolve() {
+        let links = extract_note_links("see [[Memory safety]] and also[[rust types]] plus [[ ]]");
+        assert_eq!(
+            links,
+            vec!["Memory safety".to_string(), "rust types".to_string()]
+        );
+        let note_a = ItemId::new();
+        let note_b = ItemId::new();
+        let mut note_texts = BTreeMap::new();
+        note_texts.insert(note_a, "this cites [[Memory Safety]]".to_string());
+        note_texts.insert(note_b, "unrelated note".to_string());
+        let backlinks = note_backlinks(&note_texts, "memory safety");
+        assert_eq!(backlinks, vec![note_a], "case-insensitive match");
+        assert!(note_backlinks(&note_texts, "missing").is_empty());
     }
 
     #[test]
