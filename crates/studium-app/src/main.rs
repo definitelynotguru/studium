@@ -7790,10 +7790,6 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         content_width += 190.0;
         panel_count += 1;
     }
-    if !reader.document_annotations.is_empty() {
-        content_width += 240.0;
-        panel_count += 1;
-    }
     content_width += 16.0 * panel_count.saturating_sub(1) as f32;
     let mut pages = row()
         .key("reader-pages")
@@ -7887,17 +7883,6 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             t.card_border,
         ));
     }
-    if !reader.document_annotations.is_empty() {
-        pages = pages.child(annotation_sidebar(
-            s,
-            reader,
-            t.text,
-            t.text_secondary,
-            t.card,
-            t.card_border,
-            accent,
-        ));
-    }
 
     let continuous_scroll_offset = reader.continuous_scroll_offset.clone();
     let continuous_scroll_source = reader.continuous_scroll_source.clone();
@@ -7906,6 +7891,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .key("reader-viewport")
         .w_full()
         .grow(1.0)
+        .h_full()
         .min_h(0.0)
         .padding(18.0)
         .on_layout(move |s: &mut State, rect: [f32; 4]| {
@@ -7966,7 +7952,28 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             }
         })
         .child(toolbar)
-        .child(viewport)
+        .child(
+            row()
+                .key("reader-body")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .items_start()
+                .child(viewport)
+                .child(if !reader.document_annotations.is_empty() {
+                    annotation_sidebar(
+                        s,
+                        reader,
+                        t.text,
+                        t.text_secondary,
+                        t.card,
+                        t.card_border,
+                        accent,
+                    )
+                } else {
+                    el().key("reader-annotations-hidden").w(0.0).h(0.0)
+                }),
+        )
         .child(
             row()
                 .key("reader-status")
@@ -9040,7 +9047,7 @@ fn annotation_sidebar(
     let mut panel = col()
         .key("reader-annotations")
         .w(240.0)
-        .h(620.0)
+        .h_full()
         .padding(10.0)
         .gap(10.0)
         .fill(card)
