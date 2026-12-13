@@ -1996,6 +1996,7 @@ fn import_clipboard_bibliographic(s: &mut State, text: &str) {
                 studium_import::BibliographicFormat::Bibtex => "BibTeX",
                 studium_import::BibliographicFormat::CslJson => "CSL JSON",
                 studium_import::BibliographicFormat::Csv => "CSV",
+                studium_import::BibliographicFormat::Mods => "MODS",
             };
             s.status = if duplicates > 0 {
                 format!(
