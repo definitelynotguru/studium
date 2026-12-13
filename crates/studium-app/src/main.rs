@@ -1488,6 +1488,7 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(8.0)
         .center_y()
         .fill(t.card)
+        .scroll_xy()
         .child(
             row()
                 .key("ebook-close")
@@ -7028,6 +7029,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(8.0)
         .center_y()
         .fill(t.card)
+        .scroll_xy()
         .child(back)
         .child(
             text(title)
