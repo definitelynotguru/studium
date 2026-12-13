@@ -20354,7 +20354,58 @@ fn cycle_reader_tab(s: &mut State, backwards: bool) {
     }
 }
 
+/// Escape dismisses the topmost transient surface first: menus, context
+/// menus, pickers and builders, then note editing auxiliaries. Returns true
+/// when something was dismissed so the key does not fall through to the
+/// reader or library handlers.
+fn dismiss_transient_surface(s: &mut State) -> bool {
+    if s.open_menu.is_some() {
+        s.open_menu = None;
+        return true;
+    }
+    if s.context_menu.is_some() {
+        s.context_menu = None;
+        return true;
+    }
+    if s.tag_menu.is_some() {
+        s.tag_menu = None;
+        return true;
+    }
+    if s.collection_menu.is_some() {
+        s.collection_menu = None;
+        return true;
+    }
+    if s.column_picker_open {
+        s.column_picker_open = false;
+        return true;
+    }
+    if s.advanced_picker_open.is_some() {
+        s.advanced_picker_open = None;
+        return true;
+    }
+    if s.advanced_builder_open {
+        s.advanced_builder_open = false;
+        return true;
+    }
+    if s.type_picker_open {
+        s.type_picker_open = false;
+        return true;
+    }
+    if s.note_editor.link_editing {
+        s.note_editor.link_editing = false;
+        return true;
+    }
+    if s.tag_renaming.is_some() {
+        s.tag_renaming = None;
+        return true;
+    }
+    false
+}
+
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if matches!(event.key, Key::Escape) && dismiss_transient_surface(s) {
+        return true;
+    }
     if event.mods.cmd {
         if matches!(event.key, Key::Tab) {
             cycle_reader_tab(s, event.mods.shift);
@@ -20475,6 +20526,30 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn escape_dismisses_transient_surfaces_in_z_order() {
+        let mut state = State::default();
+        state.open_menu = Some("view");
+        state.context_menu = Some(ItemContextMenu {
+            item_index: 0,
+            x: 0.0,
+            y: 0.0,
+        });
+        state.advanced_builder_open = true;
+        assert!(dismiss_transient_surface(&mut state));
+        assert!(state.open_menu.is_none());
+        assert!(state.context_menu.is_some(), "menu layer dismisses first");
+        assert!(dismiss_transient_surface(&mut state));
+        assert!(state.context_menu.is_none());
+        assert!(dismiss_transient_surface(&mut state));
+        assert!(!state.advanced_builder_open);
+        assert!(
+            !dismiss_transient_surface(&mut state),
+            "nothing left to dismiss"
+        );
+    }
+
     #[test]
     fn note_images_round_trip_through_pills() {
         let html = r#"<p>before <img src="data:image/png;base64,AAAA" width="10" height="12" alt="dot"> after</p>"#;
