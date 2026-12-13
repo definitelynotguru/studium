@@ -2023,7 +2023,7 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
 
     let body_content: El = if ebook.loading {
         el().key("ebook-loading").w_full().h(200.0).center().child(
-            text("Loading ebook…")
+            text(tr("Loading ebook…"))
                 .font(type_::BODY)
                 .color(t.text_secondary),
         )
@@ -5720,7 +5720,7 @@ fn feed_entries_pane(s: &State, feed_index: usize, t: tok::Theme, accent: Color)
                 .h(160.0)
                 .center()
                 .child(
-                    text("No entries; right-click the feed to refresh")
+                    text(tr("No entries; right-click the feed to refresh"))
                         .font(type_::BODY)
                         .color(t.text_secondary),
                 ),
@@ -8915,7 +8915,7 @@ fn thumbnail_sidebar(
         );
     if page_count == 0 {
         return panel.child(
-            text("Rendering thumbnails…")
+            text(tr("Rendering thumbnails…"))
                 .font(type_::LABEL)
                 .color(secondary),
         );
@@ -9391,7 +9391,7 @@ fn annotation_sidebar(
                     row()
                         .key(format!("annotation-custom-color-apply-{index}"))
                         .role("button")
-                        .label("Apply custom annotation color")
+                        .label(tr("Apply custom annotation color"))
                         .h(20.0)
                         .px(6.0)
                         .center()
@@ -12256,9 +12256,11 @@ fn discovery_candidates_panel(
         );
     if state.discovery_candidates.is_empty() {
         return panel.child(
-            text("Discover related research to rank unread and missing work.")
-                .font(type_::LABEL)
-                .color(secondary),
+            text(tr(
+                "Discover related research to rank unread and missing work.",
+            ))
+            .font(type_::LABEL)
+            .color(secondary),
         );
     }
     for (index, candidate) in state.discovery_candidates.iter().take(5).enumerate() {
@@ -12726,7 +12728,7 @@ fn creator_editor_section(state: &State, text_color: Color, secondary: Color, bo
                             row()
                                 .key(format!("creator-role-cycle-{index}"))
                                 .role("button")
-                                .label("Cycle creator role")
+                                .label(tr("Cycle creator role"))
                                 .h(24.0)
                                 .px(7.0)
                                 .center()
@@ -13709,7 +13711,7 @@ fn duplicate_review_section(
                     .color(secondary),
             )
             .child(
-                text("Choose the primary version and each differing field")
+                text(tr("Choose the primary version and each differing field"))
                     .font(type_::LABEL)
                     .color(secondary),
             )
@@ -14472,7 +14474,7 @@ fn note_link_editor_row(
             row()
                 .key("note-link-apply")
                 .role("button")
-                .label("Apply link to selection")
+                .label(tr("Apply link to selection"))
                 .h(24.0)
                 .px(7.0)
                 .center()
@@ -14485,7 +14487,7 @@ fn note_link_editor_row(
             row()
                 .key("note-link-remove")
                 .role("button")
-                .label("Remove link from selection")
+                .label(tr("Remove link from selection"))
                 .h(24.0)
                 .px(7.0)
                 .center()
@@ -14605,7 +14607,7 @@ fn note_format_toolbar(
                     row()
                         .key("note-format-link")
                         .role("button")
-                        .label("Link selected note text")
+                        .label(tr("Link selected note text"))
                         .h(26.0)
                         .px(6.0)
                         .center()
@@ -14642,7 +14644,7 @@ fn note_format_toolbar(
                     row()
                         .key("note-format-image")
                         .role("button")
-                        .label("Insert image into note")
+                        .label(tr("Insert image into note"))
                         .h(26.0)
                         .px(6.0)
                         .center()
@@ -14744,7 +14746,7 @@ fn note_format_toolbar(
                 row()
                     .key("note-color-clear")
                     .role("button")
-                    .label("Clear note text color")
+                    .label(tr("Clear note text color"))
                     .h(20.0)
                     .px(5.0)
                     .center()
