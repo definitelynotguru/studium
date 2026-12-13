@@ -1324,13 +1324,17 @@ fn tab_strip(s: &State, dark: bool) -> El {
         row()
             .key("tab-library")
             .role("button")
-            .label("My Library")
+            .label(tr("My Library"))
             .h(28.0)
             .px(12.0)
             .center()
             .radius(radius::SM)
             .fill(library_fill)
-            .child(text("My Library").font(type_::LABEL).color(library_color))
+            .child(
+                text(tr("My Library"))
+                    .font(type_::LABEL)
+                    .color(library_color),
+            )
             .on_press(|s: &mut State| {
                 park_active_reader(s);
             }),
@@ -1492,7 +1496,7 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .center()
                 .radius(radius::SM)
                 .fill(t.control_off)
-                .child(text("Close").font(type_::LABEL).color(t.text))
+                .child(text(tr("Close")).font(type_::LABEL).color(t.text))
                 .on_press(|s: &mut State| {
                     if let Some(id) = s.ebook.as_ref().map(|ebook| ebook.attachment_item_id) {
                         close_reader_tab(s, id);
@@ -3973,7 +3977,7 @@ fn advanced_search_panel(
                 .gap(6.0)
                 .center_y()
                 .child(
-                    text("Advanced search")
+                    text(tr("Advanced search"))
                         .font(type_::LABEL)
                         .color(secondary)
                         .grow(1.0),
@@ -4010,7 +4014,7 @@ fn advanced_search_panel(
                         .radius(radius::SM)
                         .fill(accent.alpha(0.14))
                         .on_press(|s: &mut State| add_advanced_clause(s))
-                        .child(text("Add").font(type_::LABEL).color(text_color)),
+                        .child(text(tr("Add")).font(type_::LABEL).color(text_color)),
                 )
                 .child(
                     row()
@@ -4023,7 +4027,7 @@ fn advanced_search_panel(
                         .radius(radius::SM)
                         .fill(secondary.alpha(0.14))
                         .on_press(|s: &mut State| toggle_advanced_builder(s))
-                        .child(text("Close").font(type_::LABEL).color(secondary)),
+                        .child(text(tr("Close")).font(type_::LABEL).color(secondary)),
                 ),
         );
     for (index, clause) in s.advanced_clauses.iter().enumerate() {
@@ -5176,7 +5180,7 @@ fn feed_entries_pane(s: &State, feed_index: usize, t: tok::Theme, accent: Color)
                         .center()
                         .radius(radius::SM)
                         .fill(t.control_off)
-                        .child(text("Mark read").font(type_::LABEL).color(t.text))
+                        .child(text(tr("Mark read")).font(type_::LABEL).color(t.text))
                         .on_press(move |s: &mut State| mark_all_feed_entries_read(s, feed_index)),
                 )
                 .child(
@@ -5189,7 +5193,7 @@ fn feed_entries_pane(s: &State, feed_index: usize, t: tok::Theme, accent: Color)
                         .center()
                         .radius(radius::SM)
                         .fill(t.control_off)
-                        .child(text("Refresh").font(type_::LABEL).color(t.text))
+                        .child(text(tr("Refresh")).font(type_::LABEL).color(t.text))
                         .on_press(move |s: &mut State| refresh_feed(s, feed_index)),
                 ),
         )
@@ -5297,7 +5301,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .center()
         .radius(radius::SM)
         .fill(t.control_off)
-        .child(text("Lookup").font(type_::LABEL).color(t.text))
+        .child(text(tr("Lookup")).font(type_::LABEL).color(t.text))
         .on_press(|s: &mut State| request_identifier_lookup(s));
 
     let advanced_button = row()
@@ -5325,7 +5329,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .center()
         .radius(radius::SM)
         .fill(t.control_off)
-        .child(text("Export").font(type_::LABEL).color(t.text))
+        .child(text(tr("Export")).font(type_::LABEL).color(t.text))
         .on_press(|_s: &mut State, tx: &mut Tx| request_library_export(tx));
 
     let import_pdf_button = row()
@@ -5337,19 +5341,19 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .center()
         .radius(radius::SM)
         .fill(t.control_off)
-        .child(text("Import PDFs").font(type_::LABEL).color(t.text))
+        .child(text(tr("Import PDFs")).font(type_::LABEL).color(t.text))
         .on_press(|_s: &mut State, tx: &mut Tx| request_pdf_picker(tx));
 
     let new_item_button = row()
         .key("new-item")
         .role("button")
-        .label("New item")
+        .label(tr("New item"))
         .h(32.0)
         .px(10.0)
         .center()
         .radius(radius::SM)
         .fill(t.control_off)
-        .child(text("New item").font(type_::LABEL).color(t.text))
+        .child(text(tr("New item")).font(type_::LABEL).color(t.text))
         .on_press(|s: &mut State| create_library_item(s));
 
     let new_note_button = row()
@@ -5361,7 +5365,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .center()
         .radius(radius::SM)
         .fill(t.control_off)
-        .child(text("New note").font(type_::LABEL).color(t.text))
+        .child(text(tr("New note")).font(type_::LABEL).color(t.text))
         .on_press(|s: &mut State| create_child_note_for_selected(s));
 
     let trash_button = if s.special_view == Some(LibrarySpecialView::Trash) {
@@ -5374,7 +5378,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             .center()
             .radius(radius::SM)
             .fill(t.control_off)
-            .child(text("Restore").font(type_::LABEL).color(t.text))
+            .child(text(tr("Restore")).font(type_::LABEL).color(t.text))
             .on_press(|s: &mut State| restore_selected_item(s))
     } else {
         row()
@@ -5399,7 +5403,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .center()
         .radius(radius::SM)
         .fill(Color::srgb(0x7f1d1d))
-        .child(text("Delete").font(type_::LABEL).color(Color::WHITE))
+        .child(text(tr("Delete")).font(type_::LABEL).color(Color::WHITE))
         .on_press(|s: &mut State| delete_selected_item_permanently(s));
 
     let read_button = row()
@@ -5483,7 +5487,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .border(1.0, t.separator);
     collections = collections
         .child(
-            text("Library")
+            text(tr("Library"))
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .px(8.0)
@@ -5513,7 +5517,12 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     s.selected_saved_search = None;
                     s.special_view = None;
                 })
-                .child(text("My Library").font(type_::BODY).color(t.text).grow(1.0))
+                .child(
+                    text(tr("My Library"))
+                        .font(type_::BODY)
+                        .color(t.text)
+                        .grow(1.0),
+                )
                 .child(
                     text(visible_rows.len().to_string())
                         .font(type_::LABEL)
@@ -5627,7 +5636,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         )
         .child(
-            text("Collections")
+            text(tr("Collections"))
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .px(8.0)
@@ -5689,7 +5698,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .center()
                         .radius(radius::SM)
                         .fill(t.control_off)
-                        .child(text("Rename").font(type_::LABEL).color(t.text))
+                        .child(text(tr("Rename")).font(type_::LABEL).color(t.text))
                         .on_press(|s: &mut State| rename_selected_collection(s)),
                 )
                 .child(
@@ -5702,7 +5711,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .center()
                         .radius(radius::SM)
                         .fill(t.control_off)
-                        .child(text("Delete").font(type_::LABEL).color(t.text))
+                        .child(text(tr("Delete")).font(type_::LABEL).color(t.text))
                         .on_press(|s: &mut State| delete_selected_collection(s)),
                 ),
         );
@@ -5824,7 +5833,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .center()
                         .radius(radius::SM)
                         .fill(t.control_off)
-                        .child(text("Save").font(type_::LABEL).color(t.text))
+                        .child(text(tr("Save")).font(type_::LABEL).color(t.text))
                         .on_press(|s: &mut State| save_current_filter_as_search(s)),
                 ),
         );
@@ -5907,7 +5916,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     );
     collections = collections
         .child(
-            text("Feeds")
+            text(tr("Feeds"))
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .px(8.0)
@@ -5947,7 +5956,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .center()
                         .radius(radius::SM)
                         .fill(t.control_off)
-                        .child(text("Add").font(type_::LABEL).color(t.text))
+                        .child(text(tr("Add")).font(type_::LABEL).color(t.text))
                         .on_press(|s: &mut State| subscribe_to_feed(s)),
                 ),
         );
@@ -6034,7 +6043,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .on_press(move |s: &mut State| {
                             resolve_sync_conflict(s, remote_id.clone(), true)
                         })
-                        .child(text("Remote").font(type_::LABEL).color(t.text)),
+                        .child(text(tr("Remote")).font(type_::LABEL).color(t.text)),
                 )
                 .child(
                     row()
@@ -6049,7 +6058,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .on_press(move |s: &mut State| {
                             resolve_sync_conflict(s, keep_id.clone(), false)
                         })
-                        .child(text("Local").font(type_::LABEL).color(t.text)),
+                        .child(text(tr("Local")).font(type_::LABEL).color(t.text)),
                 ),
         );
     }
@@ -6264,7 +6273,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     } else {
                         t.control_off
                     })
-                    .child(text("Clear").font(type_::LABEL).color(t.text_secondary))
+                    .child(text(tr("Clear")).font(type_::LABEL).color(t.text_secondary))
                     .on_press(|s: &mut State| {
                         s.selected_tags.clear();
                         s.selected = 0;
@@ -6401,7 +6410,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     if shared_rows.is_empty() {
         rows = rows.child(
             el().key("empty-items").w_full().h(160.0).center().child(
-                text("No items match this view")
+                text(tr("No items match this view"))
                     .font(type_::BODY)
                     .color(t.text_secondary),
             ),
@@ -8153,7 +8162,7 @@ fn thumbnail_sidebar(
         .fill(card)
         .border(1.0, border)
         .child(
-            text("Pages")
+            text(tr("Pages"))
                 .role("heading")
                 .level(2)
                 .font(type_::TITLE)
@@ -8222,7 +8231,7 @@ fn outline_sidebar(
         .fill(card)
         .border(1.0, border)
         .child(
-            text("Outline")
+            text(tr("Outline"))
                 .role("heading")
                 .level(2)
                 .font(type_::TITLE)
@@ -8331,7 +8340,7 @@ fn annotation_sidebar(
         .fill(card)
         .border(1.0, border)
         .child(
-            text("Annotations")
+            text(tr("Annotations"))
                 .role("heading")
                 .level(2)
                 .font(type_::TITLE)
@@ -8357,7 +8366,7 @@ fn annotation_sidebar(
                 .fill(secondary.alpha(0.12))
                 .on_press(|s: &mut State| create_note_from_annotations(s))
                 .child(
-                    text("Note from annotations")
+                    text(tr("Note from annotations"))
                         .font(type_::LABEL)
                         .color(text_color),
                 ),
@@ -8499,7 +8508,7 @@ fn annotation_sidebar(
                         .on_press(move |s: &mut State| {
                             add_image_annotation_to_note(s, annotation_id)
                         })
-                        .child(text("Add to note").font(type_::LABEL).color(text_color)),
+                        .child(text(tr("Add to note")).font(type_::LABEL).color(text_color)),
                 );
             }
         }
@@ -8611,7 +8620,7 @@ fn annotation_sidebar(
                 .radius(radius::SM)
                 .fill(secondary.alpha(0.16))
                 .on_press(move |s: &mut State| delete_reader_annotation(s, annotation_id))
-                .child(text("Delete").font(type_::LABEL).color(text_color)),
+                .child(text(tr("Delete")).font(type_::LABEL).color(text_color)),
         );
         panel = panel.child(card);
     }
@@ -10532,7 +10541,7 @@ fn workspace_pane(
         .fill(card_color)
         .border(1.0, border)
         .child(
-            text("Research workspace")
+            text(tr("Research workspace"))
                 .role("heading")
                 .level(2)
                 .font(type_::TITLE)
@@ -10585,7 +10594,7 @@ fn workspace_pane(
                         .center()
                         .radius(radius::SM)
                         .fill(secondary.alpha(0.12))
-                        .child(text("Add").font(type_::LABEL).color(text_color))
+                        .child(text(tr("Add")).font(type_::LABEL).color(text_color))
                         .on_press(move |s: &mut State| add_workspace_question(s, workspace_index)),
                 ),
         )
@@ -10623,7 +10632,7 @@ fn workspace_pane(
                         .center()
                         .radius(radius::SM)
                         .fill(secondary.alpha(0.12))
-                        .child(text("Add").font(type_::LABEL).color(text_color))
+                        .child(text(tr("Add")).font(type_::LABEL).color(text_color))
                         .on_press(move |s: &mut State| {
                             add_workspace_hypothesis(s, workspace_index)
                         }),
@@ -10688,7 +10697,7 @@ fn workspace_pane(
     }
     if !workspace.questions.is_empty() {
         pane = pane.child(
-            text("Research questions")
+            text(tr("Research questions"))
                 .font(type_::LABEL)
                 .color(secondary),
         );
@@ -10803,7 +10812,7 @@ fn workspace_pane(
         }
     }
     if !workspace.hypotheses.is_empty() {
-        pane = pane.child(text("Hypotheses").font(type_::LABEL).color(secondary));
+        pane = pane.child(text(tr("Hypotheses")).font(type_::LABEL).color(secondary));
         for (hypothesis_index, hypothesis) in workspace.hypotheses.iter().enumerate() {
             pane = pane.child(
                 col()
@@ -10873,7 +10882,11 @@ fn workspace_pane(
         }
     }
     if !workspace.evidence_board.is_empty() {
-        pane = pane.child(text("Evidence board").font(type_::LABEL).color(secondary));
+        pane = pane.child(
+            text(tr("Evidence board"))
+                .font(type_::LABEL)
+                .color(secondary),
+        );
         for card in &workspace.evidence_board {
             let evidence_id = card.id;
             let source_item_id = card.source_item_id;
@@ -10943,7 +10956,7 @@ fn workspace_pane(
                             .center()
                             .radius(radius::SM)
                             .fill(secondary.alpha(0.12))
-                            .child(text("Open").font(type_::LABEL).color(text_color))
+                            .child(text(tr("Open")).font(type_::LABEL).color(text_color))
                             .on_press(move |s: &mut State| {
                                 open_workspace_evidence_item(s, source_item_id)
                             }),
@@ -10958,7 +10971,7 @@ fn workspace_pane(
                             .center()
                             .radius(radius::SM)
                             .fill(secondary.alpha(0.12))
-                            .child(text("Remove").font(type_::LABEL).color(text_color))
+                            .child(text(tr("Remove")).font(type_::LABEL).color(text_color))
                             .on_press(move |s: &mut State| {
                                 remove_workspace_evidence(s, workspace_index, evidence_id)
                             }),
@@ -10967,7 +10980,11 @@ fn workspace_pane(
         }
     }
     if !workspace.reading_queue.is_empty() {
-        pane = pane.child(text("Reading queue").font(type_::LABEL).color(secondary));
+        pane = pane.child(
+            text(tr("Reading queue"))
+                .font(type_::LABEL)
+                .color(secondary),
+        );
         for (entry_index, entry) in workspace.reading_queue.iter().enumerate() {
             let item_id = entry.item_id;
             let title = items
@@ -11253,7 +11270,7 @@ fn graph_relationship_panel(
     }
     if !outgoing.is_empty() {
         panel = panel.child(
-            text("Outgoing references")
+            text(tr("Outgoing references"))
                 .font(type_::LABEL)
                 .color(secondary),
         );
@@ -11271,7 +11288,7 @@ fn graph_relationship_panel(
     }
     if !incoming.is_empty() {
         panel = panel.child(
-            text("Incoming citations")
+            text(tr("Incoming citations"))
                 .font(type_::LABEL)
                 .color(secondary),
         );
@@ -11289,7 +11306,7 @@ fn graph_relationship_panel(
     }
     if !other.is_empty() {
         panel = panel.child(
-            text("Other local links")
+            text(tr("Other local links"))
                 .font(type_::LABEL)
                 .color(secondary),
         );
@@ -11322,7 +11339,7 @@ fn discovery_candidates_panel(
         .radius(radius::SM)
         .border(1.0, border)
         .child(
-            text("Ranked research gaps")
+            text(tr("Ranked research gaps"))
                 .font(type_::LABEL)
                 .color(secondary),
         );
@@ -11662,7 +11679,7 @@ fn creator_editor_section(state: &State, text_color: Color, secondary: Color, bo
         .key("detail-Creators")
         .w_full()
         .gap(4.0)
-        .child(text("Creators").font(type_::LABEL).color(secondary));
+        .child(text(tr("Creators")).font(type_::LABEL).color(secondary));
     for (index, row_state) in state.creator_editor.rows.iter().enumerate() {
         let mut name_row = row()
             .key(format!("creator-name-row-{index}"))
@@ -11783,7 +11800,7 @@ fn creator_editor_section(state: &State, text_color: Color, secondary: Color, bo
                                 .center()
                                 .radius(radius::SM)
                                 .fill(secondary.alpha(0.12))
-                                .child(text("Remove").font(type_::LABEL).color(text_color))
+                                .child(text(tr("Remove")).font(type_::LABEL).color(text_color))
                                 .on_press(move |s: &mut State| remove_creator_row(s, index)),
                         ),
                 ),
@@ -11793,13 +11810,13 @@ fn creator_editor_section(state: &State, text_color: Color, secondary: Color, bo
         row()
             .key("creator-add")
             .role("button")
-            .label("Add creator")
+            .label(tr("Add creator"))
             .h(26.0)
             .px(8.0)
             .center()
             .radius(radius::SM)
             .fill(secondary.alpha(0.12))
-            .child(text("Add creator").font(type_::LABEL).color(text_color))
+            .child(text(tr("Add creator")).font(type_::LABEL).color(text_color))
             .on_press(|s: &mut State| add_creator_row(s)),
     )
 }
@@ -11896,7 +11913,7 @@ fn tag_editor_section(
                         .center()
                         .radius(radius::SM)
                         .fill(secondary.alpha(0.12))
-                        .child(text("Remove").font(type_::LABEL).color(text_color))
+                        .child(text(tr("Remove")).font(type_::LABEL).color(text_color))
                         .on_press(move |s: &mut State| {
                             remove_tag_from_item(s, item_id, tag_value.clone())
                         }),
@@ -11936,7 +11953,7 @@ fn tag_editor_section(
                     .center()
                     .radius(radius::SM)
                     .fill(secondary.alpha(0.12))
-                    .child(text("Add").font(type_::LABEL).color(text_color))
+                    .child(text(tr("Add")).font(type_::LABEL).color(text_color))
                     .on_press(|s: &mut State| add_tag_to_selected(s)),
             ),
     );
@@ -12258,7 +12275,7 @@ fn item_type_section(
         .key("item-type-editor")
         .w_full()
         .gap(4.0)
-        .child(text("Item Type").font(type_::LABEL).color(secondary))
+        .child(text(tr("Item Type")).font(type_::LABEL).color(secondary))
         .child(
             options
                 .scroll(ScrollSpec {
@@ -12471,7 +12488,7 @@ fn detail_pane(
         .fill(card)
         .border(1.0, border)
         .child(
-            text("Item details")
+            text(tr("Item details"))
                 .role("heading")
                 .level(2)
                 .font(type_::TITLE)
@@ -12720,7 +12737,7 @@ fn detail_pane(
         .key("detail-related")
         .w_full()
         .gap(5.0)
-        .child(text("Related").font(type_::LABEL).color(secondary))
+        .child(text(tr("Related")).font(type_::LABEL).color(secondary))
         .child(
             row()
                 .key("related-input-row")
@@ -12754,7 +12771,7 @@ fn detail_pane(
                         .radius(radius::SM)
                         .fill(secondary.alpha(0.14))
                         .on_press(|s: &mut State| add_related_item_from_editor(s))
-                        .child(text("Add").font(type_::LABEL).color(text_color)),
+                        .child(text(tr("Add")).font(type_::LABEL).color(text_color)),
                 ),
         );
     if state.related_items.is_empty() {
@@ -12802,7 +12819,7 @@ fn detail_pane(
                         .radius(radius::SM)
                         .fill(secondary.alpha(0.14))
                         .on_press(move |s: &mut State| remove_related_item(s, related_id))
-                        .child(text("Remove").font(type_::LABEL).color(secondary)),
+                        .child(text(tr("Remove")).font(type_::LABEL).color(secondary)),
                 ),
         );
     }
@@ -12812,7 +12829,7 @@ fn detail_pane(
             .key("detail-attachments")
             .w_full()
             .gap(4.0)
-            .child(text("Attachments").font(type_::LABEL).color(secondary));
+            .child(text(tr("Attachments")).font(type_::LABEL).color(secondary));
         for (index, attachment) in attachments.iter().enumerate() {
             let open_value = attachment.clone();
             let reveal_value = attachment.clone();
@@ -12885,7 +12902,7 @@ fn detail_pane(
                             relink_attachment(s, relink_id, relink_path.clone())
                         })
                         .child(
-                            text("Relink")
+                            text(tr("Relink"))
                                 .font(type_::LABEL)
                                 .color(Color::srgb(0x7f1d1d)),
                         ),
@@ -12905,7 +12922,7 @@ fn detail_pane(
                         .on_press(move |s: &mut State, tx: &mut Tx| {
                             reveal_attachment_row(s, tx, &reveal_value)
                         })
-                        .child(text("Reveal").font(type_::LABEL).color(secondary)),
+                        .child(text(tr("Reveal")).font(type_::LABEL).color(secondary)),
                 );
             }
             section = section.child(attachment_row);
@@ -12917,7 +12934,7 @@ fn detail_pane(
             .key("detail-notes")
             .w_full()
             .gap(4.0)
-            .child(text("Notes").font(type_::LABEL).color(secondary));
+            .child(text(tr("Notes")).font(type_::LABEL).color(secondary));
         for (index, note) in notes.iter().enumerate() {
             let note_item_id = note.item_id;
             let preview = note.plain_text.chars().take(72).collect::<String>();
@@ -12984,7 +13001,7 @@ fn detail_pane(
                                     .child(text("↓").font(type_::LABEL).color(secondary)),
                             ),
                     )
-                    .child(text("Open").font(type_::LABEL).color(secondary)),
+                    .child(text(tr("Open")).font(type_::LABEL).color(secondary)),
             );
         }
         pane = pane.child(section);
