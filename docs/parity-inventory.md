@@ -24,10 +24,10 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Collection tree | Shows personal library, unfiled items, deterministic duplicate candidates, collections, subcollections and executable saved searches; feeds and group sections remain inventory | scenario |
 | Collection creation/membership | Create root or nested collections in the shell and add/remove the selected item through typed commands | scenario |
 | Collection operations | Rename/delete run through typed commands and native sidebar controls, including descendant deletion and optional item trashing; rows open a context menu with new-subcollection, rename (seeded and focused) and delete actions; collections drag onto other collection rows to nest through a typed MoveCollection command with cycle rejection and undo support; expand/collapse state persists per library through UI-state storage | scenario |
-| Membership | One item can belong to multiple collections; child items do not acquire incorrect independent membership | inventory |
+| Membership | One item can belong to multiple collections; child rows always resolve to bibliographic parents when membership changes, so child items never acquire incorrect independent membership (verified in drag/drop coverage) | scenario |
 | Saved searches | Named searches persist, execute in the native sidebar, and can be created/replaced/deleted from quick or advanced-builder queries; and rows refresh automatically on library additions and edits because queries re-evaluate against live state | scenario |
 | Trash | Deleted items appear in the native trash view, restore through typed commands, and purge permanently only from trash with backing-child cleanup; trash displays hierarchically with trashed children nesting under trashed parents through persistent expander state; file-storage garbage collection remains inventory; emptying trash is available with two-click confirmation and purges hierarchies transactionally | scenario |
-| Feeds | Feed subscriptions refresh, mark read/unread, convert entries to library items and clean up old entries | inventory |
+| Feeds | Feed subscriptions refresh, mark read/unread, convert entries to library items and clean up old entries (30-day read-entry purge after refresh) | scenario |
 | Groups | Group libraries display permission, ownership and sync state | inventory |
 
 ## Item table
@@ -61,7 +61,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Attachments list | PDF attachments open internally, web links open externally, local files open or reveal through the desktop system launcher from clickable detail rows with type labels; type-specific icons, snapshots and conversion actions remain inventory | scenario |
 | Related items | User-created relationships add, deduplicate, remove and navigate in both directions through the details pane; picker-style selection and imported relationships remain inventory | scenario |
 | Info sections | Abstract, extra, dates, identifiers, rights and library catalog fields preserve formatting | inventory |
-| Custom sections | item-hook plugins run as external processes through a documented JSON protocol (discovery, context-menu surfacing, validated typed-command application) per docs/plugins.md; in-process UI sections remain a future architectural seam | scenario |
+| Custom sections | item-hook plugins run as external processes through a documented JSON protocol (discovery, context-menu surfacing, validated typed-command application) and section-hook plugins contribute read-only sidebar sections rendered natively, per docs/plugins.md | scenario |
 | Empty/overflow | Long detail panes scroll while titles and narrow metadata truncate; complete responsive wrapping parity remains inventory | scenario |
 
 ## Notes
