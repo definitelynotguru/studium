@@ -68,7 +68,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 
 | Area | Behavior | Status |
 | --- | --- | --- |
-| Rich text | Notes load as safe rich HTML, edit with native command-key formatting and toolbar actions for bold, italic, underline, strike, lists, headings, blockquotes and code, and autosave serialized marks, inline text colors through a swatch row, and hyperlinks through an inline URL editor, all round-tripping through note HTML; images and embedded references remain inventory | scenario |
+| Rich text | Notes load as safe rich HTML, edit with native command-key formatting and toolbar actions for bold, italic, underline, strike, lists, headings, blockquotes and code, and autosave serialized marks, inline text colors through a swatch row, and hyperlinks through an inline URL editor, all round-tripping through note HTML; inline images render and edit through rune pill images bridged to standard `<img>` html (data URIs and library file sources, size attributes honored, toolbar insertion copying picked images into the library), with embedded references remaining inventory | scenario |
 | Embedded references | Citations and item links survive editing and export | inventory |
 | Child notes | Notes attach to items and annotations with correct navigation | inventory |
 | Plaintext note editing | Child notes edit title/body in-place and autosave plaintext plus safe HTML representation | scenario |
