@@ -192,6 +192,7 @@ struct EbookReaderState {
     pending_restore_fraction: Option<f32>,
     anchor: Option<(usize, usize)>,
     pending_restore_anchor: Option<(usize, usize)>,
+    sidebar_open: bool,
     paragraph_tops: std::collections::BTreeMap<(usize, usize), f32>,
     text_col_y: f32,
     margin_scale: f32,
@@ -1507,6 +1508,106 @@ fn navigate_ebook_section(s: &mut State, tx: &mut Tx, direction: i32) {
     tx.scroll_key_to(format!("ebook-p-{order}-0"), 0.0);
 }
 
+fn ebook_annotation_sidebar(s: &State, dark: bool) -> El {
+    let t = tok::theme(dark);
+    let Some(ebook) = s.ebook.as_ref() else {
+        return el();
+    };
+    let mut panel = col()
+        .key("ebook-annotation-sidebar")
+        .w(210.0)
+        .h_full()
+        .padding(8.0)
+        .gap(6.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .child(
+            text(format!("{} annotations", ebook.annotations.len()))
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+    let mut sorted = ebook.annotations.iter().collect::<Vec<_>>();
+    sorted.sort_by(|left, right| left.sort_index.cmp(&right.sort_index));
+    for (index, annotation) in sorted.into_iter().enumerate() {
+        let annotation_id = annotation.id;
+        let section = annotation
+            .position
+            .get("section")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0) as usize;
+        let paragraph = annotation
+            .position
+            .get("paragraph")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0) as usize;
+        let excerpt = annotation
+            .text
+            .clone()
+            .unwrap_or_default()
+            .chars()
+            .take(70)
+            .collect::<String>();
+        let color = u32::from_str_radix(annotation.color.trim_start_matches('#'), 16)
+            .map(|rgb| Color::srgb(rgb & 0x00ff_ffff))
+            .unwrap_or(t.text_secondary);
+        panel = panel.child(
+            row()
+                .key(format!("ebook-annotation-row-{index}"))
+                .w_full()
+                .gap(4.0)
+                .center_y()
+                .child(
+                    row()
+                        .key(format!("ebook-annotation-jump-{index}"))
+                        .role("button")
+                        .label(format!("Go to annotation {}", excerpt))
+                        .grow(1.0)
+                        .min_h(28.0)
+                        .px(4.0)
+                        .center_y()
+                        .gap(6.0)
+                        .radius(radius::SM)
+                        .fill(Color::TRANSPARENT)
+                        .child(
+                            el().key(format!("ebook-annotation-dot-{index}"))
+                                .w(8.0)
+                                .h(8.0)
+                                .radius(4.0)
+                                .fill(color),
+                        )
+                        .child(
+                            text(excerpt)
+                                .font(type_::LABEL)
+                                .color(t.text)
+                                .grow(1.0)
+                                .truncate(),
+                        )
+                        .on_press(move |s: &mut State| {
+                            if let Some(ebook) = s.ebook.as_mut() {
+                                ebook.pending_restore_anchor = Some((section, paragraph));
+                            }
+                        }),
+                )
+                .child(
+                    row()
+                        .key(format!("ebook-annotation-delete-{index}"))
+                        .role("button")
+                        .label("Delete annotation")
+                        .w(20.0)
+                        .h(20.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(t.control_off)
+                        .child(text("×").font(type_::LABEL).color(t.text))
+                        .on_press(move |s: &mut State| delete_ebook_annotation(s, annotation_id)),
+                ),
+        );
+    }
+    panel.scroll(ScrollSpec {
+        stick_bottom: false,
+    })
+}
+
 fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = effective_dark(s, cx);
     let t = tok::theme(dark);
@@ -1540,6 +1641,23 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                     if let Some(id) = s.ebook.as_ref().map(|ebook| ebook.attachment_item_id) {
                         close_reader_tab(s, id);
                         s.status = "Closed document".to_owned();
+                    }
+                }),
+        )
+        .child(
+            row()
+                .key("ebook-toggle-sidebar")
+                .role("button")
+                .label(tr("Toggle annotation sidebar"))
+                .h(28.0)
+                .px(8.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .child(text(tr("Notes")).font(type_::LABEL).color(t.text))
+                .on_press(|s: &mut State| {
+                    if let Some(ebook) = s.ebook.as_mut() {
+                        ebook.sidebar_open = !ebook.sidebar_open;
                     }
                 }),
         )
@@ -2028,18 +2146,29 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
         })
         .child(toolbar)
         .child(
-            col()
-                .key("ebook-scroll")
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
+            row()
+                .key("ebook-main")
                 .grow(1.0)
                 .min_h(0.0)
-                .on_scroll_offset(move |pos: rune::ScrollPos| {
-                    ebook_scroll_offset.set(pos.offset[1]);
-                    ebook_scroll_max.set(pos.max[1]);
-                })
-                .child(body_content),
+                .child(
+                    col()
+                        .key("ebook-scroll")
+                        .scroll(ScrollSpec {
+                            stick_bottom: false,
+                        })
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .on_scroll_offset(move |pos: rune::ScrollPos| {
+                            ebook_scroll_offset.set(pos.offset[1]);
+                            ebook_scroll_max.set(pos.max[1]);
+                        })
+                        .child(body_content),
+                )
+                .child(if ebook.sidebar_open {
+                    ebook_annotation_sidebar(s, dark)
+                } else {
+                    el().key("ebook-sidebar-hidden").w(0.0).h(0.0)
+                }),
         )
         .child(
             row()
@@ -14797,6 +14926,7 @@ fn open_ebook_reader(s: &mut State, attachment: &Attachment, fallback_parent: It
         selection: None,
         pending_restore_fraction: stored_fraction,
         pending_restore_anchor: stored_anchor,
+        sidebar_open: true,
         anchor: None,
         paragraph_tops: std::collections::BTreeMap::new(),
         text_col_y: 0.0,
@@ -14857,6 +14987,7 @@ fn open_snapshot_reader(s: &mut State, attachment: &Attachment, fallback_parent:
         selection: None,
         pending_restore_fraction: stored_fraction,
         pending_restore_anchor: stored_anchor,
+        sidebar_open: true,
         anchor: None,
         paragraph_tops: std::collections::BTreeMap::new(),
         text_col_y: 0.0,
@@ -25481,6 +25612,7 @@ second"
             pending_restore_fraction: None,
             anchor: None,
             pending_restore_anchor: None,
+            sidebar_open: true,
             paragraph_tops: std::collections::BTreeMap::new(),
             text_col_y: 0.0,
             search: TextEdit::default(),
@@ -25527,6 +25659,86 @@ second"
         assert_eq!(
             persisted[0].color, "#00ffaa",
             "custom color persists in the store"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ebook_annotation_sidebar_lists_and_navigates() {
+        let (path, mut state) = isolated_test_state("ebook-sidebar");
+        let library = studium_core::LibraryId::new();
+        let parent = Item::new(library, ItemKind::Book);
+        let attachment_item = Item::new(library, ItemKind::Attachment);
+        let annotation_item = Item::new(library, ItemKind::Annotation);
+        let annotation = Annotation {
+            id: annotation_item.id,
+            attachment_item_id: attachment_item.id,
+            kind: AnnotationKind::Highlight,
+            page_label: "s1".into(),
+            sort_index: "00000|00003|00000002".into(),
+            position: serde_json::json!({"section": 0, "paragraph": 3, "range": [2, 9]}),
+            text: Some("highlighted passage".into()),
+            comment: None,
+            color: "#ffd400".into(),
+        };
+        state.ebook = Some(EbookReaderState {
+            item_id: parent.id,
+            attachment_item_id: attachment_item.id,
+            path: PathBuf::from("book.epub"),
+            title: "Book".into(),
+            sections: vec![studium_ebook::EpubSection {
+                order: 0,
+                href: "s".into(),
+                text: "one\n\ntwo\n\nthree\n\nfour five six seven eight".into(),
+            }],
+            font_scale: 1.0,
+            margin_scale: 1.0,
+            spacing_scale: 1.0,
+            loading: false,
+            error: None,
+            scroll_offset: Live::new(0.0),
+            scroll_max: Live::new(0.0),
+            scroll_fraction: 0.0,
+            pending_restore_fraction: None,
+            anchor: None,
+            pending_restore_anchor: None,
+            sidebar_open: true,
+            paragraph_tops: std::collections::BTreeMap::new(),
+            text_col_y: 0.0,
+            search: TextEdit::default(),
+            search_matches: Vec::new(),
+            search_cursor: None,
+            annotations: vec![annotation],
+            selection: None,
+        });
+        let mut rt = Runtime::new(state, view, (1180.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(
+            rt.find("ebook-annotation-sidebar").is_some(),
+            "sidebar renders when open"
+        );
+        assert!(
+            rt.find("ebook-annotation-row-0").is_some(),
+            "annotation row renders"
+        );
+        let jump = rt.find("ebook-annotation-jump-0").expect("jump row");
+        rt.pointer_down(jump.0, jump.1);
+        rt.pointer_up(jump.0, jump.1);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.ebook.as_ref().unwrap().pending_restore_anchor,
+            Some((0, 3)),
+            "clicking a row anchors navigation to the annotated paragraph"
+        );
+        rt.update(|s, _| {
+            if let Some(ebook) = s.ebook.as_mut() {
+                ebook.sidebar_open = false;
+            }
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.find("ebook-annotation-sidebar").is_none(),
+            "sidebar hides when closed"
         );
         let _ = std::fs::remove_file(&path);
     }
@@ -25649,6 +25861,7 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             pending_restore_fraction: None,
             anchor: None,
             pending_restore_anchor: None,
+            sidebar_open: true,
             paragraph_tops: std::collections::BTreeMap::new(),
             text_col_y: 0.0,
             search: TextEdit::default(),
@@ -26503,6 +26716,7 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             pending_restore_fraction: None,
             anchor: None,
             pending_restore_anchor: None,
+            sidebar_open: true,
             paragraph_tops: std::collections::BTreeMap::new(),
             text_col_y: 0.0,
             search: TextEdit::default(),
@@ -26583,6 +26797,7 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             pending_restore_fraction: None,
             anchor: None,
             pending_restore_anchor: None,
+            sidebar_open: true,
             paragraph_tops: std::collections::BTreeMap::new(),
             text_col_y: 0.0,
             search: TextEdit::default(),
@@ -26632,6 +26847,7 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             pending_restore_fraction: None,
             anchor: None,
             pending_restore_anchor: None,
+            sidebar_open: true,
             paragraph_tops: std::collections::BTreeMap::new(),
             text_col_y: 0.0,
             search: TextEdit::default(),
@@ -29066,6 +29282,7 @@ print(json.dumps({"section_items": [
             pending_restore_fraction: None,
             anchor: None,
             pending_restore_anchor: None,
+            sidebar_open: true,
             paragraph_tops: std::collections::BTreeMap::new(),
             text_col_y: 0.0,
         });
