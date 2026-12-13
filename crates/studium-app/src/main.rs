@@ -1232,9 +1232,11 @@ impl State {
         self.note_editor.note_item_id = Some(item.id);
         self.note_editor.title = TextEdit::new(note.title.clone());
         self.note_editor.body = if note.html.trim().is_empty() {
-            TextEdit::new(note.plain_text.clone()).rich()
+            TextEdit::new(note.plain_text.clone())
+                .rich()
+                .allow_color(true)
         } else {
-            TextEdit::from_html(&note.html)
+            TextEdit::from_html_with_color(&note.html)
         };
     }
 
@@ -13683,6 +13685,35 @@ fn note_block_button(
         )
 }
 
+const NOTE_TEXT_COLORS: [&str; 6] = [
+    "#e05252", "#e08b4f", "#e0c04f", "#59b36a", "#4f8fd0", "#9a6fd0",
+];
+
+fn note_color_button(
+    key: String,
+    hex: &'static str,
+    active: bool,
+    border: Color,
+    accent: Color,
+) -> El {
+    let color = parse_hex_color(hex).unwrap_or(Color::WHITE);
+    row()
+        .key(key)
+        .role("button")
+        .label(format!("Color note text {hex}"))
+        .w(20.0)
+        .h(20.0)
+        .center()
+        .radius(radius::SM)
+        .fill(color)
+        .border(2.0, if active { accent } else { border })
+        .on_press(move |s: &mut State| {
+            s.note_editor.body.set_color(Some(hex));
+            persist_note_field(s, "body");
+        })
+        .child(text("").font(type_::LABEL))
+}
+
 fn note_format_toolbar(
     state: &State,
     text_color: Color,
@@ -13813,6 +13844,36 @@ fn note_format_toolbar(
             border,
             accent,
         ))
+        .child({
+            let active_color = state.note_editor.body.active_color().map(str::to_owned);
+            let mut colors = row().key("note-color-row").gap(3.0).center_y();
+            for hex in NOTE_TEXT_COLORS {
+                colors = colors.child(note_color_button(
+                    format!("note-color-{}", hex.trim_start_matches('#')),
+                    hex,
+                    active_color.as_deref() == Some(hex),
+                    border,
+                    accent,
+                ));
+            }
+            colors = colors.child(
+                row()
+                    .key("note-color-clear")
+                    .role("button")
+                    .label("Clear note text color")
+                    .h(20.0)
+                    .px(5.0)
+                    .center()
+                    .radius(radius::SM)
+                    .border(1.0, border)
+                    .on_press(|s: &mut State| {
+                        s.note_editor.body.set_color(None);
+                        persist_note_field(s, "body");
+                    })
+                    .child(text("×").font(type_::LABEL).color(secondary)),
+            );
+            colors
+        })
 }
 
 fn note_input(
@@ -15762,7 +15823,7 @@ fn add_image_annotation_to_note(s: &mut State, annotation_id: ItemId) {
     }
     s.note_texts.insert(note.item_id, note.plain_text.clone());
     if s.note_editor.note_item_id == Some(note.item_id) {
-        s.note_editor.body = TextEdit::from_html(&note.html);
+        s.note_editor.body = TextEdit::from_html_with_color(&note.html);
     }
     s.status = if created {
         format!("Added image to new note \"{EXTRACTED_IMAGES_NOTE_TITLE}\"")
@@ -27528,6 +27589,59 @@ print(json.dumps({"section_items": [
             .filter(|item| item.title() == "Memory safety" && !item.deleted)
             .count();
         assert_eq!(visible, 1, "only the primary remains visible");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn note_text_color_marks_persist_through_html() {
+        let (path, _) = isolated_test_state("note-text-color");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let parent = Item::new(library, ItemKind::JournalArticle);
+        let mut note_item = Item::new(library, ItemKind::Note);
+        note_item.set_field("title", "Colored note").unwrap();
+        let note_item_id = note_item.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&parent).unwrap();
+            store
+                .apply(studium_core::LibraryCommand::CreateNote {
+                    item: note_item,
+                    note: studium_core::Note {
+                        id: studium_core::NoteId::new(),
+                        item_id: note_item_id,
+                        parent_item_id: Some(parent.id),
+                        title: "Colored note".into(),
+                        html: "<p>colored body text</p>".into(),
+                        plain_text: "colored body text".into(),
+                    },
+                })
+                .unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.selected = state
+            .items
+            .iter()
+            .position(|item| item.id == note_item_id)
+            .unwrap();
+        state.sync_note_editor();
+        state.note_editor.body.set_selection(0, 7);
+        state.note_editor.body.set_color(Some("#e05252"));
+        persist_note_field(&mut state, "body");
+        let store = Store::open(&path).unwrap();
+        let reloaded = store.notes_for_item(parent.id).unwrap();
+        let html = &reloaded[0].html;
+        assert!(html.contains("e05252"), "color survives: {html}");
+        let mut restored = TextEdit::from_html_with_color(html);
+        restored.set_selection(0, 7);
+        assert_eq!(
+            restored.active_color(),
+            Some("#e05252"),
+            "html={html} restored-text={:?}",
+            restored.text
+        );
         let _ = std::fs::remove_file(&path);
     }
 
