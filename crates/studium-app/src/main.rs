@@ -1307,11 +1307,25 @@ impl Default for State {
     }
 }
 
+#[cfg(not(test))]
 fn default_db_path() -> PathBuf {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     home.join(".local/share/studium/studium.db")
+}
+
+// Tests parallelize within the binary; State::default() must never hydrate
+// from or write to a database another test is using, so every call gets a
+// unique temp path instead of the shared production database.
+#[cfg(test)]
+fn default_db_path() -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    std::env::temp_dir().join(format!(
+        "studium-default-test-{}-{}.db",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ))
 }
 
 fn tab_strip(s: &State, dark: bool) -> El {
@@ -7237,7 +7251,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
     let search_match_count = pdf_search_ranges(&active.page_text, &reader.search.text).len();
     let trimmed_query = reader.search.text.trim();
     let status = if let Some(error) = &active.error {
-        error.clone()
+        reader_error_status(error, &reader.path)
     } else if let Some(error) = &reader.search_error {
         format!("Search failed: {error}")
     } else if reader.searching_document {
@@ -12226,6 +12240,17 @@ fn toggle_feed_enrichment(s: &mut State) {
     } else {
         tr("Feed enrichment disabled").to_string()
     };
+}
+
+fn reader_error_status(error: &str, path: &std::path::Path) -> String {
+    if !path.exists() {
+        format!(
+            "This file is missing — it may have been moved or deleted: {}",
+            path.display()
+        )
+    } else {
+        error.to_owned()
+    }
 }
 
 fn extract_note_links(text: &str) -> Vec<String> {
@@ -27288,6 +27313,23 @@ print(json.dumps({"section_items": [
             "cmd-shift-a again closes the builder"
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn missing_reader_file_produces_friendly_status() {
+        let missing = std::path::Path::new("/tmp/definitely-not-here-xyz.pdf");
+        let status = reader_error_status("PDFium error: ioError(Os { code: 2 })", missing);
+        assert!(status.contains("missing"), "{status}");
+        assert!(
+            !status.contains("ioError"),
+            "raw debug output hidden: {status}"
+        );
+        let present = std::path::Path::new("/tmp");
+        let status = reader_error_status("real parse failure", present);
+        assert_eq!(
+            status, "real parse failure",
+            "real errors pass through when file exists"
+        );
     }
 
     #[test]
