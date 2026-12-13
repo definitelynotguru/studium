@@ -300,6 +300,8 @@ struct State {
     child_links: Vec<ChildItemLink>,
     expanded_items: BTreeSet<ItemId>,
     context_menu: Option<ItemContextMenu>,
+    tag_menu: Option<TagMenu>,
+    tag_renaming: Option<(String, TextEdit)>,
     collection_menu: Option<CollectionContextMenu>,
     open_menu: Option<&'static str>,
     extra_columns: BTreeSet<LibrarySortColumn>,
@@ -952,6 +954,8 @@ impl State {
             advanced_picker_open: None,
             duplicate_field_choices: BTreeMap::new(),
             context_menu: None,
+            tag_menu: None,
+            tag_renaming: None,
             collection_menu: None,
             open_menu: None,
             extra_columns: Store::open(db)
@@ -2384,6 +2388,12 @@ fn menu_bar_overlay(s: &State, dark: bool) -> El {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ItemContextMenu {
     item_index: usize,
+    x: f32,
+    y: f32,
+}
+
+struct TagMenu {
+    tag: String,
     x: f32,
     y: f32,
 }
@@ -5122,6 +5132,55 @@ fn run_item_plugin(s: &mut State, plugin_index: usize) {
     }
 }
 
+fn tag_context_menu_overlay(s: &State, dark: bool) -> El {
+    let Some(menu) = s.tag_menu.as_ref() else {
+        return el();
+    };
+    let t = tok::theme(dark);
+    let entry = |key: &'static str, label: &'static str| {
+        row()
+            .key(key)
+            .role("button")
+            .label(label)
+            .w_full()
+            .h(28.0)
+            .px(10.0)
+            .center_y()
+            .child(text(label).font(type_::LABEL).color(t.text))
+    };
+    let rename_tag = menu.tag.clone();
+    let delete_tag = menu.tag.clone();
+    let entries: Vec<El> = vec![
+        entry("tag-context-rename", "Rename tag").on_press(move |s: &mut State, tx: &mut Tx| {
+            s.tag_menu = None;
+            s.tag_renaming = Some((rename_tag.clone(), TextEdit::new(rename_tag.clone())));
+            tx.focus("tag-rename-input", true);
+        }),
+        entry("tag-context-delete", "Delete tag").on_press(move |s: &mut State| {
+            s.tag_menu = None;
+            delete_tag_globally(s, &delete_tag);
+        }),
+    ];
+    el().key("tag-context-layer")
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .on_press(|s: &mut State| {
+            s.tag_menu = None;
+        })
+        .child(
+            col()
+                .key("tag-context-menu")
+                .absolute(menu.x, menu.y)
+                .w(170.0)
+                .py(4.0)
+                .radius(radius::SM)
+                .fill(t.card)
+                .border(1.0, t.card_border)
+                .children(entries),
+        )
+}
+
 fn item_context_menu_overlay(s: &State, dark: bool) -> El {
     let Some(menu) = s.context_menu else {
         return el();
@@ -6659,7 +6718,58 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         let selected = s.selected_tags.contains(tag);
         let tag_value = tag.clone();
         let color_tag = tag.clone();
+        let menu_tag = tag.clone();
         let assigned = s.tag_colors.get(tag).cloned();
+        if s.tag_renaming.as_ref().is_some_and(|(old, _)| old == tag) {
+            collections = collections.child(
+                row()
+                    .key(format!("tag-rename-row-{tag_index}"))
+                    .w_full()
+                    .h(30.0)
+                    .px(4.0)
+                    .gap(4.0)
+                    .center_y()
+                    .child(
+                        text_input(
+                            &s.tag_renaming
+                                .as_ref()
+                                .map(|(_, editor)| editor.clone())
+                                .unwrap_or_default(),
+                            type_::BODY,
+                        )
+                        .key("tag-rename-input")
+                        .label("Rename tag")
+                        .color(t.text)
+                        .w(140.0)
+                        .h(24.0)
+                        .px(6.0)
+                        .radius(radius::SM)
+                        .fill(t.card)
+                        .border(1.0, t.card_border)
+                        .single_line()
+                        .on_edit(|s: &mut State| {
+                            &mut s.tag_renaming.as_mut().expect("rename editor active").1
+                        })
+                        .on_submit(|s: &mut State, _| commit_tag_rename(s)),
+                    )
+                    .child(
+                        row()
+                            .key(format!("tag-rename-cancel-{tag_index}"))
+                            .role("button")
+                            .label("Cancel tag rename")
+                            .h(22.0)
+                            .px(6.0)
+                            .center()
+                            .radius(radius::SM)
+                            .fill(t.control_off)
+                            .child(text("×").font(type_::LABEL).color(t.text))
+                            .on_press(|s: &mut State| {
+                                s.tag_renaming = None;
+                            }),
+                    ),
+            );
+            continue;
+        }
         let mut tag_row = row()
             .key(format!("tag-filter-{tag_index}"))
             .role("button")
@@ -6679,6 +6789,13 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     s.selected_tags.insert(tag_value.clone());
                 }
                 s.selected = 0;
+            })
+            .on_secondary_press(move |s: &mut State, press, _| {
+                s.tag_menu = Some(TagMenu {
+                    tag: menu_tag.clone(),
+                    x: press.x,
+                    y: press.y,
+                });
             });
         if let Some(hex) = &assigned {
             let dot_color = parse_hex_color(hex).unwrap_or(t.text_secondary);
@@ -6944,6 +7061,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(status)
         .child(item_context_menu_overlay(s, dark))
         .child(collection_context_menu_overlay(s, dark))
+        .child(tag_context_menu_overlay(s, dark))
         .child(column_picker_overlay(s, dark))
 }
 
@@ -12403,6 +12521,58 @@ fn remove_tag_from_item(s: &mut State, item_id: ItemId, tag: String) {
             "tag removal",
         );
     }
+}
+
+fn rename_tag_globally(s: &mut State, old_tag: &str, new_tag: String) {
+    let new_tag = new_tag.trim().to_owned();
+    s.tag_renaming = None;
+    if new_tag.is_empty() || new_tag == old_tag {
+        return;
+    }
+    let mut renamed = 0usize;
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
+        for item in s.items.iter_mut() {
+            if !item.tags.remove(old_tag) {
+                continue;
+            }
+            item.tags.insert(new_tag.clone());
+            item.modified_at = studium_core::time::now_iso8601();
+            let _ = store.upsert_item(item);
+            renamed += 1;
+        }
+    }
+    if let Some(color) = s.tag_colors.remove(old_tag) {
+        s.tag_colors.insert(new_tag.clone(), color);
+    }
+    if s.selected_tags.remove(old_tag) {
+        s.selected_tags.insert(new_tag.clone());
+    }
+    s.status = format!("Renamed tag '{old_tag}' to '{new_tag}' on {renamed} item(s)");
+}
+
+fn commit_tag_rename(s: &mut State) {
+    let Some((old_tag, editor)) = s.tag_renaming.take() else {
+        return;
+    };
+    let new_tag = editor.text.trim().to_owned();
+    rename_tag_globally(s, &old_tag, new_tag);
+}
+
+fn delete_tag_globally(s: &mut State, tag: &str) {
+    let mut removed = 0usize;
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
+        for item in s.items.iter_mut() {
+            if !item.tags.remove(tag) {
+                continue;
+            }
+            item.modified_at = studium_core::time::now_iso8601();
+            let _ = store.upsert_item(item);
+            removed += 1;
+        }
+    }
+    s.tag_colors.remove(tag);
+    s.selected_tags.remove(tag);
+    s.status = format!("Deleted tag '{tag}' from {removed} item(s)");
 }
 
 fn feed_enrichment_enabled(s: &State) -> bool {
@@ -27272,6 +27442,88 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
         assert!(rt.find("context-restore").is_some());
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&work);
+    }
+
+    #[test]
+    fn tag_rename_and_delete_apply_globally() {
+        let (path, mut state) = isolated_test_state("tag-global");
+        let library = studium_core::LibraryId::new();
+        let mut first = Item::new(library, ItemKind::JournalArticle);
+        first.set_field("title", "First").unwrap();
+        first.add_tag("methodology".to_owned()).unwrap();
+        first.add_tag("survey".to_owned()).unwrap();
+        let mut second = Item::new(library, ItemKind::JournalArticle);
+        second.set_field("title", "Second").unwrap();
+        second.add_tag("methodology".to_owned()).unwrap();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&first).unwrap();
+            store.upsert_item(&second).unwrap();
+        }
+        state.items = vec![first, second];
+        state
+            .tag_colors
+            .insert("methodology".to_owned(), "#e05252".to_owned());
+
+        rename_tag_globally(&mut state, "methodology", "methods".to_owned());
+        assert!(
+            state
+                .items
+                .iter()
+                .all(|item| item.tags.contains("methods") && !item.tags.contains("methodology")),
+            "rename rewrites every item's tag set"
+        );
+        assert!(state.tag_colors.contains_key("methods"), "colors migrate");
+        {
+            let store = Store::open(&path).unwrap();
+            let persisted = store.item(state.items[0].id).unwrap().unwrap();
+            assert!(persisted.tags.contains("methods"), "rename persists");
+        }
+
+        delete_tag_globally(&mut state, "survey");
+        assert!(
+            state.items.iter().all(|item| !item.tags.contains("survey")),
+            "delete strips the tag everywhere"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn tag_secondary_press_opens_context_menu() {
+        let (path, mut state) = isolated_test_state("tag-menu");
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        item.add_tag("methodology".to_owned()).unwrap();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+        }
+        state.items = vec![item];
+        let mut rt = Runtime::new(state, view, (1180.0, 1400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let row = rt.find("tag-filter-0").expect("tag row");
+        rt.secondary_down(row.0, row.1);
+        rt.secondary_up(row.0, row.1);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.tag_menu.is_some(),
+            "secondary press opens tag menu"
+        );
+        assert!(rt.find("tag-context-rename").is_some());
+        assert!(rt.find("tag-context-delete").is_some());
+
+        let rename = rt.find("tag-context-rename").expect("rename entry");
+        rt.pointer_down(rename.0, rename.1);
+        rt.pointer_up(rename.0, rename.1);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.tag_menu.is_none(), "action closes the menu");
+        assert!(
+            rt.state.tag_renaming.is_some(),
+            "rename activates the editor"
+        );
+        assert!(rt.find("tag-rename-input").is_some(), "editor row renders");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
