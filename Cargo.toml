@@ -52,14 +52,14 @@ lopdf = "0.48.0"
 walkdir = "2"
 sha2 = "0.11.3"
 unicode-normalization = "0.1"
-rune = { git = "https://github.com/anomalyco/rune", rev = "86ede81f47904d784d743574784e0f03643577d1" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "0412f653d2b8a75f3dfb4b5a4accf5f5e904d466", features = ["speech"] }
 
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "86ede81f47904d784d743574784e0f03643577d1" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "86ede81f47904d784d743574784e0f03643577d1" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "86ede81f47904d784d743574784e0f03643577d1" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "86ede81f47904d784d743574784e0f03643577d1" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "86ede81f47904d784d743574784e0f03643577d1" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "0412f653d2b8a75f3dfb4b5a4accf5f5e904d466" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "0412f653d2b8a75f3dfb4b5a4accf5f5e904d466" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "0412f653d2b8a75f3dfb4b5a4accf5f5e904d466" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "0412f653d2b8a75f3dfb4b5a4accf5f5e904d466" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "0412f653d2b8a75f3dfb4b5a4accf5f5e904d466" }
 
 [profile.release]
 lto = "thin"

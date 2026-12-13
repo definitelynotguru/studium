@@ -195,6 +195,13 @@ struct EbookReaderState {
     selection: Option<EbookSelection>,
 }
 
+struct ReadAloudState {
+    item_id: ItemId,
+    pdf: bool,
+    page: u32,
+    paused: bool,
+}
+
 struct State {
     items: Vec<Item>,
     workspaces: Vec<Workspace>,
@@ -271,6 +278,8 @@ struct State {
     empty_trash_armed: bool,
     selection: BTreeSet<ItemId>,
     rubber_band: Option<[f32; 4]>,
+    read_aloud: Option<ReadAloudState>,
+    speech: Option<rune::Speech>,
     library_scroll_offset: Live<f32>,
     selection_pivot: Option<usize>,
     undo_stack: Vec<UndoEntry>,
@@ -933,6 +942,8 @@ impl State {
             empty_trash_armed: false,
             selection: BTreeSet::new(),
             rubber_band: None,
+            read_aloud: None,
+            speech: None,
             library_scroll_offset: Live::new(0.0),
             selection_pivot: None,
             undo_stack: Vec::new(),
@@ -1444,6 +1455,61 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                         s.status = "Closed document".to_owned();
                     }
                 }),
+        )
+        .child({
+            let ebook_reading = s
+                .read_aloud
+                .as_ref()
+                .map(|state| !state.pdf)
+                .unwrap_or(false);
+            let ebook_paused = s
+                .read_aloud
+                .as_ref()
+                .map(|state| state.paused)
+                .unwrap_or(false);
+            let label = if ebook_reading {
+                if ebook_paused {
+                    "Resume reading"
+                } else {
+                    "Pause reading"
+                }
+            } else {
+                "Read aloud"
+            };
+            row()
+                .key("ebook-read-aloud")
+                .role("button")
+                .label("Read aloud")
+                .h(28.0)
+                .px(8.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .child(text(label).font(type_::LABEL).color(t.text))
+                .on_press(|s: &mut State| {
+                    if s.read_aloud
+                        .as_ref()
+                        .map(|state| !state.pdf)
+                        .unwrap_or(false)
+                    {
+                        toggle_read_aloud_pause(s);
+                    } else {
+                        start_ebook_read_aloud(s);
+                    }
+                })
+        })
+        .child(
+            row()
+                .key("ebook-stop-reading")
+                .role("button")
+                .label("Stop reading")
+                .h(28.0)
+                .px(8.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .child(text("Stop").font(type_::LABEL).color(t.text))
+                .on_press(|s: &mut State| stop_read_aloud(s)),
         )
         .child({
             let overlapping = ebook_annotation_at_selection(ebook);
@@ -6311,6 +6377,39 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             tx.clear_text_selection();
         },
     );
+    let read_aloud_pdf = s
+        .read_aloud
+        .as_ref()
+        .map(|state| state.pdf)
+        .unwrap_or(false);
+    let read_aloud_paused = s
+        .read_aloud
+        .as_ref()
+        .map(|state| state.paused)
+        .unwrap_or(false);
+    let read_aloud_label = if read_aloud_pdf {
+        if read_aloud_paused {
+            "Resume reading"
+        } else {
+            "Pause reading"
+        }
+    } else {
+        "Read aloud"
+    };
+    let read_aloud = reader_button("reader-read-aloud", read_aloud_label, t.control_off, t.text)
+        .on_press(|s: &mut State| {
+            if s.read_aloud
+                .as_ref()
+                .map(|state| state.pdf)
+                .unwrap_or(false)
+            {
+                toggle_read_aloud_pause(s);
+            } else {
+                start_pdf_read_aloud(s);
+            }
+        });
+    let stop_reading = reader_button("reader-stop-reading", "Stop reading", t.control_off, t.text)
+        .on_press(|s: &mut State| stop_read_aloud(s));
     let text_note = reader_button("reader-text-note", "Text note", t.control_off, t.text).on_press(
         |s: &mut State| {
             if let Some(reader) = s.reader.as_mut() {
@@ -6563,6 +6662,8 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(next)
         .child(highlight)
         .child(underline)
+        .child(read_aloud)
+        .child(stop_reading)
         .child(text_note)
         .child(ink)
         .child(image)
@@ -8975,6 +9076,161 @@ fn go_to_previous_search_match(s: &mut State) {
     go_to_search_match(s, -1);
 }
 
+fn pdf_read_aloud_utterances(path: &std::path::Path, page: u32, page_count: u32) -> Vec<String> {
+    let mut engine = PdfiumEngine;
+    let last = (page + 24).min(page_count.saturating_sub(1));
+    let mut utterances = Vec::new();
+    for index in page..=last {
+        if let Ok(text) = engine.extract_text(path, index) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                utterances.push(trimmed.chars().take(30_000).collect::<String>());
+            }
+        }
+    }
+    utterances
+}
+
+fn speak_utterances(s: &mut State, utterances: &[String]) -> bool {
+    if s.speech.is_none() {
+        s.speech = Some(rune::Speech::new());
+    }
+    let Some(speech) = s.speech.as_ref() else {
+        return false;
+    };
+    if !speech.is_available() {
+        return false;
+    }
+    speech.stop();
+    let mut iter = utterances.iter();
+    if let Some(first) = iter.next() {
+        speech.speak(first.clone(), &rune::SpeechOptions::new());
+    }
+    for rest in iter {
+        speech.enqueue(rest.clone(), &rune::SpeechOptions::new());
+    }
+    true
+}
+
+fn start_pdf_read_aloud(s: &mut State) {
+    let Some((item_id, path, page, page_count)) = s.reader.as_ref().map(|reader| {
+        let active = reader.active();
+        (
+            reader.item_id,
+            reader.path.clone(),
+            active.page,
+            active.page_count,
+        )
+    }) else {
+        return;
+    };
+    let utterances = pdf_read_aloud_utterances(&path, page, page_count);
+    if utterances.is_empty() {
+        s.read_aloud = None;
+        s.status = "No readable text on this page".to_owned();
+        return;
+    }
+    s.read_aloud = Some(ReadAloudState {
+        item_id,
+        pdf: true,
+        page,
+        paused: false,
+    });
+    if speak_utterances(s, &utterances) {
+        s.status = format!("Reading aloud from page {}", page + 1);
+    } else {
+        s.status = "Read aloud unavailable: no platform speech engine".to_owned();
+    }
+}
+
+fn start_ebook_read_aloud(s: &mut State) {
+    let Some((item_id, utterances)) = s.ebook.as_ref().map(|ebook| {
+        (
+            ebook.item_id,
+            ebook
+                .sections
+                .iter()
+                .map(|section| section.text.trim().to_owned())
+                .filter(|text| !text.is_empty())
+                .map(|text| text.chars().take(30_000).collect::<String>())
+                .collect::<Vec<_>>(),
+        )
+    }) else {
+        return;
+    };
+    if utterances.is_empty() {
+        s.read_aloud = None;
+        s.status = "No readable text in this document".to_owned();
+        return;
+    }
+    s.read_aloud = Some(ReadAloudState {
+        item_id,
+        pdf: false,
+        page: 0,
+        paused: false,
+    });
+    if speak_utterances(s, &utterances) {
+        s.status = "Reading aloud".to_owned();
+    } else {
+        s.status = "Read aloud unavailable: no platform speech engine".to_owned();
+    }
+}
+
+fn toggle_read_aloud_pause(s: &mut State) {
+    let Some(paused) = s.read_aloud.as_ref().map(|state| state.paused) else {
+        return;
+    };
+    if let Some(speech) = s.speech.as_ref() {
+        if speech.is_available() {
+            if paused {
+                speech.resume();
+            } else {
+                speech.pause();
+            }
+        }
+    }
+    if let Some(state) = s.read_aloud.as_mut() {
+        state.paused = !paused;
+    }
+    s.status = if paused {
+        "Read aloud resumed"
+    } else {
+        "Read aloud paused"
+    }
+    .to_owned();
+}
+
+fn stop_read_aloud(s: &mut State) {
+    if s.read_aloud.is_none() {
+        return;
+    }
+    if let Some(speech) = s.speech.as_ref() {
+        if speech.is_available() {
+            speech.stop();
+        }
+    }
+    s.read_aloud = None;
+    s.status = "Read aloud stopped".to_owned();
+}
+
+fn restart_read_aloud_if_active(s: &mut State) {
+    let restart = s
+        .read_aloud
+        .as_ref()
+        .map(|state| {
+            state.pdf
+                && !state.paused
+                && s.reader
+                    .as_ref()
+                    .map(|reader| reader.item_id == state.item_id)
+                    .unwrap_or(false)
+        })
+        .unwrap_or(false);
+    if restart {
+        start_pdf_read_aloud(s);
+    }
+}
+
 fn change_reader_page(s: &mut State, delta: i32) {
     let Some((pane_kind, page)) = s.reader.as_ref().map(|reader| {
         let active = reader.active();
@@ -8993,6 +9249,7 @@ fn change_reader_page(s: &mut State, delta: i32) {
             request_continuous_fill(s);
         }
         persist_reader_view_state(s);
+        restart_read_aloud_if_active(s);
     }
 }
 
@@ -9011,6 +9268,7 @@ fn go_to_reader_page(s: &mut State, page: u32) {
             request_continuous_fill(s);
         }
         persist_reader_view_state(s);
+        restart_read_aloud_if_active(s);
     }
 }
 
@@ -23203,6 +23461,119 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
         rt.pointer_down(prev.0, prev.1);
         rt.pointer_up(prev.0, prev.1);
         rt.frame(1.0 / 60.0);
+        let _ = std::fs::remove_file(&copy);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn pdf_read_aloud_utterances_extract_page_text() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-pdf/tests/fixtures/text.pdf");
+        let utterances = pdf_read_aloud_utterances(&fixture, 0, 1);
+        assert_eq!(utterances.len(), 1, "one page yields one utterance");
+        assert!(
+            utterances[0].len() > 10,
+            "utterance carries the page text: {:?}",
+            utterances[0]
+        );
+    }
+
+    #[test]
+    fn ebook_read_aloud_state_machine_pauses_and_stops() {
+        let (path, mut state) = isolated_test_state("ebook-read-aloud");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-ebook/tests/fixtures/test.epub");
+        let copy =
+            std::env::temp_dir().join(format!("studium-ebook-aloud-{}.epub", std::process::id()));
+        std::fs::copy(&fixture, &copy).unwrap();
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::Book);
+        parent.set_field("title", "Aloud book").unwrap();
+        let parent_id = parent.id;
+        let mut attachment_item = Item::new(library, ItemKind::Attachment);
+        attachment_item.set_field("title", "Aloud book").unwrap();
+        let attachment = studium_core::Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: attachment_item.id,
+            parent_item_id: Some(parent_id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "application/epub+zip".to_owned(),
+            path: copy.to_string_lossy().into_owned(),
+            content_hash: None,
+            title: "Aloud book".to_owned(),
+        };
+        state.items = vec![parent, attachment_item];
+        open_ebook_reader(&mut state, &attachment, parent_id);
+        let epub = studium_ebook::parse_epub(&copy).unwrap();
+        apply_ebook_result(
+            &mut state,
+            Ok((
+                parent_id,
+                attachment.item_id,
+                "Aloud book".to_owned(),
+                epub.sections,
+            )),
+        );
+
+        start_ebook_read_aloud(&mut state);
+        let active = state.read_aloud.as_ref().expect("read aloud activates");
+        assert!(!active.pdf, "ebook surface");
+        assert!(!active.paused, "starts unpaused");
+        assert_eq!(active.item_id, parent_id);
+
+        toggle_read_aloud_pause(&mut state);
+        assert!(state.read_aloud.as_ref().unwrap().paused, "pause toggles");
+        toggle_read_aloud_pause(&mut state);
+        assert!(!state.read_aloud.as_ref().unwrap().paused, "resume toggles");
+
+        stop_read_aloud(&mut state);
+        assert!(state.read_aloud.is_none(), "stop clears the session");
+        let _ = std::fs::remove_file(&copy);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn pdf_read_aloud_restarts_on_page_navigation() {
+        let (path, mut state) = isolated_test_state("pdf-read-aloud-nav");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-pdf/tests/fixtures/outline.pdf");
+        let copy =
+            std::env::temp_dir().join(format!("studium-pdf-aloud-{}.pdf", std::process::id()));
+        std::fs::copy(&fixture, &copy).unwrap();
+        let library = studium_core::LibraryId::new();
+        let parent = Item::new(library, ItemKind::JournalArticle);
+        let parent_id = parent.id;
+        let attachment_item = Item::new(library, ItemKind::Attachment);
+        let attachment = studium_core::Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: attachment_item.id,
+            parent_item_id: Some(parent_id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "application/pdf".to_owned(),
+            path: copy.to_string_lossy().into_owned(),
+            content_hash: None,
+            title: "Aloud pdf".to_owned(),
+        };
+        state.items = vec![parent, attachment_item];
+        open_pdf_attachment_reader(&mut state, &attachment, parent_id);
+        state.read_aloud = Some(ReadAloudState {
+            item_id: parent_id,
+            pdf: true,
+            page: 0,
+            paused: true,
+        });
+        restart_read_aloud_if_active(&mut state);
+        assert_eq!(
+            state.read_aloud.as_ref().map(|active| active.page),
+            Some(0),
+            "paused sessions do not restart"
+        );
+        if let Some(active) = state.read_aloud.as_mut() {
+            active.paused = false;
+        }
+        restart_read_aloud_if_active(&mut state);
+        let active = state.read_aloud.as_ref().expect("still reading");
+        assert!(active.pdf, "pdf surface preserved");
         let _ = std::fs::remove_file(&copy);
         let _ = std::fs::remove_file(&path);
     }

@@ -110,7 +110,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Reading position | Last read page, zoom and continuous/single-page mode restore per attachment and persist across navigation | scenario |
 
 | Rotation | Pages rotate left/right in-place through asynchronous quarter-turn edits, with rotation-aware text coordinates, persisted annotation-position transforms, CLI access and document reload; encrypted PDFs unlock through verified password registration persisted across restarts in the library database (hydrated into the process registry on startup) — CLI --password and a native reader prompt with wrong-password rejection — while cross-session password persistence and nonstandard page-box edge cases remain inventory | scenario |
-| Read aloud | Future parity item: voice, rate, highlighting and stopping behavior | inventory |
+| Read aloud | done | scenario: PDF reader reads page text aloud from the current page forward with pause/resume/stop and restarts on navigation; EPUB and snapshot readers speak their sections; playback uses the upstream `rune-speech` platform backends |
 
 ## EPUB and snapshot reader
 
