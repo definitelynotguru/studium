@@ -188,6 +188,8 @@ struct EbookReaderState {
     scroll_max: Live<f32>,
     scroll_fraction: f32,
     pending_restore_fraction: Option<f32>,
+    margin_scale: f32,
+    spacing_scale: f32,
     search: TextEdit,
     search_matches: Vec<(usize, usize)>,
     search_cursor: Option<usize>,
@@ -1721,6 +1723,7 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                     if let Some(ebook) = s.ebook.as_mut() {
                         ebook.font_scale = (ebook.font_scale - 0.1).max(0.6);
                     }
+                    persist_ebook_settings(s);
                 }),
         )
         .child(
@@ -1738,6 +1741,79 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                     if let Some(ebook) = s.ebook.as_mut() {
                         ebook.font_scale = (ebook.font_scale + 0.1).min(2.4);
                     }
+                    persist_ebook_settings(s);
+                }),
+        )
+        .child(
+            row()
+                .key("ebook-margin-out")
+                .role("button")
+                .label("Narrower margins")
+                .h(28.0)
+                .w(30.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .child(text("M-").font(type_::LABEL).color(t.text))
+                .on_press(|s: &mut State| {
+                    if let Some(ebook) = s.ebook.as_mut() {
+                        ebook.margin_scale = (ebook.margin_scale - 0.25).max(0.0);
+                    }
+                    persist_ebook_settings(s);
+                }),
+        )
+        .child(
+            row()
+                .key("ebook-margin-in")
+                .role("button")
+                .label("Wider margins")
+                .h(28.0)
+                .w(30.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .child(text("M+").font(type_::LABEL).color(t.text))
+                .on_press(|s: &mut State| {
+                    if let Some(ebook) = s.ebook.as_mut() {
+                        ebook.margin_scale = (ebook.margin_scale + 0.25).min(3.0);
+                    }
+                    persist_ebook_settings(s);
+                }),
+        )
+        .child(
+            row()
+                .key("ebook-spacing-out")
+                .role("button")
+                .label("Tighter paragraph spacing")
+                .h(28.0)
+                .w(30.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .child(text("S-").font(type_::LABEL).color(t.text))
+                .on_press(|s: &mut State| {
+                    if let Some(ebook) = s.ebook.as_mut() {
+                        ebook.spacing_scale = (ebook.spacing_scale - 0.25).max(0.0);
+                    }
+                    persist_ebook_settings(s);
+                }),
+        )
+        .child(
+            row()
+                .key("ebook-spacing-in")
+                .role("button")
+                .label("Looser paragraph spacing")
+                .h(28.0)
+                .w(30.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .child(text("S+").font(type_::LABEL).color(t.text))
+                .on_press(|s: &mut State| {
+                    if let Some(ebook) = s.ebook.as_mut() {
+                        ebook.spacing_scale = (ebook.spacing_scale + 0.25).min(3.0);
+                    }
+                    persist_ebook_settings(s);
                 }),
         );
 
@@ -1754,7 +1830,14 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .color(t.text_secondary),
         )
     } else {
-        let mut text_col = col().key("ebook-text").w_full().px(48.0).py(24.0).gap(14.0);
+        let margin = 48.0 * ebook.margin_scale;
+        let spacing = 14.0 * ebook.spacing_scale;
+        let mut text_col = col()
+            .key("ebook-text")
+            .w_full()
+            .px(margin)
+            .py(24.0)
+            .gap(spacing);
         for (section_index, section) in ebook.sections.iter().enumerate() {
             for (paragraph_index, paragraph) in section.text.split("\n\n").enumerate() {
                 let is_match = ebook
@@ -13270,6 +13353,8 @@ fn open_ebook_reader(s: &mut State, attachment: &Attachment, fallback_parent: It
         title: attachment.title.clone(),
         sections: Vec::new(),
         font_scale: 1.0,
+        margin_scale: 1.0,
+        spacing_scale: 1.0,
         loading: true,
         error: None,
         scroll_offset: Live::new(0.0),
@@ -13294,6 +13379,12 @@ fn open_ebook_reader(s: &mut State, attachment: &Attachment, fallback_parent: It
             .and_then(|value| value.parse::<f32>().ok())
             .filter(|fraction| *fraction > 0.001),
     });
+    let (font_scale, margin_scale, spacing_scale) = ebook_settings(s);
+    if let Some(ebook) = s.ebook.as_mut() {
+        ebook.font_scale = font_scale;
+        ebook.margin_scale = margin_scale;
+        ebook.spacing_scale = spacing_scale;
+    }
     let path = PathBuf::from(&attachment.path);
     s.status = format!("Opening {}…", attachment.title);
     s.ebook_results.request(
@@ -13326,6 +13417,8 @@ fn open_snapshot_reader(s: &mut State, attachment: &Attachment, fallback_parent:
         title: attachment.title.clone(),
         sections: Vec::new(),
         font_scale: 1.0,
+        margin_scale: 1.0,
+        spacing_scale: 1.0,
         loading: true,
         error: None,
         scroll_offset: Live::new(0.0),
@@ -13350,6 +13443,12 @@ fn open_snapshot_reader(s: &mut State, attachment: &Attachment, fallback_parent:
             .and_then(|value| value.parse::<f32>().ok())
             .filter(|fraction| *fraction > 0.001),
     });
+    let (font_scale, margin_scale, spacing_scale) = ebook_settings(s);
+    if let Some(ebook) = s.ebook.as_mut() {
+        ebook.font_scale = font_scale;
+        ebook.margin_scale = margin_scale;
+        ebook.spacing_scale = spacing_scale;
+    }
     let path = PathBuf::from(&attachment.path);
     s.status = format!("Opening {}…", attachment.title);
     s.ebook_results.request(
@@ -13395,6 +13494,36 @@ fn apply_ebook_result(
         }
     }
     true
+}
+
+fn ebook_settings(s: &State) -> (f32, f32, f32) {
+    Store::open(s.db_path.clone())
+        .ok()
+        .and_then(|store| store.ui_state("ebook.settings").ok().flatten())
+        .and_then(|value| {
+            let mut parts = value.split(',');
+            Some((
+                parts.next()?.parse::<f32>().ok()?,
+                parts.next()?.parse::<f32>().ok()?,
+                parts.next()?.parse::<f32>().ok()?,
+            ))
+        })
+        .unwrap_or((1.0, 1.0, 1.0))
+}
+
+fn persist_ebook_settings(s: &State) {
+    let Some(ebook) = s.ebook.as_ref() else {
+        return;
+    };
+    if let Ok(store) = Store::open(s.db_path.clone()) {
+        let _ = store.set_ui_state(
+            "ebook.settings",
+            &format!(
+                "{:.2},{:.2},{:.2}",
+                ebook.font_scale, ebook.margin_scale, ebook.spacing_scale
+            ),
+        );
+    }
 }
 
 fn persist_ebook_position(s: &State) {
@@ -23336,6 +23465,8 @@ second"
             title: "Book".into(),
             sections: Vec::new(),
             font_scale: 1.0,
+            margin_scale: 1.0,
+            spacing_scale: 1.0,
             loading: false,
             error: None,
             scroll_offset: Live::new(0.0),
@@ -23477,6 +23608,8 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             title: "Book".into(),
             sections: Vec::new(),
             font_scale: 1.0,
+            margin_scale: 1.0,
+            spacing_scale: 1.0,
             loading: false,
             error: None,
             scroll_offset: Live::new(0.0),
@@ -24325,6 +24458,8 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             title: "Book".into(),
             sections: Vec::new(),
             font_scale: 1.0,
+            margin_scale: 1.0,
+            spacing_scale: 1.0,
             loading: false,
             error: None,
             scroll_offset: Live::new(0.0),
@@ -24399,6 +24534,8 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
                 text: "Archived page body text".into(),
             }],
             font_scale: 1.0,
+            margin_scale: 1.0,
+            spacing_scale: 1.0,
             loading: false,
             error: None,
             scroll_offset: Live::new(0.0),
@@ -24442,6 +24579,8 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             title: "Book".into(),
             sections: Vec::new(),
             font_scale: 1.0,
+            margin_scale: 1.0,
+            spacing_scale: 1.0,
             loading: false,
             error: None,
             scroll_offset: Live::new(0.0),
@@ -25848,6 +25987,45 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             let entries = store.feed_entries(feed_id).unwrap();
             assert!(entries.iter().all(|entry| entry.read), "bulk read persists");
         }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ebook_reader_settings_persist_globally() {
+        let (path, mut state) = isolated_test_state("ebook-settings");
+        assert_eq!(
+            ebook_settings(&state),
+            (1.0, 1.0, 1.0),
+            "defaults before any override"
+        );
+        state.ebook = Some(EbookReaderState {
+            item_id: ItemId::new(),
+            attachment_item_id: ItemId::new(),
+            path: PathBuf::from("book.epub"),
+            title: "book".into(),
+            sections: Vec::new(),
+            font_scale: 1.4,
+            margin_scale: 2.0,
+            spacing_scale: 0.5,
+            loading: false,
+            error: None,
+            scroll_offset: Live::new(0.0),
+            scroll_max: Live::new(0.0),
+            scroll_fraction: 0.0,
+            search: TextEdit::default(),
+            search_matches: Vec::new(),
+            search_cursor: None,
+            annotations: Vec::new(),
+            selection: None,
+            pending_restore_fraction: None,
+        });
+        persist_ebook_settings(&state);
+        let restored = State::with_db(&path);
+        assert_eq!(
+            ebook_settings(&restored),
+            (1.4, 2.0, 0.5),
+            "font, margin and spacing preferences persist across restarts"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
