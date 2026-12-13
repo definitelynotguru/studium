@@ -401,6 +401,7 @@ impl Store {
                     )
                     .into());
                 }
+                studium_core::migrate_fields_for_kind(&mut item, kind);
                 item.kind = kind;
                 item.modified_at = studium_core::time::now_iso8601();
                 self.upsert_item(&item)?;
@@ -3467,6 +3468,74 @@ mod tests {
                 })
                 .is_err()
         );
+    }
+
+    #[test]
+    fn changing_item_kind_migrates_invalid_fields_into_extra() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("test").unwrap();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Migration target").unwrap();
+        item.set_field("publication", "Journal of Tests").unwrap();
+        item.set_field("volume", "12").unwrap();
+        item.set_field("issue", "3").unwrap();
+        item.set_field("doi", "10.0000/test").unwrap();
+        item.set_field("_risId", "provenance-key").unwrap();
+        store.upsert_item(&item).unwrap();
+
+        store
+            .apply(LibraryCommand::ChangeItemKind {
+                item_id: item.id,
+                kind: ItemKind::Book,
+            })
+            .unwrap();
+        let migrated = store.item(item.id).unwrap().unwrap();
+        assert_eq!(migrated.kind, ItemKind::Book);
+        assert!(
+            migrated.fields.get("publication").is_none(),
+            "journal-only field leaves its slot"
+        );
+        assert!(migrated.fields.get("volume").is_none());
+        assert!(migrated.fields.get("issue").is_none());
+        assert_eq!(
+            migrated
+                .fields
+                .get("doi")
+                .map(|value| value.as_text().to_owned()),
+            Some("10.0000/test".to_owned()),
+            "valid fields stay put"
+        );
+        assert_eq!(
+            migrated
+                .fields
+                .get("_risId")
+                .map(|value| value.as_text().to_owned()),
+            Some("provenance-key".to_owned()),
+            "internal provenance survives"
+        );
+        let extra = migrated
+            .fields
+            .get("extra")
+            .map(|value| value.as_text().to_owned())
+            .unwrap_or_default();
+        assert!(extra.contains("publication: Journal of Tests"), "{extra}");
+        assert!(extra.contains("volume: 12"), "{extra}");
+        assert!(extra.contains("issue: 3"), "{extra}");
+
+        // converting back keeps everything meaningful valid again without duplication
+        store
+            .apply(LibraryCommand::ChangeItemKind {
+                item_id: item.id,
+                kind: ItemKind::JournalArticle,
+            })
+            .unwrap();
+        let reverted = store.item(item.id).unwrap().unwrap();
+        let extra_after = reverted
+            .fields
+            .get("extra")
+            .map(|value| value.as_text().to_owned())
+            .unwrap_or_default();
+        assert_eq!(extra_after, extra, "extra is stable when nothing moves");
     }
 
     #[test]

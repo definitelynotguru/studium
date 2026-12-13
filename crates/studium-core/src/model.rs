@@ -374,6 +374,135 @@ impl From<String> for MetadataValue {
     }
 }
 
+/// Metadata fields every bibliographic item type accepts regardless of kind.
+const BASE_VALID_FIELDS: &[&str] = &[
+    "title",
+    "date",
+    "url",
+    "abstract",
+    "abstractNote",
+    "language",
+    "doi",
+    "DOI",
+    "extra",
+];
+
+/// Type-specific valid metadata fields beyond the base set, mirroring the
+/// reference application's per-type field schemas for the common kinds.
+fn type_valid_fields(kind: ItemKind) -> &'static [&'static str] {
+    match kind {
+        ItemKind::JournalArticle | ItemKind::Preprint => &[
+            "publication",
+            "publicationTitle",
+            "volume",
+            "issue",
+            "pages",
+            "issn",
+            "repository",
+            "archiveID",
+        ],
+        ItemKind::MagazineArticle | ItemKind::NewspaperArticle => &[
+            "publication",
+            "publicationTitle",
+            "volume",
+            "issue",
+            "pages",
+            "issn",
+        ],
+        ItemKind::Book => &["publisher", "edition", "isbn", "pages", "place"],
+        ItemKind::BookSection => &[
+            "bookTitle",
+            "publisher",
+            "edition",
+            "isbn",
+            "pages",
+            "place",
+        ],
+        ItemKind::ConferencePaper => &[
+            "publication",
+            "publicationTitle",
+            "conferenceName",
+            "pages",
+            "publisher",
+            "place",
+        ],
+        ItemKind::Thesis => &["university", "degreeType", "place"],
+        ItemKind::Report | ItemKind::Standard => &["publisher", "reportNumber", "place"],
+        ItemKind::Webpage | ItemKind::BlogPost | ItemKind::ForumPost => &["websiteTitle"],
+        _ => &[
+            "publication",
+            "publicationTitle",
+            "volume",
+            "issue",
+            "pages",
+            "issn",
+            "publisher",
+            "edition",
+            "isbn",
+            "place",
+            "conferenceName",
+            "university",
+            "degreeType",
+            "reportNumber",
+            "repository",
+            "archiveID",
+            "websiteTitle",
+            "bookTitle",
+        ],
+    }
+}
+
+/// Whether a metadata field key is valid for the given item kind. Internal
+/// provenance fields (prefixed with `_`) are always preserved.
+pub fn field_valid_for_kind(kind: ItemKind, key: &str) -> bool {
+    if key.starts_with('_') {
+        return true;
+    }
+    if BASE_VALID_FIELDS.contains(&key) {
+        return true;
+    }
+    type_valid_fields(kind).contains(&key)
+}
+
+/// Migrates an item's metadata fields after its kind changes, mirroring the
+/// reference behavior: fields the target type does not accept are not deleted
+/// but appended to `extra` as `key: value` lines so no data is lost. Returns
+/// the moved (key, value) pairs in stable order.
+pub fn migrate_fields_for_kind(item: &mut Item, target: ItemKind) -> Vec<(String, String)> {
+    let mut moved = Vec::new();
+    let keys: Vec<String> = item.fields.keys().cloned().collect();
+    for key in keys {
+        if key == "extra" || field_valid_for_kind(target, &key) {
+            continue;
+        }
+        if let Some(value) = item.fields.remove(&key) {
+            let text = value.as_text().trim().to_owned();
+            if !text.is_empty() {
+                moved.push((key, text));
+            }
+        }
+    }
+    if moved.is_empty() {
+        return moved;
+    }
+    let mut extra = item
+        .fields
+        .get("extra")
+        .map(|value| value.as_text().trim().to_owned())
+        .unwrap_or_default();
+    for (key, value) in &moved {
+        if !extra.is_empty() {
+            extra.push('\n');
+        }
+        extra.push_str(key);
+        extra.push_str(": ");
+        extra.push_str(value);
+    }
+    item.fields
+        .insert("extra".to_owned(), MetadataValue::Text(extra));
+    moved
+}
+
 pub fn normalize_text(value: &str) -> String {
     value
         .nfkd()

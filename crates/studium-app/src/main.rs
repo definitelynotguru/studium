@@ -11802,9 +11802,10 @@ fn change_selected_item_kind(s: &mut State, kind: ItemKind) {
         s.status = "Could not change item type".to_owned();
         return;
     }
-    if let Some(item) = s.items.get_mut(s.selected) {
-        item.kind = kind;
-        item.modified_at = studium_core::time::now_iso8601();
+    if let Ok(Some(updated)) = store.item(item.id) {
+        if let Some(slot) = s.items.iter_mut().find(|slot| slot.id == item.id) {
+            *slot = updated;
+        }
     }
     s.status = format!("Changed item type to {}", kind.as_str());
 }
