@@ -2060,6 +2060,10 @@ fn menu_definitions() -> [(
                 ("edit-select-all", "Select All"),
                 ("edit-copy-citation", "Copy Citation"),
                 ("edit-copy-bibliography", "Copy Bibliography"),
+                ("edit-style-apa", tr("Style: APA")),
+                ("edit-style-mla", tr("Style: MLA")),
+                ("edit-style-chicago", tr("Style: Chicago")),
+                ("edit-style-ieee", tr("Style: IEEE")),
                 ("edit-duplicate", "Duplicate Item"),
                 ("edit-trash", "Move to Trash"),
             ],
@@ -2083,6 +2087,21 @@ fn menu_definitions() -> [(
             vec![("tools-sync", "Sync"), ("tools-empty-trash", "Empty Trash")],
         ),
     ]
+}
+
+fn citation_style(s: &State) -> String {
+    Store::open(s.db_path.clone())
+        .ok()
+        .and_then(|store| store.ui_state("citation.style").ok().flatten())
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "apa".to_owned())
+}
+
+fn set_citation_style(s: &mut State, style: &str) {
+    if let Ok(store) = Store::open(s.db_path.clone()) {
+        let _ = store.set_ui_state("citation.style", style);
+    }
+    s.status = format!("Citation style: {style}");
 }
 
 fn menu_command_enabled(s: &State, command: &str) -> bool {
@@ -2220,6 +2239,10 @@ fn run_menu_command(s: &mut State, tx: &mut Tx, command: &str) {
             s.special_view = Some(LibrarySpecialView::Trash);
             s.selected = 0;
         }
+        "edit-style-apa" => set_citation_style(s, "apa"),
+        "edit-style-mla" => set_citation_style(s, "modern-language-association"),
+        "edit-style-chicago" => set_citation_style(s, "chicago-author-date"),
+        "edit-style-ieee" => set_citation_style(s, "ieee"),
         "view-theme-system" => set_theme_override(s, None),
         "view-theme-dark" => set_theme_override(s, Some(true)),
         "view-theme-light" => set_theme_override(s, Some(false)),
@@ -4499,7 +4522,7 @@ fn library_row_view(
                     ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
                 ))
                 .then(|| {
-                    format_bibliography(&[item], "apa")
+                    format_bibliography(&[item], &citation_style(s))
                         .ok()
                         .map(|entries| {
                             entries.join(
@@ -12334,9 +12357,9 @@ fn copy_selected_citation(s: &mut State, tx: &mut Tx, bibliography: bool) {
         return;
     };
     let formatted = if bibliography {
-        format_bibliography(&[item], "apa").map(|entries| entries.join("\n"))
+        format_bibliography(&[item], &citation_style(s)).map(|entries| entries.join("\n"))
     } else {
-        format_citations(&[item], "apa").map(|citations| citations.join("; "))
+        format_citations(&[item], &citation_style(s)).map(|citations| citations.join("; "))
     };
     let (text, fallback) = match formatted {
         Ok(text) if !text.trim().is_empty() => (text, false),
@@ -26771,6 +26794,28 @@ print(json.dumps({"section_items": [
             let current = store.item(item_id).unwrap().unwrap();
             assert_eq!(current.title(), "Remote title", "remote version applied");
         }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn citation_style_persists_and_changes_output() {
+        let (path, mut state) = isolated_test_state("citation-style");
+        assert_eq!(citation_style(&state), "apa", "apa is the default");
+        set_citation_style(&mut state, "ieee");
+        assert_eq!(
+            citation_style(&state),
+            "ieee",
+            "style persists through ui_state"
+        );
+
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Memory safety").unwrap();
+        item.set_field("date", "2024").unwrap();
+        let apa = format_bibliography(&[&item], "apa").unwrap().join("\n");
+        let ieee = format_bibliography(&[&item], "ieee").unwrap().join("\n");
+        assert_ne!(apa, ieee, "styles render differently");
+        assert!(ieee.contains("Memory safety"));
         let _ = std::fs::remove_file(&path);
     }
 
