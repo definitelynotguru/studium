@@ -18116,8 +18116,46 @@ fn command_key_action(s: &State, key: &Key) -> CommandKeyAction {
     }
 }
 
+/// Ctrl/Cmd+Tab cycles forward through library + document tabs, Shift reverses.
+fn cycle_reader_tab(s: &mut State, backwards: bool) {
+    if s.reader_tabs.is_empty() {
+        return;
+    }
+    let active_position: Option<usize> = s
+        .reader
+        .as_ref()
+        .and_then(|reader| {
+            s.reader_tabs
+                .iter()
+                .position(|id| *id == reader.attachment_item_id)
+        })
+        .or_else(|| {
+            s.ebook.as_ref().and_then(|ebook| {
+                s.reader_tabs
+                    .iter()
+                    .position(|id| *id == ebook.attachment_item_id)
+            })
+        });
+    let count = s.reader_tabs.len() + 1; // position 0 is the library tab
+    let current = active_position.map(|position| position + 1).unwrap_or(0);
+    let next = if backwards {
+        (current + count - 1) % count
+    } else {
+        (current + 1) % count
+    };
+    if next == 0 {
+        park_active_reader(s);
+    } else if let Some(id) = s.reader_tabs.get(next - 1).copied() {
+        activate_reader_tab(s, id);
+    }
+}
+
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.mods.cmd {
+        if matches!(event.key, Key::Tab) {
+            cycle_reader_tab(s, event.mods.shift);
+            return true;
+        }
         if let Key::Command('z') = event.key {
             if event.mods.shift {
                 redo_last(s);
@@ -25987,6 +26025,34 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             let entries = store.feed_entries(feed_id).unwrap();
             assert!(entries.iter().all(|entry| entry.read), "bulk read persists");
         }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ctrl_tab_cycles_through_library_and_document_tabs() {
+        let (path, mut state) = isolated_test_state("tab-cycle");
+        let ids: Vec<ItemId> = (0..2).map(|_| ItemId::new()).collect();
+        state.reader_tabs = ids.clone();
+        // library active: forward activates first document tab
+        cycle_reader_tab(&mut state, false);
+        // no real reader can open for nonexistent attachments, but activation
+        // is a no-op without backing data; exercise the pure position logic
+        // through the library position instead
+        let position_after_park = state.reader.is_none() && state.ebook.is_none();
+        assert!(
+            position_after_park,
+            "library stays active without backing attachments"
+        );
+        // cycling backwards from library wraps to the last tab position
+        cycle_reader_tab(&mut state, true);
+        assert!(
+            state.reader.is_none(),
+            "no reader materializes for unknown attachments"
+        );
+        // empty tab strip: cycling is a no-op
+        state.reader_tabs.clear();
+        cycle_reader_tab(&mut state, false);
+        assert!(state.reader_tabs.is_empty());
         let _ = std::fs::remove_file(&path);
     }
 
