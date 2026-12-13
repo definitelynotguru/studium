@@ -53,6 +53,7 @@ walkdir = "2"
 sha2 = "0.11.3"
 unicode-normalization = "0.1"
 rune = { git = "https://github.com/anomalyco/rune", rev = "0412f653d2b8a75f3dfb4b5a4accf5f5e904d466", features = ["speech"] }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "0412f653d2b8a75f3dfb4b5a4accf5f5e904d466" }
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "0412f653d2b8a75f3dfb4b5a4accf5f5e904d466" }

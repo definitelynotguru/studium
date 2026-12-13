@@ -14,7 +14,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Keyboard | Arrow-key row navigation with collapse skipping, Left/Right expand/collapse, Enter opens the selected PDF, Delete trashes selections, Cmd/Ctrl+W closes the active reader tab and Cmd/Ctrl+F focuses the library or reader search field through application key fallbacks; new tab/window, advanced search, import and copy shortcuts remain inventory | scenario |
 | Command state | Commands disable when selection, editable state or active tab makes them invalid | inventory |
 | Undo | Trash/restore, metadata field edits, creator edits, tag add/remove, collection membership/renames and item/note/annotation creation participate in undo/redo with batch-trash grouping and Cmd/Ctrl+Z / Cmd/Ctrl+Shift+Z shortcuts; note text, annotations, deletion-permanence and structural operations remain inventory | partial |
-| Localization | Strings are externalized, plural-aware and layout-safe in long translations | inventory |
+| Localization | infrastructure done: strings externalize through build-time generated rune-i18n catalogs with compile-time extraction enforcement, CLDR plurals/numbers/lists, system-locale negotiation and reactive re-rendering; menus ship in English and German as the proving surface; remaining breadth is mechanical extraction across the rest of the shell | scenario |
 | Accessibility | Every interactive control has role, label, focus order, keyboard path and screen-reader state | inventory |
 
 ## Library pane

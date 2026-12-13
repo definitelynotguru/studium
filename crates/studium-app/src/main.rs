@@ -195,6 +195,28 @@ struct EbookReaderState {
     selection: Option<EbookSelection>,
 }
 
+mod i18n_catalog {
+    #![allow(dead_code)]
+    include!(concat!(env!("OUT_DIR"), "/i18n.rs"));
+}
+
+static I18N: rune_i18n::I18n = rune_i18n::I18n::new(&i18n_catalog::CATALOG);
+
+/// The current locale's message for an extracted literal. Build-time checks in
+/// `build.rs` guarantee every wrapped literal exists in the source catalog, and
+/// untranslated locales fall back to the English source through the catalog's
+/// locale chain.
+fn tr(label: &'static str) -> &'static str {
+    I18N.text(rune_i18n::Key::named(&i18n_catalog::KEYS, label))
+}
+
+fn negotiate_system_locale() {
+    let languages = rune_i18n::system_languages();
+    let tags: Vec<&str> = languages.iter().map(String::as_str).collect();
+    let index = I18N.negotiate(tags);
+    I18N.set_locale(index);
+}
+
 struct ReadAloudState {
     item_id: ItemId,
     pdf: bool,
@@ -2098,7 +2120,7 @@ fn menu_bar(s: &State, dark: bool) -> El {
             row()
                 .key(format!("menu-trigger-{menu_index}"))
                 .role("button")
-                .label(format!("{label} menu"))
+                .label(format!("{} menu", tr(label)))
                 .w(64.0)
                 .h(22.0)
                 .center()
@@ -2116,7 +2138,7 @@ fn menu_bar(s: &State, dark: bool) -> El {
                     };
                     s.context_menu = None;
                 })
-                .child(text(*label).font(type_::LABEL).color(t.text)),
+                .child(text(tr(label)).font(type_::LABEL).color(t.text)),
         );
     }
     bar
@@ -2143,7 +2165,7 @@ fn menu_bar_overlay(s: &State, dark: bool) -> El {
             row()
                 .key(format!("menu-entry-{command}"))
                 .role("button")
-                .label(*label)
+                .label(tr(label))
                 .w_full()
                 .h(26.0)
                 .px(10.0)
@@ -2152,7 +2174,7 @@ fn menu_bar_overlay(s: &State, dark: bool) -> El {
                     s.open_menu = None;
                     run_menu_command(s, tx, command);
                 })
-                .child(text(*label).font(type_::LABEL).color(if enabled {
+                .child(text(tr(label)).font(type_::LABEL).color(if enabled {
                     t.text
                 } else {
                     t.text_secondary.alpha(0.5)
@@ -17550,6 +17572,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn main() {
+    negotiate_system_locale();
     rune::run(AppSpec::<State> {
         scenes: &[("default", |_| {})],
         setup: Some(setup),
@@ -17579,6 +17602,19 @@ mod tests {
             .into_iter()
             .find(|element| element.key.as_deref() == Some(key))
             .map(|element| element.rect)
+    }
+
+    #[test]
+    fn locale_switching_translates_extracted_menu_strings() {
+        assert_eq!(tr("File"), "File", "source locale is the default");
+        assert_eq!(tr("Empty Trash"), "Empty Trash");
+        let german = I18N.negotiate(["de"]);
+        assert!(I18N.set_locale(german), "switching to German succeeds");
+        assert_eq!(tr("File"), "Datei");
+        assert_eq!(tr("Empty Trash"), "Papierkorb leeren");
+        assert_eq!(tr("Theme: Dark"), "Design: Dunkel");
+        assert!(I18N.set_locale(0), "restoring English succeeds");
+        assert_eq!(tr("File"), "File");
     }
 
     #[test]
