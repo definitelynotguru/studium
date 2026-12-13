@@ -11892,6 +11892,33 @@ fn add_creator_row(s: &mut State) {
     s.creator_editor.rows.push(CreatorRowEditor::blank());
 }
 
+const CREATOR_ROLE_CYCLE: &[&str] = &[
+    "author",
+    "editor",
+    "translator",
+    "contributor",
+    "bookAuthor",
+    "seriesEditor",
+    "interviewer",
+    "interviewee",
+    "director",
+    "composer",
+];
+
+fn cycle_creator_role(s: &mut State, index: usize) {
+    let Some(row) = s.creator_editor.rows.get_mut(index) else {
+        return;
+    };
+    let current = row.role.text.trim().to_owned();
+    let next = CREATOR_ROLE_CYCLE
+        .iter()
+        .position(|role| *role == current)
+        .map(|position| CREATOR_ROLE_CYCLE[(position + 1) % CREATOR_ROLE_CYCLE.len()])
+        .unwrap_or(CREATOR_ROLE_CYCLE[0]);
+    row.role.text = next.to_owned();
+    persist_creator_rows(s);
+}
+
 fn remove_creator_row(s: &mut State, index: usize) {
     if index < s.creator_editor.rows.len() {
         s.creator_editor.rows.remove(index);
@@ -12030,6 +12057,19 @@ fn creator_editor_section(state: &State, text_color: Color, secondary: Color, bo
                                     .color(text_color),
                                 )
                                 .on_press(move |s: &mut State| toggle_creator_name_mode(s, index)),
+                        )
+                        .child(
+                            row()
+                                .key(format!("creator-role-cycle-{index}"))
+                                .role("button")
+                                .label("Cycle creator role")
+                                .h(24.0)
+                                .px(7.0)
+                                .center()
+                                .radius(radius::SM)
+                                .fill(secondary.alpha(0.12))
+                                .child(text("role ⟳").font(type_::LABEL).color(text_color))
+                                .on_press(move |s: &mut State| cycle_creator_role(s, index)),
                         )
                         .child(
                             row()
@@ -26844,6 +26884,31 @@ print(json.dumps({"section_items": [
             assert_eq!(current.title(), "Remote title", "remote version applied");
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn creator_role_cycles_through_valid_roles() {
+        let mut state = State::default();
+        state.creator_editor.rows.push(CreatorRowEditor {
+            mode: CreatorNameMode::Person,
+            first: TextEdit::new("Ada"),
+            last: TextEdit::new("Lovelace"),
+            organization: TextEdit::default(),
+            role: TextEdit::new("author"),
+        });
+        cycle_creator_role(&mut state, 0);
+        assert_eq!(state.creator_editor.rows[0].role.text, "editor");
+        cycle_creator_role(&mut state, 0);
+        assert_eq!(state.creator_editor.rows[0].role.text, "translator");
+        // every cycled role must parse as a valid CreatorRole
+        for _ in 0..10 {
+            cycle_creator_role(&mut state, 0);
+            let role = state.creator_editor.rows[0].role.text.clone();
+            assert!(
+                studium_core::CreatorRole::parse(&role).is_ok(),
+                "{role} must parse"
+            );
+        }
     }
 
     #[test]
