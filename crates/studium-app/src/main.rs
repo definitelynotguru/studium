@@ -13936,162 +13936,170 @@ fn note_format_toolbar(
 ) -> El {
     let active = state.note_editor.body.active_marks();
     let has = |kind: &rune::edit::Mark| active.iter().any(|mark| mark.same_kind(kind));
-    row()
-        .key("note-format-toolbar")
+    col()
+        .key("note-format-toolbar-wrap")
         .w_full()
-        .h(30.0)
-        .gap(5.0)
-        .center_y()
-        .child(note_format_button(
-            "note-format-bold",
-            "B",
-            rune::edit::Mark::Bold,
-            has(&rune::edit::Mark::Bold),
-            text_color,
-            secondary,
-            border,
-            accent,
-        ))
-        .child(note_format_button(
-            "note-format-italic",
-            "I",
-            rune::edit::Mark::Italic,
-            has(&rune::edit::Mark::Italic),
-            text_color,
-            secondary,
-            border,
-            accent,
-        ))
-        .child(note_format_button(
-            "note-format-underline",
-            "U",
-            rune::edit::Mark::Underline,
-            has(&rune::edit::Mark::Underline),
-            text_color,
-            secondary,
-            border,
-            accent,
-        ))
-        .child(note_format_button(
-            "note-format-strike",
-            "S",
-            rune::edit::Mark::Strike,
-            has(&rune::edit::Mark::Strike),
-            text_color,
-            secondary,
-            border,
-            accent,
-        ))
+        .gap(4.0)
         .child(
             row()
-                .key("note-format-link")
-                .role("button")
-                .label("Link selected note text")
-                .h(26.0)
-                .px(6.0)
-                .center()
-                .radius(radius::SM)
-                .fill(
-                    if state.note_editor.link_editing || has(&rune::edit::Mark::Link(String::new()))
-                    {
-                        accent.alpha(0.18)
-                    } else {
-                        Color::TRANSPARENT
-                    },
+                .key("note-format-toolbar")
+                .w_full()
+                .h(30.0)
+                .gap(5.0)
+                .center_y()
+                .child(note_format_button(
+                    "note-format-bold",
+                    "B",
+                    rune::edit::Mark::Bold,
+                    has(&rune::edit::Mark::Bold),
+                    text_color,
+                    secondary,
+                    border,
+                    accent,
+                ))
+                .child(note_format_button(
+                    "note-format-italic",
+                    "I",
+                    rune::edit::Mark::Italic,
+                    has(&rune::edit::Mark::Italic),
+                    text_color,
+                    secondary,
+                    border,
+                    accent,
+                ))
+                .child(note_format_button(
+                    "note-format-underline",
+                    "U",
+                    rune::edit::Mark::Underline,
+                    has(&rune::edit::Mark::Underline),
+                    text_color,
+                    secondary,
+                    border,
+                    accent,
+                ))
+                .child(note_format_button(
+                    "note-format-strike",
+                    "S",
+                    rune::edit::Mark::Strike,
+                    has(&rune::edit::Mark::Strike),
+                    text_color,
+                    secondary,
+                    border,
+                    accent,
+                ))
+                .child(
+                    row()
+                        .key("note-format-link")
+                        .role("button")
+                        .label("Link selected note text")
+                        .h(26.0)
+                        .px(6.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(
+                            if state.note_editor.link_editing
+                                || has(&rune::edit::Mark::Link(String::new()))
+                            {
+                                accent.alpha(0.18)
+                            } else {
+                                Color::TRANSPARENT
+                            },
+                        )
+                        .border(1.0, border)
+                        .on_press(|s: &mut State| {
+                            if s.note_editor.link_editing {
+                                s.note_editor.link_editing = false;
+                            } else {
+                                let existing =
+                                    s.note_editor.body.active_link().unwrap_or("").to_owned();
+                                s.note_editor.link_draft = TextEdit::new(existing);
+                                s.note_editor.link_editing = true;
+                            }
+                        })
+                        .child(text("\u{1f517}").font(type_::LABEL).color(
+                            if state.note_editor.link_editing {
+                                text_color
+                            } else {
+                                secondary
+                            },
+                        )),
                 )
-                .border(1.0, border)
-                .on_press(|s: &mut State| {
-                    if s.note_editor.link_editing {
-                        s.note_editor.link_editing = false;
-                    } else {
-                        let existing = s.note_editor.body.active_link().unwrap_or("").to_owned();
-                        s.note_editor.link_draft = TextEdit::new(existing);
-                        s.note_editor.link_editing = true;
-                    }
-                })
-                .child(text("\u{1f517}").font(type_::LABEL).color(
-                    if state.note_editor.link_editing {
-                        text_color
-                    } else {
-                        secondary
-                    },
+                .child(note_block_button(
+                    "note-format-bullet",
+                    "•",
+                    "Bullet-list",
+                    rune::edit::Block::Bullet(0),
+                    state
+                        .note_editor
+                        .body
+                        .active_block()
+                        .same_kind(rune::edit::Block::Bullet(0)),
+                    text_color,
+                    secondary,
+                    border,
+                    accent,
+                ))
+                .child(note_block_button(
+                    "note-format-numbered",
+                    "1.",
+                    "Numbered-list",
+                    rune::edit::Block::Numbered(0),
+                    state
+                        .note_editor
+                        .body
+                        .active_block()
+                        .same_kind(rune::edit::Block::Numbered(0)),
+                    text_color,
+                    secondary,
+                    border,
+                    accent,
+                ))
+                .child(note_block_button(
+                    "note-format-quote",
+                    "❝",
+                    "Quote",
+                    rune::edit::Block::Quote,
+                    state
+                        .note_editor
+                        .body
+                        .active_block()
+                        .same_kind(rune::edit::Block::Quote),
+                    text_color,
+                    secondary,
+                    border,
+                    accent,
+                ))
+                .child(note_block_button(
+                    "note-format-heading",
+                    "H1",
+                    "Heading",
+                    rune::edit::Block::Heading(1),
+                    state
+                        .note_editor
+                        .body
+                        .active_block()
+                        .same_kind(rune::edit::Block::Heading(1)),
+                    text_color,
+                    secondary,
+                    border,
+                    accent,
+                ))
+                .child(note_block_button(
+                    "note-format-code",
+                    "</>",
+                    "Code-block",
+                    rune::edit::Block::Code,
+                    state
+                        .note_editor
+                        .body
+                        .active_block()
+                        .same_kind(rune::edit::Block::Code),
+                    text_color,
+                    secondary,
+                    border,
+                    accent,
                 )),
         )
-        .child(note_block_button(
-            "note-format-bullet",
-            "•",
-            "Bullet-list",
-            rune::edit::Block::Bullet(0),
-            state
-                .note_editor
-                .body
-                .active_block()
-                .same_kind(rune::edit::Block::Bullet(0)),
-            text_color,
-            secondary,
-            border,
-            accent,
-        ))
-        .child(note_block_button(
-            "note-format-numbered",
-            "1.",
-            "Numbered-list",
-            rune::edit::Block::Numbered(0),
-            state
-                .note_editor
-                .body
-                .active_block()
-                .same_kind(rune::edit::Block::Numbered(0)),
-            text_color,
-            secondary,
-            border,
-            accent,
-        ))
-        .child(note_block_button(
-            "note-format-quote",
-            "❝",
-            "Quote",
-            rune::edit::Block::Quote,
-            state
-                .note_editor
-                .body
-                .active_block()
-                .same_kind(rune::edit::Block::Quote),
-            text_color,
-            secondary,
-            border,
-            accent,
-        ))
-        .child(note_block_button(
-            "note-format-heading",
-            "H1",
-            "Heading",
-            rune::edit::Block::Heading(1),
-            state
-                .note_editor
-                .body
-                .active_block()
-                .same_kind(rune::edit::Block::Heading(1)),
-            text_color,
-            secondary,
-            border,
-            accent,
-        ))
-        .child(note_block_button(
-            "note-format-code",
-            "</>",
-            "Code-block",
-            rune::edit::Block::Code,
-            state
-                .note_editor
-                .body
-                .active_block()
-                .same_kind(rune::edit::Block::Code),
-            text_color,
-            secondary,
-            border,
-            accent,
-        ))
         .child({
             let active_color = state.note_editor.body.active_color().map(str::to_owned);
             let mut colors = row().key("note-color-row").gap(3.0).center_y();
