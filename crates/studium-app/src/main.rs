@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use studium_cite::{fallback_reference, format_bibliography, format_citations};
+use studium_cite::{fallback_reference, format_bibliography};
 use studium_core::{
     AdvancedSearchQuery, Annotation, AnnotationKind, Attachment, ChildItemLink, Collection,
     CollectionId, Creator, EvidenceId, ExternalWork, Feed, FeedEntry, FeedEntryId, FeedId,
@@ -13750,7 +13750,6 @@ fn note_input(
     let input = text_input(edit, type_::BODY)
         .key(format!("note-edit-{key}"))
         .label(label)
-        .placeholder(label, secondary.alpha(0.55))
         .color(text_color)
         .w_full()
         .px(8.0)
@@ -13852,7 +13851,6 @@ fn metadata_input(
     let input = text_input(edit, type_::BODY)
         .key(format!("metadata-{key}"))
         .label(label)
-        .placeholder(label, secondary.alpha(0.55))
         .color(text_color)
         .w_full()
         .px(8.0)
@@ -27351,7 +27349,6 @@ print(json.dumps({"section_items": [
     #[test]
     fn cmd_c_copies_citation_for_selection() {
         let (path, mut state) = isolated_test_state("cmd-c-citation");
-        let library = studium_core::LibraryId::new();
         state.items = Vec::new();
         let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
         rt.on_key = Some(on_key);
