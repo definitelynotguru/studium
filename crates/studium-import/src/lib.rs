@@ -186,7 +186,7 @@ pub fn persist_epub_import(
     })
 }
 
-fn sha256_file(path: &Path) -> std::io::Result<String> {
+pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
@@ -204,7 +204,7 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
         .collect())
 }
 
-fn extract_pdf_text(path: &Path) -> Option<String> {
+pub fn extract_pdf_text(path: &Path) -> Option<String> {
     const MAX_INDEXED_CHARS: usize = 2_000_000;
 
     let mut engine = PdfiumEngine;

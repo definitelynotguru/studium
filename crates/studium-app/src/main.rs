@@ -13414,7 +13414,39 @@ fn close_ebook_reader(s: &mut State) {
     s.status = "Closed ebook".to_owned();
 }
 
+/// Reindex a PDF whose bytes changed since import: refresh the parent item's
+/// hidden full-text field (which feeds the search index) and the stored hash.
+fn reindex_changed_pdf(s: &mut State, attachment: &Attachment) {
+    let path = std::path::Path::new(&attachment.path);
+    if !path.is_file() || attachment.content_type != "application/pdf" {
+        return;
+    }
+    let Ok(current_hash) = studium_import::sha256_file(path) else {
+        return;
+    };
+    if attachment.content_hash.as_deref() == Some(current_hash.as_str()) {
+        return;
+    }
+    let Some(text) = studium_import::extract_pdf_text(path) else {
+        return;
+    };
+    let Some(parent_id) = attachment.parent_item_id else {
+        return;
+    };
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        return;
+    };
+    let Ok(Some(mut parent)) = store.item(parent_id) else {
+        return;
+    };
+    if parent.set_field("_fullText", text).is_ok() && store.upsert_item(&parent).is_ok() {
+        let _ = store.update_attachment_hash(attachment.item_id, &current_hash);
+        reload_item_state(s, parent_id);
+    }
+}
+
 fn open_pdf_attachment_reader(s: &mut State, attachment: &Attachment, fallback_parent: ItemId) {
+    reindex_changed_pdf(s, attachment);
     let item_id = attachment.parent_item_id.unwrap_or(fallback_parent);
     let attachment_item_id = attachment.item_id;
     if s.reader
@@ -25816,6 +25848,58 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             let entries = store.feed_entries(feed_id).unwrap();
             assert!(entries.iter().all(|entry| entry.read), "bulk read persists");
         }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn externally_changed_pdf_reindexes_on_open() {
+        let (path, mut state) = isolated_test_state("reindex-changed");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-pdf/tests/fixtures/text.pdf");
+        let work = std::env::temp_dir().join(format!("reindex-{}.pdf", ItemId::new()));
+        std::fs::copy(&fixture, &work).unwrap();
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let prepared = studium_import::prepare_pdf_import(&work).unwrap();
+        let outcome = {
+            let mut store = Store::open(&path).unwrap();
+            studium_import::persist_pdf_import(&mut store, library, prepared).unwrap()
+        };
+        let studium_import::PdfImportOutcome::Imported { attachment, .. } = outcome else {
+            panic!("fresh import succeeds");
+        };
+        // unchanged file: no reindex work
+        reindex_changed_pdf(&mut state, &attachment);
+        {
+            let store = Store::open(&path).unwrap();
+            let unchanged = store
+                .attachment_by_item_id(attachment.item_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                unchanged.content_hash, attachment.content_hash,
+                "unchanged files keep their hash"
+            );
+        }
+        // modify the bytes: hash diverges, reindex refreshes it
+        let mut bytes = std::fs::read(&work).unwrap();
+        bytes.extend_from_slice(b"% externally edited\n");
+        std::fs::write(&work, &bytes).unwrap();
+        reindex_changed_pdf(&mut state, &attachment);
+        {
+            let store = Store::open(&path).unwrap();
+            let updated = store
+                .attachment_by_item_id(attachment.item_id)
+                .unwrap()
+                .unwrap();
+            assert_ne!(
+                updated.content_hash, attachment.content_hash,
+                "changed files refresh the stored hash"
+            );
+        }
+        let _ = std::fs::remove_file(&work);
         let _ = std::fs::remove_file(&path);
     }
 

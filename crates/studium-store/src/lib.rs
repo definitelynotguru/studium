@@ -1681,6 +1681,14 @@ impl Store {
         Ok(out)
     }
 
+    pub fn update_attachment_hash(&self, item_id: ItemId, hash: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE attachments SET content_hash = ?1 WHERE item_id = ?2",
+            params![hash, item_id.to_string()],
+        )?;
+        Ok(())
+    }
+
     pub fn update_attachment_path(&self, item_id: ItemId, path: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE attachments SET path = ?1 WHERE item_id = ?2",
