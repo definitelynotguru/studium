@@ -967,6 +967,10 @@ pub struct FeedEntry {
     pub published: Option<String>,
     pub read: bool,
     pub item_id: Option<ItemId>,
+    #[serde(default)]
+    pub categories: Vec<String>,
+    #[serde(default)]
+    pub authors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

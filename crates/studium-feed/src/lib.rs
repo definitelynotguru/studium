@@ -16,6 +16,8 @@ pub struct ParsedEntry {
     pub url: Option<String>,
     pub summary: String,
     pub published: Option<String>,
+    pub categories: Vec<String>,
+    pub authors: Vec<String>,
 }
 
 /// Fetch and parse a feed URL, returning a normalized representation.
@@ -64,6 +66,18 @@ pub fn parse_feed(body: &str) -> Result<ParsedFeed> {
                 url: entry.links.first().map(|l| l.href.clone()),
                 summary,
                 published: entry.published.or(entry.updated).map(|dt| dt.to_string()),
+                categories: entry
+                    .categories
+                    .into_iter()
+                    .map(|category| category.term)
+                    .filter(|term| !term.trim().is_empty())
+                    .collect(),
+                authors: entry
+                    .authors
+                    .into_iter()
+                    .map(|person| person.name)
+                    .filter(|name| !name.trim().is_empty())
+                    .collect(),
             }
         })
         .collect();

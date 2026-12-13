@@ -17866,6 +17866,7 @@ fn apply_feed_result(
                     published: entry.published.clone(),
                     read: false,
                     item_id: None,
+                    categories: entry.categories.clone(),
                 });
                 added += 1;
             }
@@ -17957,6 +17958,9 @@ fn convert_feed_entry(s: &mut State, entry_index: usize) {
     }
     if !entry.summary.is_empty() {
         let _ = item.set_field("abstract", entry.summary.clone());
+    }
+    for category in &entry.categories {
+        let _ = item.add_tag(category.clone());
     }
     if store
         .apply(LibraryCommand::CreateItem { item: item.clone() })
@@ -25497,6 +25501,7 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
                     published: None,
                     read: false,
                     item_id: None,
+                    categories: Vec::new(),
                 })
                 .unwrap();
         }
@@ -26210,6 +26215,7 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
                 published: Some("2024-01-01".to_owned()),
                 read: false,
                 item_id: None,
+                categories: Vec::new(),
             };
             store.upsert_feed_entry(&entry).unwrap();
             (feed.id, entry.id)
@@ -26738,6 +26744,7 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
                     summary: String::new(),
                     read: false,
                     item_id: None,
+                    categories: Vec::new(),
                 };
                 store.upsert_feed_entry(&entry).unwrap();
             }
@@ -26913,6 +26920,49 @@ print(json.dumps({"section_items": [
                 "{role} must parse"
             );
         }
+    }
+
+    #[test]
+    fn feed_entry_categories_become_tags_on_conversion() {
+        let (path, mut state) = isolated_test_state("feed-categories");
+        let library = studium_core::LibraryId::new();
+        let feed = studium_core::Feed {
+            id: FeedId::new(),
+            library_id: library,
+            title: "Feed".into(),
+            url: "https://example.com/feed".into(),
+            last_refreshed: None,
+        };
+        let entry_id = FeedEntryId::new();
+        state.feeds = vec![feed.clone()];
+        state.feed_entries = vec![FeedEntry {
+            id: entry_id,
+            feed_id: feed.id,
+            guid: "g1".into(),
+            title: "Categorized post".into(),
+            url: Some("https://example.com/1".into()),
+            summary: String::new(),
+            published: None,
+            read: false,
+            item_id: None,
+            categories: vec!["machine learning".into(), "rust".into()],
+        }];
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_feed(&feed).unwrap();
+        }
+        convert_feed_entry(&mut state, 0);
+        let item = state
+            .items
+            .iter()
+            .find(|item| item.title() == "Categorized post")
+            .expect("item created");
+        assert!(
+            item.tags.contains("machine learning"),
+            "category becomes tag"
+        );
+        assert!(item.tags.contains("rust"));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -27346,6 +27396,7 @@ print(json.dumps({"section_items": [
                 summary: String::new(),
                 read,
                 item_id: if linked { Some(ItemId::new()) } else { None },
+                categories: Vec::new(),
             }
         };
         store
