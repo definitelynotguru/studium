@@ -11693,6 +11693,33 @@ fn add_related_item_from_editor(s: &mut State) {
     s.status = "Added related item".to_owned();
 }
 
+fn move_detail_note(s: &mut State, note_item_id: ItemId, delta: i32) {
+    let Some(parent) = s
+        .selected_notes
+        .iter()
+        .find(|note| note.item_id == note_item_id)
+        .and_then(|note| note.parent_item_id)
+    else {
+        return;
+    };
+    let Ok(store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library".to_owned();
+        return;
+    };
+    match store.move_child_note(parent, note_item_id, delta) {
+        Ok(true) => {
+            s.selected_notes = store.notes_for_item(parent).unwrap_or_default();
+            s.status = "Reordered note".to_owned();
+        }
+        Ok(false) => {
+            s.status = "Note cannot move further".to_owned();
+        }
+        Err(_) => {
+            s.status = "Could not reorder note".to_owned();
+        }
+    }
+}
+
 fn select_item_by_id(s: &mut State, item_id: ItemId) {
     if let Some(index) = s.items.iter().position(|item| item.id == item_id) {
         s.selected = index;
@@ -12537,6 +12564,41 @@ fn detail_pane(
                                     .truncate(),
                             )
                             .child(text(preview).font(type_::LABEL).color(secondary).truncate()),
+                    )
+                    .child(
+                        col()
+                            .key(format!("detail-note-order-{index}"))
+                            .gap(1.0)
+                            .child(
+                                row()
+                                    .key(format!("detail-note-up-{index}"))
+                                    .role("button")
+                                    .label(format!("Move note {} up", note.title))
+                                    .w(18.0)
+                                    .h(12.0)
+                                    .center()
+                                    .radius(2.0)
+                                    .fill(secondary.alpha(0.10))
+                                    .on_press(move |s: &mut State| {
+                                        move_detail_note(s, note_item_id, -1)
+                                    })
+                                    .child(text("↑").font(type_::LABEL).color(secondary)),
+                            )
+                            .child(
+                                row()
+                                    .key(format!("detail-note-down-{index}"))
+                                    .role("button")
+                                    .label(format!("Move note {} down", note.title))
+                                    .w(18.0)
+                                    .h(12.0)
+                                    .center()
+                                    .radius(2.0)
+                                    .fill(secondary.alpha(0.10))
+                                    .on_press(move |s: &mut State| {
+                                        move_detail_note(s, note_item_id, 1)
+                                    })
+                                    .child(text("↓").font(type_::LABEL).color(secondary)),
+                            ),
                     )
                     .child(text("Open").font(type_::LABEL).color(secondary)),
             );

@@ -1799,9 +1799,80 @@ impl Store {
         Self::upsert_note_tx(&self.conn, note)
     }
 
+    /// Moves a child note up or down within its parent's manual ordering,
+    /// initializing positions lazily from title order on first use. Returns
+    /// whether the note actually moved.
+    pub fn move_child_note(
+        &self,
+        parent_item_id: ItemId,
+        note_item_id: ItemId,
+        delta: i32,
+    ) -> Result<bool> {
+        let siblings = self.notes_for_item(parent_item_id)?;
+        let mut ordered: Vec<ItemId> = siblings
+            .iter()
+            .filter(|note| note.parent_item_id == Some(parent_item_id))
+            .map(|note| note.item_id)
+            .collect();
+        // lazily backfill positions in the current (title) order
+        let mut positions: std::collections::BTreeMap<ItemId, i64> =
+            std::collections::BTreeMap::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT o.item_id, o.position FROM note_order o
+                 JOIN notes n ON n.item_id = o.item_id
+                 WHERE n.parent_item_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![parent_item_id.to_string()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (id, position) = row?;
+                if let Ok(id) = ItemId::parse(&id) {
+                    positions.insert(id, position);
+                }
+            }
+        }
+        let mut backfilled = positions.clone();
+        for (index, id) in ordered.iter().enumerate() {
+            backfilled.entry(*id).or_insert(index as i64);
+        }
+        ordered.sort_by_key(|id| backfilled.get(id).copied().unwrap_or(i64::MAX));
+        let Some(index) = ordered.iter().position(|id| *id == note_item_id) else {
+            return Ok(false);
+        };
+        let target = index as i32 + delta;
+        if target < 0 || target as usize >= ordered.len() {
+            return Ok(false);
+        }
+        let neighbor = ordered[target as usize];
+        let tx = self.conn.unchecked_transaction()?;
+        for (index, id) in ordered.iter().enumerate() {
+            tx.execute(
+                "INSERT OR REPLACE INTO note_order (item_id, position) VALUES (?1, ?2)",
+                params![id.to_string(), index as i64],
+            )?;
+        }
+        let a = backfilled
+            .get(&note_item_id)
+            .copied()
+            .unwrap_or(index as i64);
+        let b = backfilled.get(&neighbor).copied().unwrap_or(target as i64);
+        tx.execute(
+            "UPDATE note_order SET position = ?2 WHERE item_id = ?1",
+            params![note_item_id.to_string(), b],
+        )?;
+        tx.execute(
+            "UPDATE note_order SET position = ?2 WHERE item_id = ?1",
+            params![neighbor.to_string(), a],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn all_notes(&self) -> Result<Vec<Note>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, item_id, parent_item_id, title, html, plain_text FROM notes ORDER BY title",
+            "SELECT id, item_id, parent_item_id, title, html, plain_text FROM notes ORDER BY COALESCE((SELECT position FROM note_order o WHERE o.item_id = notes.item_id), 2147483647), title",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok((
@@ -1831,7 +1902,7 @@ impl Store {
     pub fn notes_for_item(&self, item_id: ItemId) -> Result<Vec<Note>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, item_id, parent_item_id, title, html, plain_text
-             FROM notes WHERE item_id = ?1 OR parent_item_id = ?1 ORDER BY title",
+             FROM notes WHERE item_id = ?1 OR parent_item_id = ?1 ORDER BY COALESCE((SELECT position FROM note_order o WHERE o.item_id = notes.item_id), 2147483647), title",
         )?;
         let rows = stmt.query_map(params![item_id.to_string()], |row| {
             Ok((
@@ -2814,6 +2885,10 @@ CREATE TABLE IF NOT EXISTS notes (
     plain_text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS notes_parent ON notes(parent_item_id);
+CREATE TABLE IF NOT EXISTS note_order (
+    item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS attachment_view_states (
     attachment_item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
@@ -3536,6 +3611,54 @@ mod tests {
             .map(|value| value.as_text().to_owned())
             .unwrap_or_default();
         assert_eq!(extra_after, extra, "extra is stable when nothing moves");
+    }
+
+    #[test]
+    fn child_notes_reorder_manually_within_parent() {
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("test").unwrap();
+        let parent = Item::new(library, ItemKind::JournalArticle);
+        store.upsert_item(&parent).unwrap();
+        let mut ids = Vec::new();
+        for title in ["Alpha", "Beta", "Gamma"] {
+            let item = Item::new(library, ItemKind::Note);
+            store.upsert_item(&item).unwrap();
+            store
+                .apply(LibraryCommand::CreateNote {
+                    item: item.clone(),
+                    note: studium_core::Note {
+                        id: studium_core::NoteId::new(),
+                        item_id: item.id,
+                        parent_item_id: Some(parent.id),
+                        title: title.into(),
+                        html: format!("<p>{title}</p>"),
+                        plain_text: title.into(),
+                    },
+                })
+                .unwrap();
+            ids.push(item.id);
+        }
+        let order = |store: &Store| {
+            store
+                .notes_for_item(parent.id)
+                .unwrap()
+                .iter()
+                .map(|note| note.title.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(&store), vec!["Alpha", "Beta", "Gamma"]);
+
+        // Beta moves up past Alpha
+        assert!(store.move_child_note(parent.id, ids[1], -1).unwrap());
+        assert_eq!(order(&store), vec!["Beta", "Alpha", "Gamma"]);
+
+        // boundary: Beta is already first
+        assert!(!store.move_child_note(parent.id, ids[1], -1).unwrap());
+        assert_eq!(order(&store), vec!["Beta", "Alpha", "Gamma"]);
+
+        // Gamma moves up past Alpha; ordering survives reopening
+        assert!(store.move_child_note(parent.id, ids[2], -1).unwrap());
+        assert_eq!(order(&store), vec!["Beta", "Gamma", "Alpha"]);
     }
 
     #[test]
