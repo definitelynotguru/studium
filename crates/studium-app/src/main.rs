@@ -1353,6 +1353,13 @@ fn tab_strip(s: &State, dark: bool) -> El {
                 .key(format!("tab-doc-{tab_index}"))
                 .role("button")
                 .label(title.clone())
+                .drag_payload(id)
+                .accepts_payload(move |_s: &State, payload| payload.is::<ItemId>())
+                .on_payload_drop(move |s: &mut State, payload, _point, _| {
+                    if let Some(dragged) = payload.downcast_ref::<ItemId>() {
+                        reorder_reader_tab(s, *dragged, id);
+                    }
+                })
                 .h(28.0)
                 .px(8.0)
                 .gap(6.0)
@@ -9509,6 +9516,21 @@ fn park_active_reader(s: &mut State) {
     if let Some(ebook) = s.ebook.take() {
         s.parked_ebooks.insert(ebook.attachment_item_id, ebook);
     }
+    persist_reader_tabs(s);
+}
+
+fn reorder_reader_tab(s: &mut State, dragged: ItemId, target: ItemId) {
+    if dragged == target {
+        return;
+    }
+    let Some(from) = s.reader_tabs.iter().position(|id| *id == dragged) else {
+        return;
+    };
+    let Some(to) = s.reader_tabs.iter().position(|id| *id == target) else {
+        return;
+    };
+    let id = s.reader_tabs.remove(from);
+    s.reader_tabs.insert(to, id);
     persist_reader_tabs(s);
 }
 
@@ -25692,6 +25714,39 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             let entries = store.feed_entries(feed_id).unwrap();
             assert!(entries.iter().all(|entry| entry.read), "bulk read persists");
         }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reader_tabs_reorder_and_persist() {
+        let (path, _) = isolated_test_state("tab-reorder");
+        let ids: Vec<ItemId> = (0..3).map(|_| ItemId::new()).collect();
+        let mut state = State::with_db(&path);
+        state.reader_tabs = ids.clone();
+        reorder_reader_tab(&mut state, ids[0], ids[2]);
+        assert_eq!(
+            state.reader_tabs,
+            vec![ids[1], ids[2], ids[0]],
+            "dragged tab moves to target position"
+        );
+        reorder_reader_tab(&mut state, ids[0], ids[0]);
+        assert_eq!(
+            state.reader_tabs,
+            vec![ids[1], ids[2], ids[0]],
+            "self-drop no-ops"
+        );
+        reorder_reader_tab(&mut state, ItemId::new(), ids[1]);
+        assert_eq!(
+            state.reader_tabs,
+            vec![ids[1], ids[2], ids[0]],
+            "foreign drops no-op"
+        );
+        let restored = State::with_db(&path);
+        assert_eq!(
+            restored.reader_tabs,
+            vec![ids[1], ids[2], ids[0]],
+            "order persists across restart"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
