@@ -1604,7 +1604,7 @@ fn ebook_annotation_sidebar(s: &State, dark: bool) -> El {
                     row()
                         .key(format!("ebook-annotation-delete-{index}"))
                         .role("button")
-                        .label("Delete annotation")
+                        .label(tr("Delete annotation"))
                         .w(20.0)
                         .h(20.0)
                         .center()
@@ -1725,7 +1725,7 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .center()
                 .radius(radius::SM)
                 .fill(t.control_off)
-                .child(text("Stop").font(type_::LABEL).color(t.text))
+                .child(text(tr("Stop")).font(type_::LABEL).color(t.text))
                 .on_press(|s: &mut State| stop_read_aloud(s)),
         )
         .child({
@@ -1825,7 +1825,7 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                                 type_::LABEL,
                             )
                             .key("ebook-custom-color")
-                            .label("Custom highlight color")
+                            .label(tr("Custom highlight color"))
                             .placeholder("#rrggbb", t.text_secondary)
                             .single_line()
                             .color(t.text)
@@ -5913,7 +5913,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             t.control_off
         })
-        .child(text("Advanced").font(type_::LABEL).color(t.text))
+        .child(text(tr("Advanced")).font(type_::LABEL).color(t.text))
         .on_press(|s: &mut State| toggle_advanced_builder(s));
 
     let export_button = row()
@@ -6012,7 +6012,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .radius(radius::SM)
         .fill(accent)
         .hover(accent.alpha(0.85))
-        .child(text("Read").font(type_::LABEL).color(Color::WHITE))
+        .child(text(tr("Read")).font(type_::LABEL).color(Color::WHITE))
         .on_press(open_selected_reader);
 
     let mut toolbar = row()
@@ -6252,7 +6252,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(
                     text_input(&s.collection_name, type_::BODY)
                         .key("collection-new-name")
-                        .label("New collection")
+                        .label(tr("New collection"))
                         .placeholder(tr("New collection"), t.text_secondary)
                         .color(t.text)
                         .w(150.0)
@@ -6532,7 +6532,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(
                     text_input(&s.feed_url_input, type_::BODY)
                         .key("feed-url-input")
-                        .label("Feed URL")
+                        .label(tr("Feed URL"))
                         .placeholder(tr("Feed URL"), t.text_secondary)
                         .color(t.text)
                         .w(150.0)
@@ -6640,7 +6640,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .radius(radius::SM)
                         .fill(t.control_off)
                         .on_press(move |s: &mut State| refresh_plugin_section(s, plugin_index))
-                        .child(text("Refresh").font(type_::LABEL).color(t.text)),
+                        .child(text(tr("Refresh")).font(type_::LABEL).color(t.text)),
                 ),
         );
         if let Some(rows) = s.plugin_section_rows.get(&plugin_index) {
@@ -6720,7 +6720,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
 
     collections = collections
         .child(
-            text("Sync")
+            text(tr("Sync"))
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .px(8.0)
@@ -6820,7 +6820,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(
                     text_input(&s.workspace_name, type_::BODY)
                         .key("workspace-new-name")
-                        .label("New workspace")
+                        .label(tr("New workspace"))
                         .placeholder(tr("New workspace"), t.text_secondary)
                         .color(t.text)
                         .w(150.0)
@@ -6964,7 +6964,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                             type_::BODY,
                         )
                         .key("tag-rename-input")
-                        .label("Rename tag")
+                        .label(tr("Rename tag"))
                         .color(t.text)
                         .w(140.0)
                         .h(24.0)
@@ -6982,7 +6982,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         row()
                             .key(format!("tag-rename-cancel-{tag_index}"))
                             .role("button")
-                            .label("Cancel tag rename")
+                            .label(tr("Cancel tag rename"))
                             .h(22.0)
                             .px(6.0)
                             .center()
@@ -7890,7 +7890,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                         .center()
                         .radius(radius::SM)
                         .fill(accent.alpha(0.2))
-                        .child(text("Unlock").font(type_::LABEL).color(t.text))
+                        .child(text(tr("Unlock")).font(type_::LABEL).color(t.text))
                         .on_press(|s: &mut State| unlock_active_pdf(s)),
                 ),
         );
@@ -9119,7 +9119,7 @@ fn annotation_sidebar(
         .child(
             text_input(&reader.annotation_filter, type_::BODY)
                 .key("reader-annotation-filter")
-                .label("Filter annotations")
+                .label(tr("Filter annotations"))
                 .placeholder(tr("Filter annotations"), secondary)
                 .single_line()
                 .color(text_color)
@@ -9370,7 +9370,7 @@ fn annotation_sidebar(
                         type_::LABEL,
                     )
                     .key(format!("annotation-custom-color-{index}"))
-                    .label("Custom annotation color")
+                    .label(tr("Custom annotation color"))
                     .placeholder("#rrggbb", secondary)
                     .color(text_color)
                     .w(90.0)
@@ -9397,7 +9397,7 @@ fn annotation_sidebar(
                         .center()
                         .radius(radius::SM)
                         .fill(secondary.alpha(0.16))
-                        .child(text("Apply").font(type_::LABEL).color(text_color))
+                        .child(text(tr("Apply")).font(type_::LABEL).color(text_color))
                         .on_press(move |s: &mut State| apply_custom_annotation_color(s, custom_id)),
                 ),
         );
@@ -11219,7 +11219,7 @@ fn evidence_quote_field(
     if let Some(edit) = edit {
         text_input(edit, type_::BODY)
             .key(format!("evidence-quote-{evidence_id}"))
-            .label("Evidence excerpt")
+            .label(tr("Evidence excerpt"))
             .placeholder(tr("Evidence excerpt"), secondary)
             .color(text_color)
             .w_full()
@@ -11346,7 +11346,7 @@ fn workspace_question_editor(
     if let Some(edit) = edit {
         text_input(edit, type_::BODY)
             .key(format!("workspace-question-text-{question_index}"))
-            .label("Research question")
+            .label(tr("Research question"))
             .placeholder(tr("Research question"), secondary)
             .color(text_color)
             .w_full()
@@ -11384,7 +11384,7 @@ fn workspace_hypothesis_editor(
     if let Some(edit) = edit {
         text_input(edit, type_::BODY)
             .key(format!("workspace-hypothesis-text-{hypothesis_index}"))
-            .label("Hypothesis")
+            .label(tr("Hypothesis"))
             .placeholder(tr("Hypothesis"), secondary)
             .color(text_color)
             .w_full()
@@ -11440,7 +11440,7 @@ fn workspace_pane(
         );
     let Some(workspace) = workspace else {
         return pane.child(
-            text("Select a workspace to inspect its research state.")
+            text(tr("Select a workspace to inspect its research state."))
                 .font(type_::BODY)
                 .color(secondary),
         );
@@ -11572,7 +11572,7 @@ fn workspace_pane(
             row()
                 .key("workspace-add-evidence")
                 .role("button")
-                .label("Add selected item as evidence")
+                .label(tr("Add selected item as evidence"))
                 .h(28.0)
                 .px(9.0)
                 .center()
@@ -13088,7 +13088,7 @@ fn tag_editor_section(
             .child(
                 text_input(&state.tag_editor.new_tag, type_::BODY)
                     .key("tag-new")
-                    .label("Add tag")
+                    .label(tr("Add tag"))
                     .placeholder(tr("Add tag"), secondary)
                     .color(text_color)
                     .w(190.0)
@@ -13106,7 +13106,7 @@ fn tag_editor_section(
                 row()
                     .key("tag-add")
                     .role("button")
-                    .label("Add tag")
+                    .label(tr("Add tag"))
                     .h(26.0)
                     .px(8.0)
                     .center()
@@ -13703,7 +13703,11 @@ fn duplicate_review_section(
             .key("duplicate-review")
             .w_full()
             .gap(6.0)
-            .child(text("Duplicate review").font(type_::LABEL).color(secondary))
+            .child(
+                text(tr("Duplicate review"))
+                    .font(type_::LABEL)
+                    .color(secondary),
+            )
             .child(
                 text("Choose the primary version and each differing field")
                     .font(type_::LABEL)
@@ -14217,7 +14221,7 @@ fn detail_pane(
                         .center()
                         .radius(radius::SM)
                         .fill(secondary.alpha(0.10))
-                        .child(text("Snap").font(type_::LABEL).color(secondary))
+                        .child(text(tr("Snap")).font(type_::LABEL).color(secondary))
                         .on_press(move |s: &mut State| snapshot_web_attachment(s, &snapshot_value)),
                 );
             }
@@ -14451,7 +14455,7 @@ fn note_link_editor_row(
         .child(
             text_input(&state.note_editor.link_draft, type_::BODY)
                 .key("note-link-url")
-                .label("Link URL")
+                .label(tr("Link URL"))
                 .placeholder("https://", secondary)
                 .single_line()
                 .color(text_color)
@@ -14475,7 +14479,7 @@ fn note_link_editor_row(
                 .radius(radius::SM)
                 .fill(accent.alpha(0.16))
                 .on_press(|s: &mut State| apply_note_link(s))
-                .child(text("Apply").font(type_::LABEL).color(text_color)),
+                .child(text(tr("Apply")).font(type_::LABEL).color(text_color)),
         )
         .child(
             row()
@@ -14492,7 +14496,7 @@ fn note_link_editor_row(
                     persist_note_field(s, "body");
                     s.note_editor.link_editing = false;
                 })
-                .child(text("Unlink").font(type_::LABEL).color(secondary)),
+                .child(text(tr("Unlink")).font(type_::LABEL).color(secondary)),
         )
         .into()
 }
