@@ -2435,6 +2435,9 @@ fn run_menu_command(s: &mut State, tx: &mut Tx, command: &str) {
         "edit-trash" => trash_selected_item(s),
         "view-advanced-search" => {
             s.advanced_builder_open = !s.advanced_builder_open;
+            if s.advanced_builder_open {
+                seed_advanced_builder_from_quicksearch(s);
+            }
         }
         "view-unfiled" => {
             s.special_view = Some(LibrarySpecialView::Unfiled);
@@ -3436,6 +3439,23 @@ fn cycle_advanced_operator(s: &mut State, index: usize) {
         .position(|operator| *operator == clause.operator)
         .unwrap_or(0);
     clause.operator = ADVANCED_OPERATORS[(position + 1) % ADVANCED_OPERATORS.len()];
+}
+
+/// Opening the advanced builder with text in the quicksearch field seeds the
+/// first clause from it, matching the reference quicksearch-to-advanced
+/// conversion; a single default empty clause is replaced, existing edits are
+/// left untouched.
+fn seed_advanced_builder_from_quicksearch(s: &mut State) {
+    let query = s.filter.text.trim();
+    if query.is_empty() {
+        return;
+    }
+    let untouched =
+        s.advanced_clauses.len() == 1 && s.advanced_clauses[0].value.text.trim().is_empty();
+    if !untouched {
+        return;
+    }
+    s.advanced_clauses[0].value = TextEdit::new(query.to_owned());
 }
 
 fn add_advanced_clause(s: &mut State) {
@@ -20526,6 +20546,28 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn advanced_builder_seeds_from_quicksearch_only_when_untouched() {
+        let mut state = State::default();
+        state.filter = TextEdit::new("memory safety");
+        seed_advanced_builder_from_quicksearch(&mut state);
+        assert_eq!(state.advanced_clauses[0].value.text, "memory safety");
+        state.advanced_clauses[0].value = TextEdit::new("edited");
+        state.filter = TextEdit::new("other");
+        seed_advanced_builder_from_quicksearch(&mut state);
+        assert_eq!(
+            state.advanced_clauses[0].value.text, "edited",
+            "edited clauses are preserved"
+        );
+        state.filter = TextEdit::new("");
+        state.advanced_clauses = vec![AdvancedClauseEditor::default()];
+        seed_advanced_builder_from_quicksearch(&mut state);
+        assert!(
+            state.advanced_clauses[0].value.text.is_empty(),
+            "empty quicksearch seeds nothing"
+        );
+    }
 
     #[test]
     fn escape_dismisses_transient_surfaces_in_z_order() {
