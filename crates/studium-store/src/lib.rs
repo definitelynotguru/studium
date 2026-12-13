@@ -209,6 +209,55 @@ impl Store {
         Ok(())
     }
 
+    /// Record the remote side of a sync conflict for later interactive resolution.
+    pub fn record_sync_conflict(
+        &self,
+        object_type: &str,
+        object_id: &str,
+        remote_json: &str,
+        remote_version: u64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO sync_conflicts (object_type, object_id, remote_json, remote_version, detected_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(object_type, object_id) DO UPDATE SET
+               remote_json = excluded.remote_json,
+               remote_version = excluded.remote_version,
+               detected_at = excluded.detected_at",
+            params![
+                object_type,
+                object_id,
+                remote_json,
+                remote_version as i64,
+                studium_core::time::now_iso8601()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn sync_conflicts(&self) -> Result<Vec<(String, String, String, u64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT object_type, object_id, remote_json, remote_version FROM sync_conflicts ORDER BY detected_at",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)? as u64,
+            ))
+        })?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn clear_sync_conflict(&self, object_type: &str, object_id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM sync_conflicts WHERE object_type = ?1 AND object_id = ?2",
+            params![object_type, object_id],
+        )?;
+        Ok(())
+    }
+
     /// Record a remote deletion tombstone so local copies can be removed.
     pub fn record_sync_deletion(
         &mut self,
@@ -3121,6 +3170,15 @@ CREATE TABLE IF NOT EXISTS sync_state (
 CREATE TABLE IF NOT EXISTS sync_pending_deletions (
     object_type TEXT NOT NULL,
     object_id TEXT NOT NULL,
+    PRIMARY KEY (object_type, object_id)
+);
+
+CREATE TABLE IF NOT EXISTS sync_conflicts (
+    object_type TEXT NOT NULL,
+    object_id TEXT NOT NULL,
+    remote_json TEXT NOT NULL,
+    remote_version INTEGER NOT NULL,
+    detected_at TEXT NOT NULL,
     PRIMARY KEY (object_type, object_id)
 );
 

@@ -242,6 +242,7 @@ struct State {
     sync_key_input: TextEdit,
     sync_results: Latest<Result<String, String>>,
     syncing: bool,
+    sync_conflict_rows: Vec<(String, String)>,
     feed_results: Latest<Result<(String, studium_feed::ParsedFeed), String>>,
     selected_workspace: Option<usize>,
     selected_collection: Option<usize>,
@@ -857,6 +858,7 @@ impl State {
             sync_key_input: TextEdit::default(),
             sync_results: Latest::default(),
             syncing: false,
+            sync_conflict_rows: Vec::new(),
             feed_results: Latest::default(),
             selected_workspace: None,
             selected_collection: None,
@@ -1036,6 +1038,7 @@ impl State {
         state.sync_workspace_editors();
         state.sync_evidence_editors();
         state.refresh_graph_context();
+        load_sync_conflicts(&mut state);
         state
     }
 
@@ -6000,6 +6003,57 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
     }
+    let mut conflict_col = col().key("sync-conflicts").w_full().px(4.0).gap(3.0);
+    for (conflict_index, (object_id, title)) in s.sync_conflict_rows.iter().enumerate() {
+        let keep_id = object_id.clone();
+        let remote_id = object_id.clone();
+        conflict_col = conflict_col.child(
+            row()
+                .key(format!("sync-conflict-{conflict_index}"))
+                .w_full()
+                .h(26.0)
+                .gap(3.0)
+                .center_y()
+                .child(
+                    text(format!("Conflict: {title}"))
+                        .font(type_::LABEL)
+                        .color(Color::srgb(0x7f1d1d))
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(
+                    row()
+                        .key(format!("sync-conflict-remote-{conflict_index}"))
+                        .role("button")
+                        .label(format!("Use remote version of {title}"))
+                        .w(58.0)
+                        .h_full()
+                        .center()
+                        .radius(radius::SM)
+                        .fill(t.control_off)
+                        .on_press(move |s: &mut State| {
+                            resolve_sync_conflict(s, remote_id.clone(), true)
+                        })
+                        .child(text("Remote").font(type_::LABEL).color(t.text)),
+                )
+                .child(
+                    row()
+                        .key(format!("sync-conflict-local-{conflict_index}"))
+                        .role("button")
+                        .label(format!("Keep local version of {title}"))
+                        .w(52.0)
+                        .h_full()
+                        .center()
+                        .radius(radius::SM)
+                        .fill(t.control_off)
+                        .on_press(move |s: &mut State| {
+                            resolve_sync_conflict(s, keep_id.clone(), false)
+                        })
+                        .child(text("Local").font(type_::LABEL).color(t.text)),
+                ),
+        );
+    }
+
     collections = collections
         .child(
             text("Sync")
@@ -6075,7 +6129,8 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                                 .color(t.text),
                         )
                         .on_press(|s: &mut State| request_sync(s)),
-                ),
+                )
+                .child(conflict_col),
         );
     collections = collections
         .child(
@@ -17230,6 +17285,66 @@ fn request_sync(s: &mut State) {
     );
 }
 
+fn load_sync_conflicts(s: &mut State) {
+    s.sync_conflict_rows = Store::open(s.db_path.clone())
+        .ok()
+        .and_then(|store| store.sync_conflicts().ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(object_type, _, _, _)| object_type == "item")
+        .map(|(_, object_id, _, _)| {
+            let title = ItemId::parse(&object_id)
+                .ok()
+                .and_then(|id| {
+                    Store::open(s.db_path.clone())
+                        .ok()
+                        .and_then(|store| store.item(id).ok().flatten())
+                })
+                .map(|item| item.title())
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or_else(|| "Untitled".to_owned());
+            (object_id, title)
+        })
+        .collect();
+}
+
+fn resolve_sync_conflict(s: &mut State, object_id: String, use_remote: bool) {
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        return;
+    };
+    if use_remote {
+        let remote = store
+            .sync_conflicts()
+            .ok()
+            .and_then(|rows| {
+                rows.into_iter()
+                    .find(|(object_type, id, _, _)| object_type == "item" && *id == object_id)
+            })
+            .map(|(_, _, remote_json, _)| remote_json);
+        if let (Some(remote_json), Some(library)) = (remote, state_library_id(s)) {
+            if studium_sync::apply_remote_conflict_resolution(&mut store, library, &remote_json)
+                .is_ok()
+            {
+                let _ = store.clear_sync_conflict("item", &object_id);
+                s.status = "Remote version applied".to_owned();
+            } else {
+                s.status = "Could not apply the remote version".to_owned();
+                return;
+            }
+        }
+    } else {
+        let _ = store.clear_sync_conflict("item", &object_id);
+        s.status = "Kept the local version".to_owned();
+    }
+    if let Some(library) = state_library_id(s) {
+        if let Ok(items) = store.list_items(10_000) {
+            s.items = items;
+        }
+        let _ = library;
+    }
+    load_sync_conflicts(s);
+}
+
 fn apply_sync_result(s: &mut State, result: Result<String, String>) -> bool {
     s.syncing = false;
     match result {
@@ -17249,6 +17364,7 @@ fn apply_sync_result(s: &mut State, result: Result<String, String>) -> bool {
                 }
             }
             s.refresh_graph_context();
+            load_sync_conflicts(s);
         }
         Err(error) => {
             s.status = format!("Sync failed: {error}");
@@ -26113,6 +26229,74 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             let store = Store::open(&path).unwrap();
             let entries = store.feed_entries(feed_id).unwrap();
             assert!(entries.iter().all(|entry| entry.read), "bulk read persists");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sync_conflicts_record_resolve_remote_and_keep_local() {
+        let (path, mut state) = isolated_test_state("sync-conflicts");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Local title").unwrap();
+        let item_id = item.id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+        }
+        state.items = vec![item.clone()];
+
+        // record a remote conflict snapshot with a different title
+        let remote_object = serde_json::json!({
+            "key": item_id.to_string(),
+            "version": 7u64,
+            "data": {
+                "itemType": "journalArticle",
+                "title": "Remote title"
+            }
+        });
+        {
+            let store = Store::open(&path).unwrap();
+            store
+                .record_sync_conflict("item", &item_id.to_string(), &remote_object.to_string(), 7)
+                .unwrap();
+        }
+        load_sync_conflicts(&mut state);
+        assert_eq!(state.sync_conflict_rows.len(), 1, "conflict surfaces");
+        assert_eq!(state.sync_conflict_rows[0].1, "Local title");
+
+        // keep-local just clears the conflict
+        resolve_sync_conflict(&mut state, item_id.to_string(), false);
+        assert!(
+            state.sync_conflict_rows.is_empty(),
+            "keep-local clears the row"
+        );
+        {
+            let store = Store::open(&path).unwrap();
+            let current = store.item(item_id).unwrap().unwrap();
+            assert_eq!(current.title(), "Local title", "local version untouched");
+        }
+
+        // remote resolution replaces the local copy
+        {
+            let store = Store::open(&path).unwrap();
+            store
+                .record_sync_conflict("item", &item_id.to_string(), &remote_object.to_string(), 7)
+                .unwrap();
+        }
+        load_sync_conflicts(&mut state);
+        resolve_sync_conflict(&mut state, item_id.to_string(), true);
+        assert!(
+            state.sync_conflict_rows.is_empty(),
+            "use-remote clears the row"
+        );
+        {
+            let store = Store::open(&path).unwrap();
+            let current = store.item(item_id).unwrap().unwrap();
+            assert_eq!(current.title(), "Remote title", "remote version applied");
         }
         let _ = std::fs::remove_file(&path);
     }

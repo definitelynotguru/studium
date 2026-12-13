@@ -367,7 +367,14 @@ pub fn sync_cycle(
         if locally_dirty {
             // local wins by default: never overwrite unsynced edits silently.
             // The dirty copy pushes afterwards, resolving the conflict in the
-            // user's favor until interactive resolution exists.
+            // user's favor; the remote version is recorded so the user can
+            // still choose it interactively afterwards.
+            let _ = store.record_sync_conflict(
+                "item",
+                &item.id.to_string(),
+                &serde_json::to_string(object).unwrap_or_default(),
+                version,
+            );
             outcome.conflicts += 1;
             outcome.conflict_keys.push(item.id.to_string());
             newest = newest.max(version);
@@ -954,6 +961,23 @@ impl SyncTransport for std::cell::RefCell<MockServer> {
     fn download_file(&mut self, key: &str) -> Result<Option<Vec<u8>>, SyncError> {
         Ok(self.get_mut().files.get(key).cloned())
     }
+}
+
+/// Apply the remote side of a recorded conflict, replacing the local copy and
+/// marking it clean at the remote version. The caller clears the conflict row.
+pub fn apply_remote_conflict_resolution(
+    store: &mut Store,
+    library: LibraryId,
+    remote_json: &str,
+) -> Result<(), SyncError> {
+    let object: Value = serde_json::from_str(remote_json)
+        .map_err(|error| SyncError::Malformed(error.to_string()))?;
+    let version = object.get("version").and_then(Value::as_u64).unwrap_or(0);
+    let item = item_from_json(library, &object)?;
+    store
+        .upsert_item_from_sync(&item, version)
+        .map_err(SyncError::Store)?;
+    Ok(())
 }
 
 #[cfg(test)]
