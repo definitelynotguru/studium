@@ -8,7 +8,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 
 | Area | Behavior | Status |
 | --- | --- | --- |
-| Window | Opens at persisted size and position with platform-correct titlebar behavior | inventory |
+| Window | opens at the persisted content size and maximized state through the native geometry hook (scale-aware logical sizing, degenerate sizes rejected); platform titlebar behavior and position persistence remain inventory | scenario |
 | Tabs | Reader documents open in a native tab strip beside the library tab with close controls, per-document state parking/restoration across tab switches, and layout verified inside the window; reorder and duplicate remain inventory; open tabs and the active document restore across restarts through UI-state storage | scenario |
 | Menus | Native in-app menu bar with File/Edit/View/Tools menus wired to existing actions: new item, import/export pickers, close tab, undo/redo/select-all/copy citations, advanced search, special views, sync and empty trash; entries carry command-state enablement and dismiss on click-away or dispatch; entries extend to child-note creation, duplication and trashing; OS-native menu integration and access keys remain inventory | scenario |
 | Keyboard | Arrow-key row navigation with collapse skipping, Left/Right expand/collapse, Enter opens the selected PDF, Delete trashes selections, Cmd/Ctrl+W closes the active reader tab and Cmd/Ctrl+F focuses the library or reader search field through application key fallbacks; new tab/window, advanced search, import and copy shortcuts remain inventory | scenario |

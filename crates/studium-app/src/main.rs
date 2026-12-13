@@ -17763,15 +17763,67 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
+fn persist_window_geometry(db_path: &std::path::Path, width: f32, height: f32, maximized: bool) {
+    if width < 200.0 || height < 200.0 {
+        return;
+    }
+    if let Ok(store) = Store::open(db_path.to_path_buf()) {
+        let _ = store.set_ui_state(
+            "window.geometry",
+            &format!("{width:.0},{height:.0},{maximized}"),
+        );
+    }
+}
+
+fn restore_window_geometry(db_path: &std::path::Path) -> Option<(f32, f32, bool)> {
+    let store = Store::open(db_path.to_path_buf()).ok()?;
+    let value = store.ui_state("window.geometry").ok()??;
+    let mut parts = value.split(',');
+    let width: f32 = parts.next()?.parse().ok()?;
+    let height: f32 = parts.next()?.parse().ok()?;
+    let maximized = parts.next() == Some("true");
+    (width >= 200.0 && height >= 200.0).then_some((width, height, maximized))
+}
+
+fn on_window_geometry(s: &mut State, geometry: rune::WindowGeometry, _tx: &mut Tx) -> bool {
+    if !geometry.has_output || geometry.physical_size.0 == 0 {
+        return false;
+    }
+    let scale = geometry.scale_factor.max(0.5) as f32;
+    let width = geometry.physical_size.0 as f32 / scale;
+    let height = geometry.physical_size.1 as f32 / scale;
+    let key = "window.geometry";
+    let snapshot = format!("{width:.0},{height:.0},{}", geometry.maximized);
+    let unchanged = Store::open(s.db_path.clone())
+        .ok()
+        .and_then(|store| store.ui_state(key).ok().flatten())
+        .map(|stored| stored == snapshot)
+        .unwrap_or(false);
+    if !unchanged {
+        persist_window_geometry(&s.db_path, width, height, geometry.maximized);
+    }
+    false
+}
+
 fn main() {
     negotiate_system_locale();
-    rune::run(AppSpec::<State> {
+    let restored = restore_window_geometry(&default_db_path());
+    let size = restored
+        .map(|(width, height, _)| (width, height))
+        .unwrap_or((1180.0, 760.0));
+    let maximized = restored.map(|(_, _, maximized)| maximized).unwrap_or(false);
+    let mut app = rune::App::new(AppSpec::<State> {
         scenes: &[("default", |_| {})],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("Studium", (1180.0, 760.0), State::default, view)
-    });
+        ..AppSpec::new("Studium", size, State::default, view)
+    })
+    .on_window_geometry(on_window_geometry);
+    if maximized {
+        app = app.maximized(true);
+    }
+    app.run();
 }
 
 #[cfg(test)]
@@ -17868,6 +17920,29 @@ print(json.dumps({"operations": ops}))
             "status names the plugin"
         );
         let _ = std::fs::remove_dir_all(plugin_dir);
+    }
+
+    #[test]
+    fn window_geometry_persists_and_restores() {
+        let (path, _) = isolated_test_state("window-geometry");
+        assert!(
+            restore_window_geometry(&path).is_none(),
+            "no initial geometry"
+        );
+        persist_window_geometry(&path, 1440.0, 900.0, false);
+        assert_eq!(restore_window_geometry(&path), Some((1440.0, 900.0, false)));
+        persist_window_geometry(&path, 1024.0, 768.0, true);
+        assert_eq!(
+            restore_window_geometry(&path),
+            Some((1024.0, 768.0, true)),
+            "updates overwrite with maximized state"
+        );
+        persist_window_geometry(&path, 0.0, 100.0, false);
+        assert_eq!(
+            restore_window_geometry(&path),
+            Some((1024.0, 768.0, true)),
+            "degenerate sizes are rejected"
+        );
     }
 
     #[test]
