@@ -18871,6 +18871,18 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 return true;
             }
         }
+        if let Key::Command('a') = event.key {
+            if event.mods.shift {
+                run_menu_command(s, tx, "view-advanced-search");
+                return true;
+            }
+        }
+        if let Key::Command('i') = event.key {
+            if event.mods.shift {
+                run_menu_command(s, tx, "file-import");
+                return true;
+            }
+        }
         if let Key::Command('z') = event.key {
             if event.mods.shift {
                 redo_last(s);
@@ -27097,6 +27109,38 @@ print(json.dumps({"section_items": [
             &creator.name,
             studium_core::CreatorName::Person { last, .. } if last == "Lovelace"
         ));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn command_shift_a_toggles_advanced_search() {
+        let (path, state) = isolated_test_state("shift-a-shortcut");
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        let mods = rune::Mods {
+            cmd: true,
+            shift: true,
+            ..Default::default()
+        };
+        rt.key(KeyEvent {
+            key: Key::Command('a'),
+            mods,
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.advanced_builder_open,
+            "cmd-shift-a opens the builder"
+        );
+        rt.key(KeyEvent {
+            key: Key::Command('a'),
+            mods,
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.state.advanced_builder_open,
+            "cmd-shift-a again closes the builder"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
