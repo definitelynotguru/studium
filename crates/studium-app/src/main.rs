@@ -3004,6 +3004,10 @@ fn item_matches_query(item: &Item, query: &str, note_texts: &BTreeMap<ItemId, St
         || note_texts
             .get(&item.id)
             .is_some_and(|text| text.to_lowercase().contains(query))
+        || item
+            .fields
+            .get("_fullText")
+            .is_some_and(|text| text.as_text().to_lowercase().contains(query))
 }
 
 fn create_collection_from_editor(s: &mut State) {
@@ -20191,6 +20195,44 @@ second"
     }
 
     #[test]
+    #[test]
+    fn library_search_matches_indexed_pdf_full_text() {
+        let library = studium_core::LibraryId::new();
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Memory consistency models")
+            .unwrap();
+        item.set_field(
+            "_fullText",
+            "sequential consistency weak ordering release".to_owned(),
+        )
+        .unwrap();
+        let hits = library_rows(
+            std::slice::from_ref(&item),
+            &[],
+            None,
+            "weak ordering",
+            &BTreeSet::new(),
+            None,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+        );
+        assert_eq!(hits.len(), 1, "full-text content matches the library query");
+        let misses = library_rows(
+            &[item],
+            &[],
+            None,
+            "nonexistent phrase",
+            &BTreeSet::new(),
+            None,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+        );
+        assert!(
+            misses.is_empty(),
+            "unrelated queries still exclude the item"
+        );
+    }
+
     fn library_rows_exclude_deleted_items() {
         let library = studium_core::LibraryId::new();
         let mut live = Item::new(library, ItemKind::JournalArticle);
