@@ -12778,7 +12778,7 @@ fn item_type_section(
                 .role("button")
                 .label(format!(
                     "Change item type (currently {})",
-                    item.kind.as_str()
+                    humanize_kind(&item.kind)
                 ))
                 .w_full()
                 .h(28.0)
@@ -12823,11 +12823,11 @@ fn item_type_section(
                         change_selected_item_kind(s, kind);
                         s.type_picker_open = false;
                     })
-                    .child(text(humanize_kind(&kind)).font(type_::LABEL).color(if selected {
-                        text_color
-                    } else {
-                        secondary
-                    })),
+                    .child(
+                        text(humanize_kind(&kind))
+                            .font(type_::LABEL)
+                            .color(if selected { text_color } else { secondary }),
+                    ),
             );
         }
         section = section.child(
@@ -27507,6 +27507,39 @@ print(json.dumps({"section_items": [
             .filter(|item| item.title() == "Memory safety" && !item.deleted)
             .count();
         assert_eq!(visible, 1, "only the primary remains visible");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn item_type_labels_render_humanized() {
+        assert_eq!(humanize_kind(&ItemKind::JournalArticle), "Journal Article");
+        assert_eq!(humanize_kind(&ItemKind::Document), "Document");
+        assert_eq!(humanize_kind(&ItemKind::TvBroadcast), "Tv Broadcast");
+        let (path, _) = isolated_test_state("humanized-type-labels");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Humanized labels").unwrap();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.type_picker_open = true;
+        let mut rt = Runtime::new(state, view, (1180.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(
+            rt.find_by_role("button", "Change item type (currently Journal Article)")
+                .is_ok(),
+            "humanized toggle label"
+        );
+        assert!(
+            rt.find_by_role("button", "Change item type to Journal Article")
+                .is_ok(),
+            "humanized option label"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
