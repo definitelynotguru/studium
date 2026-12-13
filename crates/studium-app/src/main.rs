@@ -421,6 +421,7 @@ struct PdfPaneState {
     continuous_loading_page: Option<u32>,
     scroll_synced_page: Option<u32>,
     error: Option<String>,
+    fit_mode: Option<bool>,
 }
 
 impl Default for PdfPaneState {
@@ -445,6 +446,7 @@ impl Default for PdfPaneState {
             continuous_loading_page: None,
             scroll_synced_page: None,
             error: None,
+            fit_mode: None,
         }
     }
 }
@@ -6884,6 +6886,10 @@ fn apply_reader_fit(s: &mut State, fit_page: bool) {
         return;
     };
     set_active_reader_zoom(s, zoom);
+    if let Some(reader) = s.reader.as_mut() {
+        reader.active_mut().fit_mode = Some(fit_page);
+    }
+    persist_reader_view_state(s);
 }
 
 fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
@@ -10043,6 +10049,7 @@ fn persist_reader_view_state(s: &State) {
         scroll_mode: reader.scroll_mode,
         last_ink_annotation_id,
         last_ink_epoch_ms,
+        fit_mode: reader.primary.fit_mode,
     };
     if let Ok(store) = Store::open(s.db_path.clone()) {
         let _ = store.upsert_reader_view_state(state);
@@ -14285,6 +14292,7 @@ fn open_pdf_attachment_reader(s: &mut State, attachment: &Attachment, fallback_p
         if let Ok(Some(saved)) = store.reader_view_state(attachment_item_id) {
             reader.primary.page = saved.page;
             reader.primary.zoom.set(saved.zoom.clamp(0.5, 4.0));
+            reader.primary.fit_mode = saved.fit_mode;
             reader.scroll_mode = saved.scroll_mode;
             if let (Some(ink_id), Some(epoch)) =
                 (saved.last_ink_annotation_id, saved.last_ink_epoch_ms)
@@ -14811,6 +14819,7 @@ fn set_active_reader_zoom(s: &mut State, zoom: f32) {
         }
     }
     let pane = reader.active_mut();
+    pane.fit_mode = None;
     pane.zoom.set(new_zoom);
     pane.scroll_synced_page = None;
     if continuous {
@@ -17237,6 +17246,38 @@ fn sync_thumbnail_strip(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
+    if let Some(fit_page) = s
+        .reader
+        .as_ref()
+        .and_then(|reader| reader.active().fit_mode)
+    {
+        if let Some(target) = s
+            .reader
+            .as_ref()
+            .and_then(|reader| reader_fit_zoom(reader, fit_page))
+        {
+            let current = s
+                .reader
+                .as_ref()
+                .map(|reader| reader.active().zoom.get())
+                .unwrap_or(0.0);
+            if (target - current).abs() > 0.005 {
+                let pane_kind = s.reader.as_ref().map(|reader| reader.active_pane);
+                if let Some(reader) = s.reader.as_mut() {
+                    reader.active_mut().zoom.set(target.clamp(0.5, 4.0));
+                    reader.active_mut().scroll_synced_page = None;
+                }
+                if let Some(pane_kind) = pane_kind {
+                    if s.reader.as_ref().map(|reader| reader.scroll_mode)
+                        == Some(ReaderScrollMode::Continuous)
+                    {
+                        request_continuous_fill(s);
+                    }
+                    request_pdf_page(s, pane_kind);
+                }
+            }
+        }
+    }
     let primary = s.primary_pdf_results.take();
     let secondary = s.secondary_pdf_results.take();
     let search = s.pdf_search_results.take();
@@ -21817,6 +21858,66 @@ second"
     }
 
     #[test]
+    fn fit_width_mode_persists_and_manual_zoom_clears_it() {
+        let (path, mut state) = isolated_test_state("fit-mode-persist");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Paper").unwrap();
+        let item_id = item.id;
+        let attachment_item_id = ItemId::new();
+        let mut attachment = Item::new(library, ItemKind::Attachment);
+        attachment.id = attachment_item_id;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+            store.upsert_item(&attachment).unwrap();
+        }
+        state.items = vec![item];
+        let mut reader = ReaderState::new(item_id, attachment_item_id, PathBuf::from("paper.pdf"));
+        reader.primary.page_count = 1;
+        reader.primary.page_width = 612.0;
+        reader.primary.page_height = 792.0;
+        reader.primary.loading = false;
+        reader.viewport_size.set([1000.0, 800.0]);
+        state.reader = Some(reader);
+
+        apply_reader_fit(&mut state, false);
+        assert_eq!(
+            state.reader.as_ref().unwrap().primary.fit_mode,
+            Some(false),
+            "fit-width mode active after fitting"
+        );
+        let store = Store::open(&path).unwrap();
+        let saved = store
+            .reader_view_state(attachment_item_id)
+            .unwrap()
+            .expect("view state persisted");
+        assert_eq!(
+            saved.fit_mode,
+            Some(false),
+            "fit mode persists to the store"
+        );
+        drop(store);
+
+        set_active_reader_zoom(&mut state, 2.0);
+        assert_eq!(
+            state.reader.as_ref().unwrap().primary.fit_mode,
+            None,
+            "manual zoom exits fit mode"
+        );
+        let store = Store::open(&path).unwrap();
+        let saved = store
+            .reader_view_state(attachment_item_id)
+            .unwrap()
+            .expect("view state persisted");
+        assert_eq!(saved.fit_mode, None, "cleared mode persists");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn fit_width_action_applies_measured_viewport_zoom() {
         let (path, mut state) = isolated_test_state("fit-zoom");
         let library = {
@@ -22121,6 +22222,7 @@ second"
                         scroll_mode: studium_core::ReaderScrollMode::Continuous,
                         last_ink_annotation_id: Some(ink_id),
                         last_ink_epoch_ms: Some(epoch),
+                        fit_mode: None,
                     })
                     .unwrap();
             }
@@ -28131,6 +28233,7 @@ print(json.dumps({"section_items": [
                     scroll_mode: studium_core::ReaderScrollMode::Paginated,
                     last_ink_annotation_id: None,
                     last_ink_epoch_ms: None,
+                    fit_mode: None,
                 })
                 .unwrap();
         }

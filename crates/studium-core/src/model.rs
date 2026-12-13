@@ -673,6 +673,9 @@ pub struct ReaderViewState {
     pub last_ink_annotation_id: Option<ItemId>,
     #[serde(default)]
     pub last_ink_epoch_ms: Option<i64>,
+    /// None = absolute zoom; Some(false) = fit-width, Some(true) = fit-page.
+    #[serde(default)]
+    pub fit_mode: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
