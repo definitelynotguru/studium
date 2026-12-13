@@ -3363,6 +3363,46 @@ fn collection_target_for_item(s: &State, item_id: ItemId) -> ItemId {
     item_id
 }
 
+fn drop_collection_on_collection(s: &mut State, dragged: CollectionId, target_index: usize) {
+    let Some(target) = s
+        .collections
+        .get(target_index)
+        .map(|collection| collection.id)
+    else {
+        return;
+    };
+    if dragged == target {
+        return;
+    }
+    let Some(dragged_index) = s
+        .collections
+        .iter()
+        .position(|collection| collection.id == dragged)
+    else {
+        return;
+    };
+    if s.collections[dragged_index].parent_id == Some(target) {
+        return;
+    }
+    if let Ok(mut store) = Store::open(s.db_path.clone()) {
+        if apply_undoable(
+            s,
+            &mut store,
+            studium_core::LibraryCommand::MoveCollection {
+                collection_id: dragged,
+                parent_id: Some(target),
+            },
+            "move collection",
+        ) {
+            s.collections[dragged_index].parent_id = Some(target);
+            reload_collection_state(s, &store);
+            s.status = "Collection moved".to_owned();
+        } else {
+            s.status = "Cannot nest a collection in itself or its descendants".to_owned();
+        }
+    }
+}
+
 fn drop_item_on_collection(s: &mut State, item_id: ItemId, collection_index: usize) {
     let Some(collection_id) = s
         .collections
@@ -5714,10 +5754,15 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     });
                     s.context_menu = None;
                 })
-                .accepts_payload(|_: &State, payload| payload.is::<ItemId>())
+                .drag_payload(collection.id)
+                .accepts_payload(|_: &State, payload| {
+                    payload.is::<ItemId>() || payload.is::<CollectionId>()
+                })
                 .on_payload_drop(move |s: &mut State, payload, _point, _| {
                     if let Some(item_id) = payload.downcast_ref::<ItemId>() {
                         drop_item_on_collection(s, *item_id, collection_index);
+                    } else if let Some(dragged) = payload.downcast_ref::<CollectionId>() {
+                        drop_collection_on_collection(s, *dragged, collection_index);
                     }
                 })
                 .child(
@@ -16663,6 +16708,10 @@ enum InverseCommand {
         item_id: ItemId,
         collection_id: CollectionId,
     },
+    MoveCollection {
+        collection_id: CollectionId,
+        parent_id: Option<CollectionId>,
+    },
     RemoveItemFromCollection {
         item_id: ItemId,
         collection_id: CollectionId,
@@ -16699,7 +16748,7 @@ impl InverseCommand {
             | Self::MoveItemToCollection { item_id, .. }
             | Self::RemoveItemFromCollection { item_id, .. }
             | Self::ReparentItem { item_id, .. } => Some(*item_id),
-            Self::RenameCollection { .. } => None,
+            Self::RenameCollection { .. } | Self::MoveCollection { .. } => None,
             Self::UpsertNote { note } => Some(note.item_id),
             Self::UpsertAnnotation { annotation } => Some(annotation.id),
             Self::RecreateAnnotation { item, .. } => Some(item.id),
@@ -16732,6 +16781,13 @@ impl InverseCommand {
             } => LibraryCommand::MoveItemToCollection {
                 item_id: *item_id,
                 collection_id: *collection_id,
+            },
+            Self::MoveCollection {
+                collection_id,
+                parent_id,
+            } => LibraryCommand::MoveCollection {
+                collection_id: *collection_id,
+                parent_id: *parent_id,
             },
             Self::RemoveItemFromCollection {
                 item_id,
@@ -16843,6 +16899,13 @@ fn invert_command(store: &Store, command: &LibraryCommand) -> Option<Vec<Inverse
             item_id: *item_id,
             collection_id: *collection_id,
         }]),
+        LibraryCommand::MoveCollection { collection_id, .. } => {
+            let parent_id = store.collection(*collection_id).ok()??.parent_id;
+            Some(vec![InverseCommand::MoveCollection {
+                collection_id: *collection_id,
+                parent_id,
+            }])
+        }
         LibraryCommand::RenameCollection { collection_id, .. } => {
             let name = store.collection(*collection_id).ok()??.name;
             Some(vec![InverseCommand::RenameCollection {
@@ -26024,6 +26087,69 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             let store = Store::open(&path).unwrap();
             let entries = store.feed_entries(feed_id).unwrap();
             assert!(entries.iter().all(|entry| entry.read), "bulk read persists");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn collections_drag_nest_with_cycle_rejection_and_undo() {
+        let (path, mut state) = isolated_test_state("collection-move");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let make_collection = |name: &str, parent_id| Collection {
+            id: studium_core::CollectionId::new(),
+            library_id: library,
+            parent_id,
+            name: name.into(),
+            item_ids: Default::default(),
+        };
+        let root = make_collection("Root", None);
+        let child = make_collection("Child", Some(root.id));
+        let outsider = make_collection("Outsider", None);
+        {
+            let mut store = Store::open(&path).unwrap();
+            for collection in [&root, &child, &outsider] {
+                store
+                    .apply(LibraryCommand::CreateCollection {
+                        collection: collection.clone(),
+                    })
+                    .unwrap();
+            }
+        }
+        state.collections = vec![root.clone(), child.clone(), outsider.clone()];
+
+        // drop outsider onto child: outsider becomes nested under child
+        let outsider_index = 2;
+        drop_collection_on_collection(&mut state, outsider.id, 1);
+        {
+            let store = Store::open(&path).unwrap();
+            let moved = store.collection(outsider.id).unwrap().unwrap();
+            assert_eq!(
+                moved.parent_id,
+                Some(child.id),
+                "drop nests the dragged collection"
+            );
+        }
+
+        // dropping root onto outsider (now its descendant) must be rejected
+        drop_collection_on_collection(&mut state, root.id, outsider_index);
+        {
+            let store = Store::open(&path).unwrap();
+            let unchanged = store.collection(root.id).unwrap().unwrap();
+            assert_eq!(unchanged.parent_id, None, "cycle moves are rejected");
+        }
+
+        // undo the first move restores the original parentless state
+        undo_last(&mut state);
+        {
+            let store = Store::open(&path).unwrap();
+            let restored = store.collection(outsider.id).unwrap().unwrap();
+            assert_eq!(
+                restored.parent_id, None,
+                "undo restores the original parent"
+            );
         }
         let _ = std::fs::remove_file(&path);
     }

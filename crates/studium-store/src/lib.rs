@@ -528,6 +528,13 @@ impl Store {
                 self.rename_collection(collection_id, &name)?;
                 Ok(LibraryEvent::CollectionUpdated { collection_id })
             }
+            LibraryCommand::MoveCollection {
+                collection_id,
+                parent_id,
+            } => {
+                self.move_collection(collection_id, parent_id)?;
+                Ok(LibraryEvent::CollectionUpdated { collection_id })
+            }
             LibraryCommand::DeleteCollection {
                 collection_id,
                 trash_items,
@@ -1292,6 +1299,54 @@ impl Store {
             }
         }
         Ok(items)
+    }
+
+    /// Re-parent a collection, rejecting moves into itself or its own descendants.
+    pub fn move_collection(
+        &mut self,
+        collection_id: CollectionId,
+        parent_id: Option<CollectionId>,
+    ) -> Result<()> {
+        if parent_id == Some(collection_id) {
+            return Err(studium_core::Error::invalid(
+                "collection",
+                "cannot nest a collection in itself",
+            )
+            .into());
+        }
+        if let Some(target) = parent_id {
+            let mut ancestor = Some(target);
+            while let Some(current) = ancestor {
+                if current == collection_id {
+                    return Err(studium_core::Error::invalid(
+                        "collection",
+                        "cannot nest a collection in its own descendant",
+                    )
+                    .into());
+                }
+                ancestor = self
+                    .conn
+                    .query_row(
+                        "SELECT parent_id FROM collections WHERE id = ?1",
+                        params![current.to_string()],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten()
+                    .and_then(|parent| CollectionId::parse(&parent).ok());
+            }
+        }
+        let changed = self.conn.execute(
+            "UPDATE collections SET parent_id = ?1, unsynced = 1 WHERE id = ?2",
+            params![
+                parent_id.map(|parent| parent.to_string()),
+                collection_id.to_string()
+            ],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::MissingCollection(collection_id.to_string()));
+        }
+        Ok(())
     }
 
     pub fn rename_collection(&mut self, collection_id: CollectionId, name: &str) -> Result<()> {

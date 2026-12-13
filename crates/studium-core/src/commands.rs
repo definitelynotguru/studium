@@ -57,6 +57,10 @@ pub enum LibraryCommand {
         collection_id: CollectionId,
         name: String,
     },
+    MoveCollection {
+        collection_id: CollectionId,
+        parent_id: Option<CollectionId>,
+    },
     DeleteCollection {
         collection_id: CollectionId,
         trash_items: bool,
