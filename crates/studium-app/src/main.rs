@@ -4598,6 +4598,18 @@ fn kind_badge(kind: &ItemKind) -> (&'static str, &'static str) {
     (PALETTE[index].0, PALETTE[index].1)
 }
 
+fn attachment_badge(content_type: &str, is_web: bool) -> (&'static str, &'static str) {
+    if is_web {
+        return ("#4a5560", "W");
+    }
+    match content_type {
+        "application/pdf" => ("#a53a5e", "P"),
+        "application/epub+zip" => ("#3a6ea5", "E"),
+        "text/html" => ("#5d4e8c", "S"),
+        _ => ("#555555", "F"),
+    }
+}
+
 /// The file an item row drags out to the OS: the attachment's own file for
 /// attachment rows, or the first file-backed child attachment for bibliographic rows.
 fn drag_out_file_for_item(s: &State, item_id: ItemId) -> Option<std::path::PathBuf> {
@@ -13796,6 +13808,18 @@ fn detail_pane(
                         .on_press(move |s: &mut State, tx: &mut Tx| {
                             open_attachment_row(s, tx, open_value.clone())
                         })
+                        .child({
+                            let (hex, letter) = attachment_badge(&attachment.content_type, is_web);
+                            let color = parse_hex_color(hex).unwrap_or(secondary);
+                            row()
+                                .key(format!("detail-attachment-badge-{index}"))
+                                .w(16.0)
+                                .h(16.0)
+                                .center()
+                                .radius(radius::SM)
+                                .fill(color.alpha(0.85))
+                                .child(text(letter).font(type_::LABEL).color(Color::WHITE))
+                        })
                         .child(
                             text(attachment.title.clone())
                                 .font(type_::LABEL)
@@ -13821,6 +13845,22 @@ fn detail_pane(
                             }),
                         ),
                 );
+            if is_web {
+                let snapshot_value = attachment.clone();
+                attachment_row = attachment_row.child(
+                    row()
+                        .key(format!("detail-attachment-snapshot-{index}"))
+                        .role("button")
+                        .label(format!("Save snapshot of {}", attachment.title))
+                        .h(20.0)
+                        .px(5.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(secondary.alpha(0.10))
+                        .child(text("Snap").font(type_::LABEL).color(secondary))
+                        .on_press(move |s: &mut State| snapshot_web_attachment(s, &snapshot_value)),
+                );
+            }
             if file_missing {
                 let relink_id = attachment.item_id;
                 let relink_path = attachment.path.clone();
@@ -15069,6 +15109,56 @@ fn open_attachment_row(s: &mut State, tx: &mut Tx, attachment: Attachment) {
         match tx.open_path(&attachment.path) {
             Ok(()) => s.status = format!("Opening {label} with the system"),
             Err(error) => s.status = format!("Could not open {label}: {error}"),
+        }
+    }
+}
+
+fn snapshot_web_attachment(s: &mut State, attachment: &Attachment) {
+    let Some(parent_id) = attachment.parent_item_id else {
+        s.status = "Only child attachments can be snapshotted".to_owned();
+        return;
+    };
+    let url = attachment.path.clone();
+    s.status = format!("Saving snapshot of {url}…");
+    let result = studium_import::fetch_webpage(&url);
+    let Ok((html, _meta)) = result else {
+        s.status = format!("Could not fetch {url}");
+        return;
+    };
+    let files_dir = s
+        .db_path
+        .parent()
+        .map(|parent| parent.join("files"))
+        .unwrap_or_else(|| std::path::PathBuf::from("files"));
+    let snapshot_path = files_dir.join(format!("snapshot-{}.html", uuid::Uuid::now_v7()));
+    if std::fs::create_dir_all(&files_dir)
+        .and_then(|_| std::fs::write(&snapshot_path, &html))
+        .is_err()
+    {
+        s.status = "Could not write the snapshot file".to_owned();
+        return;
+    }
+    let Ok(mut store) = Store::open(s.db_path.clone()) else {
+        s.status = "Could not open library".to_owned();
+        return;
+    };
+    let Ok(Some(parent)) = store.item(parent_id) else {
+        s.status = "Could not load the parent item".to_owned();
+        return;
+    };
+    let title = format!("Snapshot of {}", attachment.title);
+    match studium_import::persist_snapshot_attachment(&mut store, &parent, &snapshot_path, &title) {
+        Ok((snapshot_item, _snapshot)) => {
+            s.child_links.push(ChildItemLink {
+                parent_item_id: parent_id,
+                child_item_id: snapshot_item.id,
+                kind: studium_core::ChildItemKind::Attachment,
+            });
+            s.items.push(snapshot_item);
+            s.status = format!("Saved snapshot of {}", attachment.title);
+        }
+        Err(_) => {
+            s.status = "Could not save the snapshot".to_owned();
         }
     }
 }
@@ -29299,6 +29389,59 @@ print(json.dumps({"section_items": [
         assert!(rt.find("sort-date").is_some());
         assert!(rt.find("sort-publication").is_some());
     }
+    #[test]
+    fn web_attachment_rows_render_type_badge_and_snapshot_action() {
+        let (path, _) = isolated_test_state("attachment-web");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut parent = Item::new(library, ItemKind::Webpage);
+        parent.set_field("title", "Example page").unwrap();
+        let attachment_item = Item::new(library, ItemKind::Attachment);
+        let attachment = Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: attachment_item.id,
+            parent_item_id: Some(parent.id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "text/html".into(),
+            path: "https://example.com/article".into(),
+            content_hash: None,
+            title: "example.com".into(),
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store
+                .apply(studium_core::LibraryCommand::CreateAttachment {
+                    parent_item: parent.clone(),
+                    attachment_item: attachment_item.clone(),
+                    attachment: attachment.clone(),
+                })
+                .unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.selected = state
+            .items
+            .iter()
+            .position(|item| item.id == parent.id)
+            .unwrap();
+        let mut rt = Runtime::new(state, view, (1180.0, 1400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(
+            rt.find("detail-attachment-badge-0").is_some(),
+            "type-specific badge renders"
+        );
+        assert!(
+            rt.find("detail-attachment-snapshot-0").is_some(),
+            "web rows offer snapshot conversion"
+        );
+        assert_eq!(attachment_badge("text/html", true).1, "W");
+        assert_eq!(attachment_badge("application/pdf", false).1, "P");
+        assert_eq!(attachment_badge("application/epub+zip", false).1, "E");
+        assert_eq!(attachment_badge("text/html", false).1, "S");
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn attachment_rows_open_pdf_with_saved_position_from_active_database() {
         let (path, _) = isolated_test_state("attachment-open");
