@@ -8471,10 +8471,12 @@ fn set_annotation_color_one(s: &mut State, annotation_id: ItemId, color: &'stati
         return;
     };
     if let Ok(mut store) = Store::open(s.db_path.clone()) {
-        if store
-            .apply(studium_core::LibraryCommand::UpsertAnnotation { annotation })
-            .is_err()
-        {
+        if !apply_undoable(
+            s,
+            &mut store,
+            studium_core::LibraryCommand::UpsertAnnotation { annotation },
+            "annotation edit",
+        ) {
             return;
         }
     } else {
@@ -8536,9 +8538,14 @@ fn persist_annotation_comment(s: &mut State, annotation_id: ItemId) {
     }
     if let Ok(mut store) = Store::open(s.db_path.clone()) {
         for annotation in changed.values() {
-            let _ = store.apply(studium_core::LibraryCommand::UpsertAnnotation {
-                annotation: annotation.clone(),
-            });
+            apply_undoable(
+                s,
+                &mut store,
+                studium_core::LibraryCommand::UpsertAnnotation {
+                    annotation: annotation.clone(),
+                },
+                "annotation edit",
+            );
         }
     }
 }
@@ -8579,9 +8586,14 @@ fn persist_annotation_text(s: &mut State, annotation_id: ItemId) {
     }
     if let Ok(mut store) = Store::open(s.db_path.clone()) {
         for annotation in changed.values() {
-            let _ = store.apply(studium_core::LibraryCommand::UpsertAnnotation {
-                annotation: annotation.clone(),
-            });
+            apply_undoable(
+                s,
+                &mut store,
+                studium_core::LibraryCommand::UpsertAnnotation {
+                    annotation: annotation.clone(),
+                },
+                "annotation edit",
+            );
         }
     }
 }
@@ -8599,17 +8611,20 @@ fn annotation_action_targets(s: &State, annotation_id: ItemId) -> Vec<ItemId> {
 fn delete_reader_annotation(s: &mut State, annotation_id: ItemId) {
     let targets = annotation_action_targets(s, annotation_id);
     let mut deleted = 0usize;
+    let mut inverses = Vec::new();
     for target in targets {
         let Ok(mut store) = Store::open(s.db_path.clone()) else {
             return;
         };
-        if store
-            .apply(studium_core::LibraryCommand::DeleteAnnotation {
-                annotation_item_id: target,
-            })
-            .is_err()
-        {
+        let command = studium_core::LibraryCommand::DeleteAnnotation {
+            annotation_item_id: target,
+        };
+        let inversion = invert_command(&store, &command);
+        if store.apply(command).is_err() {
             continue;
+        }
+        if let Some(mut inversion) = inversion {
+            inverses.append(&mut inversion);
         }
         deleted += 1;
         if let Some(reader) = s.reader.as_mut() {
@@ -8627,6 +8642,17 @@ fn delete_reader_annotation(s: &mut State, annotation_id: ItemId) {
         s.annotation_comments.remove(&target);
         s.annotation_texts.remove(&target);
         s.annotation_selection.remove(&target);
+    }
+    if deleted > 0 {
+        s.undo_stack.push(UndoEntry {
+            label: if deleted == 1 {
+                "annotation deletion".to_owned()
+            } else {
+                format!("deleting {deleted} annotations")
+            },
+            inverses,
+        });
+        s.redo_stack.clear();
     }
     if deleted > 1 {
         s.status = format!("Deleted {deleted} annotations");
@@ -15250,10 +15276,12 @@ fn persist_repositioned_annotation(s: &mut State, annotation_id: ItemId, label: 
         return;
     };
     if let Ok(mut store) = Store::open(s.db_path.clone()) {
-        if store
-            .apply(studium_core::LibraryCommand::UpsertAnnotation { annotation })
-            .is_ok()
-        {
+        if apply_undoable(
+            s,
+            &mut store,
+            studium_core::LibraryCommand::UpsertAnnotation { annotation },
+            "annotation edit",
+        ) {
             s.status = label.to_owned();
         }
     }
@@ -16381,6 +16409,16 @@ enum InverseCommand {
         collection_id: CollectionId,
         name: String,
     },
+    UpsertNote {
+        note: Note,
+    },
+    UpsertAnnotation {
+        annotation: Annotation,
+    },
+    RecreateAnnotation {
+        item: Item,
+        annotation: Annotation,
+    },
 }
 
 impl InverseCommand {
@@ -16396,6 +16434,9 @@ impl InverseCommand {
             | Self::RemoveItemFromCollection { item_id, .. }
             | Self::ReparentItem { item_id, .. } => Some(*item_id),
             Self::RenameCollection { .. } => None,
+            Self::UpsertNote { note } => Some(note.item_id),
+            Self::UpsertAnnotation { annotation } => Some(annotation.id),
+            Self::RecreateAnnotation { item, .. } => Some(item.id),
         }
     }
 
@@ -16439,6 +16480,14 @@ impl InverseCommand {
             } => LibraryCommand::RenameCollection {
                 collection_id: *collection_id,
                 name: name.clone(),
+            },
+            Self::UpsertNote { note } => LibraryCommand::UpsertNote { note: note.clone() },
+            Self::UpsertAnnotation { annotation } => LibraryCommand::UpsertAnnotation {
+                annotation: annotation.clone(),
+            },
+            Self::RecreateAnnotation { item, annotation } => LibraryCommand::CreateAnnotation {
+                item: item.clone(),
+                annotation: annotation.clone(),
             },
             Self::ReparentItem {
                 item_id,
@@ -16535,6 +16584,26 @@ fn invert_command(store: &Store, command: &LibraryCommand) -> Option<Vec<Inverse
                 name,
             }])
         }
+        LibraryCommand::UpsertNote { note } => {
+            let current = store.note_by_item_id(note.item_id).ok()??;
+            Some(vec![InverseCommand::UpsertNote { note: current }])
+        }
+        LibraryCommand::UpsertAnnotation { annotation } => {
+            let current = store.annotation(annotation.id).ok()??;
+            Some(vec![InverseCommand::UpsertAnnotation {
+                annotation: current,
+            }])
+        }
+        LibraryCommand::DeleteAnnotation {
+            annotation_item_id, ..
+        } => {
+            let current = store.annotation(*annotation_item_id).ok()??;
+            let item = store.item(*annotation_item_id).ok()??;
+            Some(vec![InverseCommand::RecreateAnnotation {
+                item,
+                annotation: current,
+            }])
+        }
         _ => None,
     }
 }
@@ -16585,6 +16654,34 @@ fn reload_collection_state(s: &mut State, store: &Store) {
     }
 }
 
+fn reload_reader_annotations_from_store(s: &mut State) {
+    let Some(attachment_item_id) = s.reader.as_ref().map(|reader| reader.attachment_item_id) else {
+        return;
+    };
+    let Some(store) = open_store(s) else {
+        return;
+    };
+    let annotations = store
+        .annotations_for_attachment(attachment_item_id)
+        .unwrap_or_default();
+    let db_path = s.db_path.clone();
+    let Some(reader) = s.reader.as_mut() else {
+        return;
+    };
+    reader.document_annotations = annotations.clone();
+    for pane_kind in [ReaderPane::Primary, ReaderPane::Secondary] {
+        if pane_kind == ReaderPane::Secondary && reader.secondary.is_none() {
+            continue;
+        }
+        let pane = reader.pane_mut(pane_kind);
+        pane.annotations =
+            load_page_annotation_models(db_path.clone(), attachment_item_id, pane.page);
+        let (highlights, underlines) = annotation_visuals(&pane.annotations);
+        pane.highlights = highlights;
+        pane.underline_rects = underlines;
+    }
+}
+
 fn run_undo_entry(s: &mut State, entry: UndoEntry, redo: bool) {
     let Some(mut store) = open_store(s) else {
         s.status = "Could not open library".to_owned();
@@ -16612,6 +16709,7 @@ fn run_undo_entry(s: &mut State, entry: UndoEntry, redo: bool) {
     if collections_dirty {
         reload_collection_state(s, &store);
     }
+    reload_reader_annotations_from_store(s);
     s.refresh_graph_context();
     let entry_label = entry.label.clone();
     if redo {
@@ -24713,6 +24811,131 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             Some("true"),
             "converted discoveries carry retraction state"
         );
+    }
+
+    #[test]
+    fn undo_and_redo_reverse_note_text_and_annotation_edits() {
+        let (path, mut state) = isolated_test_state("undo-notes");
+        let library = studium_core::LibraryId::new();
+        let parent = Item::new(library, ItemKind::JournalArticle);
+        let note_item = Item::new(library, ItemKind::Note);
+        let note = Note {
+            id: studium_core::NoteId::new(),
+            item_id: note_item.id,
+            parent_item_id: Some(parent.id),
+            title: "undo target".into(),
+            html: "<p>original</p>".into(),
+            plain_text: "original".into(),
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&parent).unwrap();
+            store
+                .apply(LibraryCommand::CreateNote {
+                    item: note_item.clone(),
+                    note: note.clone(),
+                })
+                .unwrap();
+        }
+        state.items = vec![parent.clone(), note_item.clone()];
+        {
+            let mut store = Store::open(&path).unwrap();
+            let edited = Note {
+                html: "<p>edited</p>".into(),
+                plain_text: "edited".into(),
+                ..note.clone()
+            };
+            assert!(apply_undoable(
+                &mut state,
+                &mut store,
+                LibraryCommand::UpsertNote { note: edited },
+                "Edit note"
+            ));
+        }
+        undo_last(&mut state);
+        {
+            let store = Store::open(&path).unwrap();
+            let current = store.note_by_item_id(note_item.id).unwrap().unwrap();
+            assert_eq!(current.plain_text, "original", "undo restores note text");
+        }
+        redo_last(&mut state);
+        {
+            let store = Store::open(&path).unwrap();
+            let current = store.note_by_item_id(note_item.id).unwrap().unwrap();
+            assert_eq!(current.plain_text, "edited", "redo reapplies the edit");
+        }
+
+        // annotation update + delete undo
+        let attachment_item = Item::new(library, ItemKind::Attachment);
+        let backing = Item::new(library, ItemKind::Annotation);
+        let annotation = studium_core::Annotation {
+            id: backing.id,
+            attachment_item_id: attachment_item.id,
+            kind: studium_core::AnnotationKind::Highlight,
+            page_label: "1".into(),
+            sort_index: "00001".into(),
+            position: serde_json::json!({"type": "text", "rects": [[0.0, 0.0, 1.0, 1.0]]}),
+            text: Some("quoted".into()),
+            comment: None,
+            color: "#ffd400".into(),
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&attachment_item).unwrap();
+            store
+                .apply(LibraryCommand::CreateAnnotation {
+                    item: backing.clone(),
+                    annotation: annotation.clone(),
+                })
+                .unwrap();
+        }
+        {
+            let mut store = Store::open(&path).unwrap();
+            let recolored = studium_core::Annotation {
+                comment: Some("a comment".into()),
+                ..annotation.clone()
+            };
+            assert!(apply_undoable(
+                &mut state,
+                &mut store,
+                LibraryCommand::UpsertAnnotation {
+                    annotation: recolored
+                },
+                "Edit annotation"
+            ));
+        }
+        undo_last(&mut state);
+        {
+            let store = Store::open(&path).unwrap();
+            let current = store.annotation(backing.id).unwrap().unwrap();
+            assert_eq!(current.comment, None, "undo clears the added comment");
+        }
+        {
+            let mut store = Store::open(&path).unwrap();
+            assert!(apply_undoable(
+                &mut state,
+                &mut store,
+                LibraryCommand::DeleteAnnotation {
+                    annotation_item_id: backing.id,
+                },
+                "Delete annotation"
+            ));
+        }
+        {
+            let store = Store::open(&path).unwrap();
+            assert!(
+                store.annotation(backing.id).unwrap().is_none(),
+                "annotation deleted"
+            );
+        }
+        undo_last(&mut state);
+        {
+            let store = Store::open(&path).unwrap();
+            let restored = store.annotation(backing.id).unwrap();
+            assert!(restored.is_some(), "undo recreates the annotation");
+            assert_eq!(restored.unwrap().text.as_deref(), Some("quoted"));
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

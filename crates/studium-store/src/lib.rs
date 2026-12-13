@@ -2310,6 +2310,71 @@ impl Store {
         Ok(None)
     }
 
+    pub fn annotation(&self, item_id: ItemId) -> Result<Option<Annotation>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT item_id, attachment_item_id, kind, page_label, sort_index, position_json, text, comment, color
+             FROM annotations WHERE item_id = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![item_id.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, String>(8)?,
+            ))
+        })?;
+        let Some(row) = rows.next() else {
+            return Ok(None);
+        };
+        let (id, attachment_id, kind, page_label, sort_index, position_json, text, comment, color) =
+            row?;
+        Ok(Some(Annotation {
+            id: ItemId::parse(&id)?,
+            attachment_item_id: ItemId::parse(&attachment_id)?,
+            kind: parse_annotation_kind(&kind)
+                .ok_or_else(|| StoreError::InvalidEnum(kind.clone()))?,
+            page_label,
+            sort_index,
+            position: serde_json::from_str(&position_json)?,
+            text,
+            comment,
+            color,
+        }))
+    }
+
+    pub fn note_by_item_id(&self, item_id: ItemId) -> Result<Option<Note>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, item_id, parent_item_id, title, html, plain_text FROM notes WHERE item_id = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![item_id.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })?;
+        let Some(row) = rows.next() else {
+            return Ok(None);
+        };
+        let (id, note_item_id, parent_item_id, title, html, plain_text) = row?;
+        Ok(Some(Note {
+            id: studium_core::NoteId::parse(&id)?,
+            item_id: ItemId::parse(&note_item_id)?,
+            parent_item_id: parent_item_id.map(|id| ItemId::parse(&id)).transpose()?,
+            title,
+            html,
+            plain_text,
+        }))
+    }
+
     pub fn annotations_for_attachment(
         &self,
         attachment_item_id: ItemId,
