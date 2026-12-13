@@ -12918,32 +12918,7 @@ fn tag_editor_section(
     section
 }
 
-fn add_related_item_from_editor(s: &mut State) {
-    let query = s.related_item_input.text.trim().to_lowercase();
-    if query.is_empty() {
-        s.status = "Enter a related item title".to_owned();
-        return;
-    }
-    let Some(source) = s.items.get(s.selected).map(|item| item.id) else {
-        return;
-    };
-    let Some(target) = s
-        .items
-        .iter()
-        .filter(|item| {
-            item.id != source
-                && !item.deleted
-                && !matches!(
-                    item.kind,
-                    ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
-                )
-        })
-        .find(|item| item.title().to_lowercase().contains(&query))
-        .map(|item| item.id)
-    else {
-        s.status = format!("No library item matches '{query}'");
-        return;
-    };
+fn add_related_edge(s: &mut State, source: ItemId, target: ItemId) {
     let edge = GraphEdge {
         source,
         target,
@@ -12981,6 +12956,35 @@ fn add_related_item_from_editor(s: &mut State) {
     s.related_item_input = TextEdit::default();
     s.refresh_graph_context();
     s.status = "Added related item".to_owned();
+}
+
+fn add_related_item_from_editor(s: &mut State) {
+    let query = s.related_item_input.text.trim().to_lowercase();
+    if query.is_empty() {
+        s.status = "Enter a related item title".to_owned();
+        return;
+    }
+    let Some(source) = s.items.get(s.selected).map(|item| item.id) else {
+        return;
+    };
+    let Some(target) = s
+        .items
+        .iter()
+        .filter(|item| {
+            item.id != source
+                && !item.deleted
+                && !matches!(
+                    item.kind,
+                    ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+                )
+        })
+        .find(|item| item.title().to_lowercase().contains(&query))
+        .map(|item| item.id)
+    else {
+        s.status = format!("No library item matches '{query}'");
+        return;
+    };
+    add_related_edge(s, source, target);
 }
 
 fn move_detail_note(s: &mut State, note_item_id: ItemId, delta: i32) {
@@ -13785,6 +13789,52 @@ fn detail_pane(
                         .child(text(tr("Add")).font(type_::LABEL).color(text_color)),
                 ),
         );
+    let related_query = state.related_item_input.text.trim().to_lowercase();
+    if !related_query.is_empty() {
+        if let Some(source) = state.items.get(state.selected).map(|item| item.id) {
+            let mut matches = state
+                .items
+                .iter()
+                .filter(|item| {
+                    item.id != source
+                        && !item.deleted
+                        && !state.related_items.contains(&item.id)
+                        && !matches!(
+                            item.kind,
+                            ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+                        )
+                        && item.title().to_lowercase().contains(&related_query)
+                })
+                .take(5)
+                .collect::<Vec<_>>();
+            matches.sort_by_key(|item| item.title().to_lowercase());
+            for (suggestion_index, item) in matches.into_iter().enumerate() {
+                let target = item.id;
+                related = related.child(
+                    row()
+                        .key(format!("related-suggestion-{suggestion_index}"))
+                        .role("button")
+                        .label(format!("Relate to {}", item.title()))
+                        .w_full()
+                        .h(22.0)
+                        .px(6.0)
+                        .center_y()
+                        .radius(radius::SM)
+                        .fill(secondary.alpha(0.08))
+                        .child(
+                            text(item.title())
+                                .font(type_::LABEL)
+                                .color(text_color)
+                                .grow(1.0)
+                                .truncate(),
+                        )
+                        .on_press(move |s: &mut State| {
+                            add_related_edge(s, source, target);
+                        }),
+                );
+            }
+        }
+    }
     if state.related_items.is_empty() {
         related = related.child(
             text(tr("No user-related items"))
@@ -29565,6 +29615,58 @@ print(json.dumps({"section_items": [
         assert_eq!(attachment_badge("application/pdf", false).1, "P");
         assert_eq!(attachment_badge("application/epub+zip", false).1, "E");
         assert_eq!(attachment_badge("text/html", false).1, "S");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn related_picker_suggests_and_links_matching_items() {
+        let (path, _) = isolated_test_state("related-picker");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut source = Item::new(library, ItemKind::JournalArticle);
+        source.set_field("title", "Memory consistency").unwrap();
+        let mut target = Item::new(library, ItemKind::JournalArticle);
+        target
+            .set_field("title", "Memory ordering in practice")
+            .unwrap();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&source).unwrap();
+            store.upsert_item(&target).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.selected = state
+            .items
+            .iter()
+            .position(|item| item.id == source.id)
+            .unwrap();
+        let target_id = target.id;
+        let mut rt = Runtime::new(state, view, (1180.0, 1400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(
+            rt.find("related-suggestion-0").is_none(),
+            "empty query shows no suggestions"
+        );
+        rt.update(|s, _| {
+            s.related_item_input = TextEdit::new("ordering".to_owned());
+        });
+        rt.frame(1.0 / 60.0);
+        let suggestion = rt
+            .find("related-suggestion-0")
+            .expect("matching item suggested");
+        rt.pointer_down(suggestion.0, suggestion.1);
+        rt.pointer_up(suggestion.0, suggestion.1);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.related_items.contains(&target_id),
+            "clicking the suggestion links the items"
+        );
+        assert!(
+            rt.state.related_item_input.text.is_empty(),
+            "input clears after linking"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
