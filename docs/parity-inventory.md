@@ -83,7 +83,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | --- | --- | --- |
 | Import file | Copies, links or embeds files according to user choice and attachment type | inventory |
 | Rename files | Metadata-driven naming templates apply predictably and reversibly | inventory |
-| Locate files | Missing local attachment files show a red Missing state in the details pane and report the absent path instead of opening; move detection and externally-changed reindexing remain inventory | partial |
+| Locate files | Missing local attachment files show a red Missing state in the details pane and report the absent path instead of opening; missing attachments offer one-click relinking that searches nearby trees for the same filename and updates the stored path; externally-changed reindexing remains inventory | partial |
 | Snapshots | Web snapshots preserve single-file content and reader behavior | inventory |
 | File hashing | Content hashes identify duplication and cache invalidation | inventory |
 | Storage sync | Future sync state is explicit and recoverable rather than a set of hidden flags | inventory |

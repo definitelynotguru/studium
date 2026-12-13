@@ -12685,6 +12685,29 @@ fn detail_pane(
                             }),
                         ),
                 );
+            if file_missing {
+                let relink_id = attachment.item_id;
+                let relink_path = attachment.path.clone();
+                attachment_row = attachment_row.child(
+                    row()
+                        .key(format!("detail-attachment-relink-{index}"))
+                        .role("button")
+                        .label(format!("Relink attachment {}", attachment.title))
+                        .w(52.0)
+                        .h_full()
+                        .center()
+                        .radius(radius::SM)
+                        .fill(Color::srgb(0x7f1d1d).alpha(0.12))
+                        .on_press(move |s: &mut State, _tx: &mut Tx| {
+                            relink_attachment(s, relink_id, relink_path.clone())
+                        })
+                        .child(
+                            text("Relink")
+                                .font(type_::LABEL)
+                                .color(Color::srgb(0x7f1d1d)),
+                        ),
+                );
+            }
             if !is_web {
                 attachment_row = attachment_row.child(
                     row()
@@ -13496,6 +13519,63 @@ fn open_selected_reader(s: &mut State) {
         return;
     }
     s.status = "The selected item has no readable attachment".to_owned();
+}
+
+fn find_moved_attachment(
+    original_path: &str,
+    db_path: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let original = std::path::Path::new(original_path);
+    let file_name = original.file_name()?;
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(parent) = original.parent() {
+        roots.push(parent.to_path_buf());
+    }
+    if let Some(db_dir) = db_path.parent() {
+        roots.push(db_dir.to_path_buf());
+    }
+    for root in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        let mut stack = vec![root];
+        let mut visited = 0usize;
+        while let Some(dir) = stack.pop() {
+            if visited > 10_000 {
+                break;
+            }
+            visited += 1;
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if entry.file_name() != "target"
+                        && !entry.file_name().to_string_lossy().starts_with('.')
+                    {
+                        stack.push(path);
+                    }
+                } else if path.file_name() == Some(file_name) && path.is_file() {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn relink_attachment(s: &mut State, item_id: ItemId, original_path: String) {
+    let Some(found) = find_moved_attachment(&original_path, &s.db_path) else {
+        s.status = "No file with the same name found nearby".to_owned();
+        return;
+    };
+    let path_string = found.to_string_lossy().to_string();
+    if let Ok(store) = Store::open(s.db_path.clone()) {
+        if store.update_attachment_path(item_id, &path_string).is_ok() {
+            s.status = format!("Relinked attachment to {}", path_string);
+        }
+    }
 }
 
 fn open_attachment_row(s: &mut State, tx: &mut Tx, attachment: Attachment) {
@@ -25737,6 +25817,35 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             assert!(entries.iter().all(|entry| entry.read), "bulk read persists");
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn moved_attachment_relinks_by_filename_search() {
+        let root = std::env::temp_dir().join(format!("relink-{}", ItemId::new()));
+        let original_dir = root.join("original");
+        let moved_dir = root.join("elsewhere/nested");
+        std::fs::create_dir_all(&original_dir).unwrap();
+        std::fs::create_dir_all(&moved_dir).unwrap();
+        let original = original_dir.join("paper.pdf");
+        std::fs::write(&original, b"pdf").unwrap();
+        let target = moved_dir.join("paper.pdf");
+        std::fs::rename(&original, &target).unwrap();
+        std::fs::remove_dir(&original_dir).unwrap();
+        let db_path = root.join("library.db");
+        let found = find_moved_attachment(original.to_str().unwrap(), &db_path);
+        assert_eq!(
+            found,
+            Some(target),
+            "same-name file relinks from the db tree"
+        );
+        assert!(
+            find_moved_attachment(
+                root.join("original/never-existed.pdf").to_str().unwrap(),
+                &db_path
+            )
+            .is_none()
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
