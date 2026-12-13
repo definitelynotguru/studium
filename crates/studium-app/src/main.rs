@@ -2036,6 +2036,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("app-shell")
         .w_full()
         .h_full()
+        .fill(tok::theme(effective_dark(s, cx)).bg)
         .child(menu_bar(s, effective_dark(s, cx)))
         .child(tab_strip(s, effective_dark(s, cx)))
         .child(
