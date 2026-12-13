@@ -24,7 +24,7 @@ pub enum CitationError {
 
 /// Format one or more items as bibliography entries with an embedded CSL style.
 pub fn format_bibliography(items: &[&Item], style_name: &str) -> Result<Vec<String>> {
-    let rendered = render_items(items, style_name)?;
+    let rendered = render_items(items, style_name, None)?;
     let Some(bibliography) = rendered.bibliography else {
         return Ok(Vec::new());
     };
@@ -41,7 +41,15 @@ pub fn format_bibliography(items: &[&Item], style_name: &str) -> Result<Vec<Stri
 
 /// Format in-text citations with an embedded CSL style.
 pub fn format_citations(items: &[&Item], style_name: &str) -> Result<Vec<String>> {
-    let rendered = render_items(items, style_name)?;
+    format_citations_with_locator(items, style_name, None)
+}
+
+pub fn format_citations_with_locator(
+    items: &[&Item],
+    style_name: &str,
+    locator: Option<&str>,
+) -> Result<Vec<String>> {
+    let rendered = render_items(items, style_name, locator)?;
     let mut output = Vec::new();
     for citation in rendered.citations {
         let mut text = String::new();
@@ -54,7 +62,11 @@ pub fn format_citations(items: &[&Item], style_name: &str) -> Result<Vec<String>
     Ok(output)
 }
 
-fn render_items(items: &[&Item], style_name: &str) -> Result<hayagriva::Rendered> {
+fn render_items(
+    items: &[&Item],
+    style_name: &str,
+    locator: Option<&str>,
+) -> Result<hayagriva::Rendered> {
     let archived = archive::ArchivedStyle::by_name(style_name)
         .ok_or_else(|| CitationError::UnknownStyle(style_name.to_owned()))?;
     let style = archived.get();
@@ -71,7 +83,12 @@ fn render_items(items: &[&Item], style_name: &str) -> Result<hayagriva::Rendered
         driver.citation(CitationRequest::new(
             vec![CitationItem::new(
                 entry,
-                None,
+                locator.map(|value| {
+                    hayagriva::SpecificLocator(
+                        hayagriva::citationberg::taxonomy::Locator::Page,
+                        hayagriva::LocatorPayload::Str(value),
+                    )
+                }),
                 Some(LocaleCode::en_us()),
                 false,
                 None,
@@ -239,5 +256,10 @@ mod tests {
         assert_eq!(citations.len(), 1);
         assert!(citations[0].contains("Lovelace"), "{}", citations[0]);
         assert!(citations[0].contains("2024"), "{}", citations[0]);
+
+        let located = format_citations_with_locator(&[&item], "apa", Some("42")).unwrap();
+        assert!(located[0].contains("42"), "{}", located[0]);
+        let unlocated = format_citations_with_locator(&[&item], "apa", None).unwrap();
+        assert!(!unlocated[0].contains("42"), "{}", unlocated[0]);
     }
 }

@@ -12448,7 +12448,13 @@ fn copy_selected_citation(s: &mut State, tx: &mut Tx, bibliography: bool) {
     let formatted = if bibliography {
         format_bibliography(&[item], &citation_style(s)).map(|entries| entries.join("\n"))
     } else {
-        format_citations(&[item], &citation_style(s)).map(|citations| citations.join("; "))
+        let locator = s
+            .reader
+            .as_ref()
+            .filter(|reader| reader.item_id == item.id)
+            .map(|reader| (reader.primary.page + 1).to_string());
+        studium_cite::format_citations_with_locator(&[item], &citation_style(s), locator.as_deref())
+            .map(|citations| citations.join("; "))
     };
     let (text, fallback) = match formatted {
         Ok(text) if !text.trim().is_empty() => (text, false),
