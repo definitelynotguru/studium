@@ -24,3 +24,4 @@ An upstream issue should contain:
 5. actual behavior
 6. performance or memory measurements when relevant
 7. whether the issue blocks parity, performance, accessibility or packaging
+| filed | Overlay z-order | `positioned_text` glyph content paints over later overlay UI (opaque dropdown menus) while normal text and library rows in identical scroll machinery composite correctly; library list uses same virtual scroll without issues, EPUB flowing text unaffected — escape is specific to positioned_text | Reader dropdown menus (View-menu zoom entries) render with page glyphs bleeding through the opaque fill, entries stay interactive but readability suffers | live-verified in the running app at 0412f65: menu overlay is final root child with opaque fill, correct over library and EPUB, bleeding over positioned_text pages at large zoom | none; cosmetic, menus remain usable | [anomalyco/rune#6858](https://github.com/anomalyco/rune/issues/6858) |
