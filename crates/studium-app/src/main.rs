@@ -343,6 +343,9 @@ struct State {
     type_picker_open: bool,
     advanced_join_any: bool,
     advanced_clauses: Vec<AdvancedClauseEditor>,
+    /// Which clause's picker dropdown is open, and whether it is the operator picker
+    /// (false = field picker).
+    advanced_picker_open: Option<(usize, bool)>,
     duplicate_field_choices: BTreeMap<(ItemId, ItemId, String), bool>,
 }
 
@@ -946,6 +949,7 @@ impl State {
             type_picker_open: false,
             advanced_join_any: false,
             advanced_clauses: vec![AdvancedClauseEditor::default()],
+            advanced_picker_open: None,
             duplicate_field_choices: BTreeMap::new(),
             context_menu: None,
             collection_menu: None,
@@ -4168,7 +4172,12 @@ fn advanced_search_panel(
                         .radius(radius::SM)
                         .fill(Color::TRANSPARENT)
                         .border(1.0, border)
-                        .on_press(move |s: &mut State| cycle_advanced_field(s, index))
+                        .on_press(move |s: &mut State| {
+                            s.advanced_picker_open = match s.advanced_picker_open {
+                                Some((open_index, false)) if open_index == index => None,
+                                _ => Some((index, false)),
+                            };
+                        })
                         .child(
                             text(search_field_label(clause.field))
                                 .font(type_::LABEL)
@@ -4187,7 +4196,12 @@ fn advanced_search_panel(
                         .radius(radius::SM)
                         .fill(Color::TRANSPARENT)
                         .border(1.0, border)
-                        .on_press(move |s: &mut State| cycle_advanced_operator(s, index))
+                        .on_press(move |s: &mut State| {
+                            s.advanced_picker_open = match s.advanced_picker_open {
+                                Some((open_index, true)) if open_index == index => None,
+                                _ => Some((index, true)),
+                            };
+                        })
                         .child(
                             text(search_operator_label(clause.operator))
                                 .font(type_::LABEL)
@@ -4229,6 +4243,79 @@ fn advanced_search_panel(
                         .child(text("×").font(type_::LABEL).color(secondary)),
                 ),
         );
+        if let Some((open_index, is_operator)) = s.advanced_picker_open {
+            if open_index == index {
+                let mut dropdown = col()
+                    .key(format!("advanced-dropdown-{index}"))
+                    .w_full()
+                    .gap(1.0)
+                    .px(4.0);
+                if is_operator {
+                    for (option_index, operator) in ADVANCED_OPERATORS.iter().enumerate() {
+                        let selected = clause.operator == *operator;
+                        dropdown = dropdown.child(
+                            row()
+                                .key(format!("advanced-operator-option-{index}-{option_index}"))
+                                .role("button")
+                                .label(format!("Use operator {}", search_operator_label(*operator)))
+                                .w_full()
+                                .h(24.0)
+                                .px(8.0)
+                                .center_y()
+                                .radius(radius::SM)
+                                .fill(if selected {
+                                    accent.alpha(0.18)
+                                } else {
+                                    Color::TRANSPARENT
+                                })
+                                .on_press(move |s: &mut State| {
+                                    if let Some(clause) = s.advanced_clauses.get_mut(index) {
+                                        clause.operator = *operator;
+                                    }
+                                    s.advanced_picker_open = None;
+                                })
+                                .child(
+                                    text(search_operator_label(*operator))
+                                        .font(type_::LABEL)
+                                        .color(if selected { text_color } else { secondary }),
+                                ),
+                        );
+                    }
+                } else {
+                    for (option_index, field) in ADVANCED_FIELDS.iter().enumerate() {
+                        let selected = clause.field == *field;
+                        dropdown = dropdown.child(
+                            row()
+                                .key(format!("advanced-field-option-{index}-{option_index}"))
+                                .role("button")
+                                .label(format!("Use field {}", search_field_label(*field)))
+                                .w_full()
+                                .h(24.0)
+                                .px(8.0)
+                                .center_y()
+                                .radius(radius::SM)
+                                .fill(if selected {
+                                    accent.alpha(0.18)
+                                } else {
+                                    Color::TRANSPARENT
+                                })
+                                .on_press(move |s: &mut State| {
+                                    if let Some(clause) = s.advanced_clauses.get_mut(index) {
+                                        clause.field = *field;
+                                    }
+                                    s.advanced_picker_open = None;
+                                })
+                                .child(
+                                    text(search_field_label(*field))
+                                        .font(type_::LABEL)
+                                        .color(if selected { text_color } else { secondary }),
+                                ),
+                        );
+                    }
+                }
+                panel = panel.child(dropdown);
+            }
+        }
     }
     panel
 }
@@ -27704,6 +27791,79 @@ print(json.dumps({"section_items": [
             .filter(|item| item.title() == "Memory safety" && !item.deleted)
             .count();
         assert_eq!(visible, 1, "only the primary remains visible");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn advanced_picker_dropdowns_select_field_and_operator() {
+        let (path, _) = isolated_test_state("advanced-picker");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Picker paper").unwrap();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.advanced_builder_open = true;
+        let mut rt = Runtime::new(state, view, (1180.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("advanced-dropdown-0").is_none(), "closed initially");
+        rt.click("advanced-field-0");
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.find("advanced-dropdown-0").is_some(),
+            "field dropdown opens"
+        );
+        let field_options = (0..ADVANCED_FIELDS.len())
+            .filter(|option| {
+                rt.find(&format!("advanced-field-option-0-{option}"))
+                    .is_some()
+            })
+            .count();
+        assert_eq!(field_options, ADVANCED_FIELDS.len(), "every field offered");
+        // pick the Date field (index of Date in ADVANCED_FIELDS)
+        let date_index = ADVANCED_FIELDS
+            .iter()
+            .position(|field| *field == SearchField::Date)
+            .unwrap();
+        rt.click(&format!("advanced-field-option-0-{date_index}"));
+        rt.frame(2.0 / 60.0);
+        assert_eq!(rt.state.advanced_clauses[0].field, SearchField::Date);
+        assert!(
+            rt.state.advanced_picker_open.is_none(),
+            "picker closes on pick"
+        );
+        assert!(rt.find("advanced-dropdown-0").is_none());
+        // operator dropdown
+        rt.click("advanced-operator-0");
+        rt.frame(3.0 / 60.0);
+        assert!(
+            rt.find("advanced-dropdown-0").is_some(),
+            "operator dropdown opens"
+        );
+        let before_index = ADVANCED_OPERATORS
+            .iter()
+            .position(|operator| *operator == SearchOperator::DoesNotContain)
+            .unwrap();
+        rt.click(&format!("advanced-operator-option-0-{before_index}"));
+        rt.frame(4.0 / 60.0);
+        assert_eq!(
+            rt.state.advanced_clauses[0].operator,
+            SearchOperator::DoesNotContain
+        );
+        // toggle-close behavior
+        rt.click("advanced-field-0");
+        rt.frame(5.0 / 60.0);
+        rt.click("advanced-field-0");
+        rt.frame(6.0 / 60.0);
+        assert!(
+            rt.state.advanced_picker_open.is_none(),
+            "second click closes"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
