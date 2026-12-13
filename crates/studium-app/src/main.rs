@@ -2267,6 +2267,10 @@ fn menu_definitions() -> [(
                 ("view-unfiled", tr("Unfiled Items")),
                 ("view-duplicates", tr("Duplicate Items")),
                 ("view-trash", tr("Trash")),
+                ("view-zoom-in", "Zoom In"),
+                ("view-zoom-out", "Zoom Out"),
+                ("view-fit-width", "Fit Width"),
+                ("view-fit-page", "Fit Page"),
                 ("view-theme-system", "Theme: System"),
                 ("view-theme-dark", "Theme: Dark"),
                 ("view-theme-light", "Theme: Light"),
@@ -2320,6 +2324,7 @@ fn menu_command_enabled(s: &State, command: &str) -> bool {
             s.reader.is_none() && s.ebook.is_none()
         }
         "view-trash" => true,
+        "view-zoom-in" | "view-zoom-out" | "view-fit-width" | "view-fit-page" => s.reader.is_some(),
         "tools-sync" => !s.syncing,
         "tools-empty-trash" => s.special_view == Some(LibrarySpecialView::Trash),
         _ => true,
@@ -2435,6 +2440,24 @@ fn run_menu_command(s: &mut State, tx: &mut Tx, command: &str) {
         "edit-style-mla" => set_citation_style(s, "modern-language-association"),
         "edit-style-chicago" => set_citation_style(s, "chicago-author-date"),
         "edit-style-ieee" => set_citation_style(s, "ieee"),
+        "view-zoom-in" => {
+            let zoom = s
+                .reader
+                .as_ref()
+                .map(|reader| reader.active().zoom.get() + 0.25)
+                .unwrap_or(1.0);
+            set_active_reader_zoom(s, zoom);
+        }
+        "view-zoom-out" => {
+            let zoom = s
+                .reader
+                .as_ref()
+                .map(|reader| reader.active().zoom.get() - 0.25)
+                .unwrap_or(1.0);
+            set_active_reader_zoom(s, zoom);
+        }
+        "view-fit-width" => apply_reader_fit(s, false),
+        "view-fit-page" => apply_reader_fit(s, true),
         "view-theme-system" => set_theme_override(s, None),
         "view-theme-dark" => set_theme_override(s, Some(true)),
         "view-theme-light" => set_theme_override(s, Some(false)),
@@ -7653,11 +7676,11 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             .on_press(|s: &mut State| toggle_reader_scroll_mode(s)),
         )
         .child(
-            reader_button("reader-rotate-left", "Rotate left", t.control_off, t.text)
+            reader_button("reader-rotate-left", "⟲ Rotate", t.control_off, t.text)
                 .on_press(|s: &mut State| request_pdf_rotation(s, 270)),
         )
         .child(
-            reader_button("reader-rotate-right", "Rotate right", t.control_off, t.text)
+            reader_button("reader-rotate-right", "Rotate ⟳", t.control_off, t.text)
                 .on_press(|s: &mut State| request_pdf_rotation(s, 90)),
         )
         .child(search_field)
@@ -7666,17 +7689,27 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                 .on_press(|s: &mut State| request_pdf_document_search(s)),
         )
         .child(
-            reader_button(
-                "reader-search-previous",
-                "Previous hit",
-                t.control_off,
-                t.text,
-            )
-            .on_press(|s: &mut State| go_to_previous_search_match(s)),
-        )
-        .child(
-            reader_button("reader-search-next", "Next hit", t.control_off, t.text)
-                .on_press(|s: &mut State| go_to_next_search_match(s)),
+            if reader.searching_document || !reader.document_matches.is_empty() {
+                row()
+                    .key("reader-hit-nav")
+                    .gap(4.0)
+                    .center_y()
+                    .child(
+                        reader_button(
+                            "reader-search-previous",
+                            "Previous hit",
+                            t.control_off,
+                            t.text,
+                        )
+                        .on_press(|s: &mut State| go_to_previous_search_match(s)),
+                    )
+                    .child(
+                        reader_button("reader-search-next", "Next hit", t.control_off, t.text)
+                            .on_press(|s: &mut State| go_to_next_search_match(s)),
+                    )
+            } else {
+                el().key("reader-hit-nav-hidden").w(0.0).h(0.0)
+            },
         )
         .child(previous)
         .child(text(page_label).font(type_::LABEL).color(t.text_secondary))
@@ -7684,7 +7717,11 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(highlight)
         .child(underline)
         .child(read_aloud)
-        .child(stop_reading)
+        .child(if read_aloud_pdf {
+            stop_reading
+        } else {
+            el().key("reader-stop-hidden").w(0.0).h(0.0)
+        })
         .child(text_note)
         .child(ink)
         .child(image)
@@ -10582,7 +10619,7 @@ fn reader_button(key: &'static str, label: &'static str, fill: Color, color: Col
         .role("button")
         .label(label)
         .h(30.0)
-        .px(10.0)
+        .px(6.0)
         .center()
         .radius(radius::SM)
         .fill(fill)
@@ -23835,7 +23872,10 @@ second"
         assert!(rt.find("reader-toolbar").is_some());
         assert!(rt.find("reader-search").is_some());
         assert!(rt.find("reader-search-go").is_some());
-        assert!(rt.find("reader-search-next").is_some());
+        assert!(
+            rt.find("reader-search-next").is_none(),
+            "hit navigation hides until document search results exist"
+        );
         assert!(rt.find("pdf-page-primary").is_some());
         assert!(rt.find("pdf-text-layer-primary").is_some());
         assert!(rt.find("pdf-pane-primary").is_some());

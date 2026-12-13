@@ -75,6 +75,8 @@
   "Feeds": "Feeds",
   "File": "File",
   "Filter annotations": "Filter annotations",
+  "Fit Page": "Fit Page",
+  "Fit Width": "Fit Width",
   "Highlight comment": "Highlight comment",
   "Hypotheses": "Hypotheses",
   "Hypothesis": "Hypothesis",
@@ -210,5 +212,7 @@
   "View": "View",
   "Warning: this work has been retracted": "Warning: this work has been retracted",
   "Wider margins": "Wider margins",
-  "Workspaces": "Workspaces"
+  "Workspaces": "Workspaces",
+  "Zoom In": "Zoom In",
+  "Zoom Out": "Zoom Out"
 }

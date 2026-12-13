@@ -75,6 +75,8 @@
   "Feeds": "Feeds",
   "File": "Datei",
   "Filter annotations": "Annotationen filtern",
+  "Fit Page": "An Seite anpassen",
+  "Fit Width": "An Breite anpassen",
   "Highlight comment": "Markierungskommentar",
   "Hypotheses": "Hypothesen",
   "Hypothesis": "Hypothese",
@@ -210,5 +212,7 @@
   "View": "Ansicht",
   "Warning: this work has been retracted": "Warnung: Dieses Werk wurde zurückgezogen",
   "Wider margins": "Breitere Ränder",
-  "Workspaces": "Arbeitsbereiche"
+  "Workspaces": "Arbeitsbereiche",
+  "Zoom In": "Vergrößern",
+  "Zoom Out": "Verkleinern"
 }
