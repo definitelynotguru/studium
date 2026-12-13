@@ -243,6 +243,7 @@ struct State {
     sync_results: Latest<Result<String, String>>,
     syncing: bool,
     sync_conflict_rows: Vec<(String, String)>,
+    plugin_section_rows: std::collections::BTreeMap<usize, Vec<(String, String)>>,
     feed_results: Latest<Result<(String, studium_feed::ParsedFeed), String>>,
     selected_workspace: Option<usize>,
     selected_collection: Option<usize>,
@@ -859,6 +860,7 @@ impl State {
             sync_results: Latest::default(),
             syncing: false,
             sync_conflict_rows: Vec::new(),
+            plugin_section_rows: std::collections::BTreeMap::new(),
             feed_results: Latest::default(),
             selected_workspace: None,
             selected_collection: None,
@@ -4763,6 +4765,34 @@ fn collection_context_menu_overlay(s: &State, dark: bool) -> El {
         )
 }
 
+fn refresh_plugin_section(s: &mut State, plugin_index: usize) {
+    let Some(manifest) = s.plugins.get(plugin_index) else {
+        return;
+    };
+    let request = studium_plugin::PluginRequest {
+        hook: "section".to_owned(),
+        items: Vec::new(),
+    };
+    match studium_plugin::invoke_plugin(manifest, &request) {
+        Ok(response) => {
+            if let Some(message) = response.message.filter(|message| !message.is_empty()) {
+                s.status = message;
+            }
+            s.plugin_section_rows.insert(
+                plugin_index,
+                response
+                    .section_items
+                    .iter()
+                    .map(|item| (item.title.clone(), item.detail.clone()))
+                    .collect(),
+            );
+        }
+        Err(error) => {
+            s.status = format!("{} failed: {error}", manifest.name);
+        }
+    }
+}
+
 fn run_item_plugin(s: &mut State, plugin_index: usize) {
     let Some(manifest) = s.plugins.get(plugin_index).cloned() else {
         return;
@@ -6012,6 +6042,62 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
     }
+    let mut plugin_sections_col = col().key("plugin-sections").w_full().px(4.0).gap(3.0);
+    for (plugin_index, manifest) in s.plugins.iter().enumerate() {
+        if !manifest.hooks.iter().any(|hook| hook == "section") {
+            continue;
+        }
+        plugin_sections_col = plugin_sections_col.child(
+            row()
+                .key(format!("plugin-section-header-{plugin_index}"))
+                .w_full()
+                .h(24.0)
+                .center_y()
+                .child(
+                    text(manifest.name.clone())
+                        .font(type_::LABEL)
+                        .color(t.text_secondary)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(
+                    row()
+                        .key(format!("plugin-section-refresh-{plugin_index}"))
+                        .role("button")
+                        .label(format!("Refresh {} section", manifest.name))
+                        .w(56.0)
+                        .h(20.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(t.control_off)
+                        .on_press(move |s: &mut State| refresh_plugin_section(s, plugin_index))
+                        .child(text("Refresh").font(type_::LABEL).color(t.text)),
+                ),
+        );
+        if let Some(rows) = s.plugin_section_rows.get(&plugin_index) {
+            for (row_index, (title, detail)) in rows.iter().enumerate() {
+                plugin_sections_col = plugin_sections_col.child(
+                    col()
+                        .key(format!("plugin-section-row-{plugin_index}-{row_index}"))
+                        .w_full()
+                        .px(4.0)
+                        .child(
+                            text(title.clone())
+                                .font(type_::BODY)
+                                .color(t.text)
+                                .truncate(),
+                        )
+                        .child(
+                            text(detail.clone())
+                                .font(type_::LABEL)
+                                .color(t.text_secondary)
+                                .truncate(),
+                        ),
+                );
+            }
+        }
+    }
+
     let mut conflict_col = col().key("sync-conflicts").w_full().px(4.0).gap(3.0);
     for (conflict_index, (object_id, title)) in s.sync_conflict_rows.iter().enumerate() {
         let keep_id = object_id.clone();
@@ -6140,7 +6226,8 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .on_press(|s: &mut State| request_sync(s)),
                 )
                 .child(conflict_col),
-        );
+        )
+        .child(plugin_sections_col);
     collections = collections
         .child(
             text("Workspaces")
@@ -26247,6 +26334,61 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             let entries = store.feed_entries(feed_id).unwrap();
             assert!(entries.iter().all(|entry| entry.read), "bulk read persists");
         }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn plugin_sections_render_contributed_rows() {
+        let (path, _) = isolated_test_state("plugin-sections");
+        let plugin_dir = path
+            .with_file_name(format!(
+                "{}-plugins",
+                path.file_stem().unwrap().to_string_lossy()
+            ))
+            .join("reading-stats");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.json"),
+            r#"{"name":"Reading Stats","version":"1","command":["python3","plugin.py"],"hooks":["section"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.py"),
+            r#"import json, sys
+json.load(sys.stdin)
+print(json.dumps({"section_items": [
+    {"title": "Unread papers", "detail": "12"},
+    {"title": "Read this week", "detail": "3"}
+]}))
+"#,
+        )
+        .unwrap();
+        let mut state = State::with_db(&path);
+        assert_eq!(state.plugins.len(), 1, "section plugin discovered");
+        refresh_plugin_section(&mut state, 0);
+        let rows = state
+            .plugin_section_rows
+            .get(&0)
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(rows.len(), 2, "contributed rows cached");
+        assert_eq!(rows[0].0, "Unread papers");
+
+        let mut rt = Runtime::new(state, view, (1180.0, 1400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(
+            rt.find("plugin-section-header-0").is_some(),
+            "plugin section header renders"
+        );
+        assert!(
+            rt.find("plugin-section-row-0-0").is_some(),
+            "contributed row renders"
+        );
+        assert!(
+            rt.find("plugin-section-refresh-0").is_some(),
+            "refresh control renders"
+        );
         let _ = std::fs::remove_file(&path);
     }
 

@@ -54,12 +54,23 @@ pub struct PluginOperation {
     pub tag: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginSectionItem {
+    pub title: String,
+    #[serde(default)]
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PluginResponse {
     #[serde(default)]
     pub operations: Vec<PluginOperation>,
     #[serde(default)]
     pub message: Option<String>,
+    /// Read-only rows a plugin contributes to its sidebar section when
+    /// invoked with the `section` hook.
+    #[serde(default)]
+    pub section_items: Vec<PluginSectionItem>,
 }
 
 #[derive(Debug, thiserror::Error)]

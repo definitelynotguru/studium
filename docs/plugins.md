@@ -66,3 +66,21 @@ do most: transform item metadata in bulk. It does not attempt in-process UI
 extensibility; custom shell sections remain a separate architectural concern.
 Because plugins are plain processes, they can also drive the `studium` CLI for
 anything the operation vocabulary does not cover.
+
+## Section hook
+
+Manifests listing `"section"` in `hooks` contribute a read-only sidebar section
+under the plugin's name. The host invokes the plugin with
+
+```json
+{"hook": "section", "items": []}
+```
+
+and renders any contributed rows:
+
+```json
+{"section_items": [{"title": "Unread papers", "detail": "12"}]}
+```
+
+Rows refresh on demand through the section's Refresh control. Sections are
+presentational: mutations belong to the item hook's validated operations.
