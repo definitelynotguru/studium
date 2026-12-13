@@ -336,6 +336,7 @@ struct State {
     hypothesis_editors: BTreeMap<(WorkspaceId, usize), TextEdit>,
     note_editor: NoteEditorState,
     annotation_comments: BTreeMap<ItemId, TextEdit>,
+    annotation_custom_colors: BTreeMap<ItemId, TextEdit>,
     annotation_selection: std::collections::BTreeSet<ItemId>,
     annotation_texts: BTreeMap<ItemId, TextEdit>,
     evidence_quotes: BTreeMap<EvidenceId, TextEdit>,
@@ -942,6 +943,7 @@ impl State {
             hypothesis_editors: BTreeMap::new(),
             note_editor: NoteEditorState::default(),
             annotation_comments: BTreeMap::new(),
+            annotation_custom_colors: BTreeMap::new(),
             annotation_selection: std::collections::BTreeSet::new(),
             annotation_texts: BTreeMap::new(),
             evidence_quotes: BTreeMap::new(),
@@ -9119,6 +9121,53 @@ fn annotation_sidebar(
             );
         }
         card = card.child(colors);
+        let custom_id = annotation_id;
+        card = card.child(
+            row()
+                .key(format!("annotation-custom-color-row-{index}"))
+                .gap(4.0)
+                .center_y()
+                .child(
+                    text_input(
+                        &state
+                            .annotation_custom_colors
+                            .get(&annotation_id)
+                            .cloned()
+                            .unwrap_or_default(),
+                        type_::LABEL,
+                    )
+                    .key(format!("annotation-custom-color-{index}"))
+                    .label("Custom annotation color")
+                    .placeholder("#rrggbb", secondary)
+                    .color(text_color)
+                    .w(90.0)
+                    .h(22.0)
+                    .px(5.0)
+                    .radius(radius::SM)
+                    .fill(secondary.alpha(0.08))
+                    .border(1.0, border)
+                    .single_line()
+                    .on_edit(move |s: &mut State| {
+                        s.annotation_custom_colors
+                            .entry(custom_id)
+                            .or_insert_with(|| TextEdit::new(""))
+                    })
+                    .on_submit(move |s: &mut State, _| apply_custom_annotation_color(s, custom_id)),
+                )
+                .child(
+                    row()
+                        .key(format!("annotation-custom-color-apply-{index}"))
+                        .role("button")
+                        .label("Apply custom annotation color")
+                        .h(20.0)
+                        .px(6.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(secondary.alpha(0.16))
+                        .child(text("Apply").font(type_::LABEL).color(text_color))
+                        .on_press(move |s: &mut State| apply_custom_annotation_color(s, custom_id)),
+                ),
+        );
         card = card.child(
             row()
                 .key(format!("annotation-delete-{index}"))
@@ -9139,13 +9188,27 @@ fn annotation_sidebar(
     })
 }
 
-fn set_annotation_color(s: &mut State, annotation_id: ItemId, color: &'static str) {
+fn apply_custom_annotation_color(s: &mut State, annotation_id: ItemId) {
+    let Some(editor) = s.annotation_custom_colors.get(&annotation_id) else {
+        return;
+    };
+    let raw = editor.text.trim().trim_start_matches('#').to_owned();
+    if raw.len() != 6 || !raw.chars().all(|c| c.is_ascii_hexdigit()) {
+        s.status = "Enter a hex color like #ff8800".to_owned();
+        return;
+    }
+    let color = format!("#{}", raw.to_lowercase());
+    set_annotation_color(s, annotation_id, &color);
+    s.status = format!("Annotation color set to {color}");
+}
+
+fn set_annotation_color(s: &mut State, annotation_id: ItemId, color: &str) {
     for target in annotation_action_targets(s, annotation_id) {
         set_annotation_color_one(s, target, color);
     }
 }
 
-fn set_annotation_color_one(s: &mut State, annotation_id: ItemId, color: &'static str) {
+fn set_annotation_color_one(s: &mut State, annotation_id: ItemId, color: &str) {
     let mut changed = None;
     if let Some(reader) = s.reader.as_mut() {
         if let Some(annotation) = reader
@@ -23314,6 +23377,69 @@ second"
         assert_eq!(
             store.annotations_for_attachment(attachment.id).unwrap()[0].color,
             "#e5484d"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn custom_annotation_colors_validate_and_apply() {
+        let (path, _) = isolated_test_state("annotation-custom-color");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let attachment = Item::new(library, ItemKind::Attachment);
+        let annotation_item = Item::new(library, ItemKind::Annotation);
+        let annotation = Annotation {
+            id: annotation_item.id,
+            attachment_item_id: attachment.id,
+            kind: AnnotationKind::Underline,
+            page_label: "1".into(),
+            sort_index: "00001".into(),
+            position: serde_json::json!({"page": 0, "rects": [[10.0, 20.0, 100.0, 12.0]]}),
+            text: Some("Evidence".into()),
+            comment: None,
+            color: "#ffd400".into(),
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&attachment).unwrap();
+            store
+                .apply(studium_core::LibraryCommand::CreateAnnotation {
+                    item: annotation_item,
+                    annotation: annotation.clone(),
+                })
+                .unwrap();
+        }
+        let mut state = State::with_db(&path);
+        let mut reader = ReaderState::new(ItemId::new(), attachment.id, PathBuf::from("paper.pdf"));
+        reader.primary.annotations = vec![annotation.clone()];
+        state.reader = Some(reader);
+
+        state
+            .annotation_custom_colors
+            .insert(annotation.id, TextEdit::new("not-a-color".to_owned()));
+        apply_custom_annotation_color(&mut state, annotation.id);
+        assert_eq!(
+            state.reader.as_ref().unwrap().primary.annotations[0].color,
+            "#ffd400",
+            "invalid input leaves the color unchanged"
+        );
+
+        state
+            .annotation_custom_colors
+            .insert(annotation.id, TextEdit::new("FF8800".to_owned()));
+        apply_custom_annotation_color(&mut state, annotation.id);
+        assert_eq!(
+            state.reader.as_ref().unwrap().primary.annotations[0].color,
+            "#ff8800",
+            "valid hex normalizes and applies"
+        );
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.annotations_for_attachment(attachment.id).unwrap()[0].color,
+            "#ff8800",
+            "custom colors persist"
         );
         let _ = std::fs::remove_file(&path);
     }
