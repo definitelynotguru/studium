@@ -4653,6 +4653,7 @@ dependencies = [
 name = "studium-app"
 version = "0.1.0"
 dependencies = [
+ "image",
  "lopdf",
  "png 0.17.16",
  "rune",

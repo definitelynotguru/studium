@@ -56,6 +56,15 @@ struct NoteEditorState {
     body: TextEdit,
     link_draft: TextEdit,
     link_editing: bool,
+    images: std::collections::BTreeMap<String, NoteImageMeta>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct NoteImageMeta {
+    src: String,
+    alt: String,
+    width: Option<f32>,
+    height: Option<f32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1245,11 +1254,14 @@ impl State {
         self.note_editor.note_item_id = Some(item.id);
         self.note_editor.title = TextEdit::new(note.title.clone());
         self.note_editor.body = if note.html.trim().is_empty() {
+            self.note_editor.images.clear();
             TextEdit::new(note.plain_text.clone())
                 .rich()
                 .allow_color(true)
         } else {
-            TextEdit::from_html_with_color(&note.html)
+            let transformed = note_html_to_editor(&note.html, &mut self.note_editor.images);
+            register_note_images(&self.note_editor.images);
+            TextEdit::from_html_with_color(&transformed)
         };
     }
 
@@ -14602,6 +14614,20 @@ fn note_format_toolbar(
                             },
                         )),
                 )
+                .child(
+                    row()
+                        .key("note-format-image")
+                        .role("button")
+                        .label("Insert image into note")
+                        .h(26.0)
+                        .px(6.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(Color::TRANSPARENT)
+                        .border(1.0, border)
+                        .on_press(|_s: &mut State, tx: &mut Tx| request_note_image_picker(tx))
+                        .child(text("\u{1f5bc}").font(type_::LABEL).color(secondary)),
+                )
                 .child(note_block_button(
                     "note-format-bullet",
                     "•",
@@ -14710,6 +14736,300 @@ fn note_format_toolbar(
         })
 }
 
+fn html_escape_text(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn html_escape_attr(value: &str) -> String {
+    html_escape_text(value).replace('"', "&quot;")
+}
+
+fn html_unescape(value: &str) -> String {
+    value
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
+fn html_attr(tag: &str, name: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        let needle = format!("{name}={quote}");
+        let mut from = 0usize;
+        while let Some(pos) = tag[from..].find(&needle) {
+            let abs = from + pos;
+            let boundary = abs == 0
+                || tag.as_bytes()[abs - 1].is_ascii_whitespace()
+                || tag.as_bytes()[abs - 1] == b'/';
+            if boundary {
+                let value = &tag[abs + needle.len()..];
+                let end = value.find(quote)?;
+                return Some(html_unescape(&value[..end]));
+            }
+            from = abs + needle.len();
+        }
+    }
+    None
+}
+
+fn note_html_to_editor(
+    html: &str,
+    images: &mut std::collections::BTreeMap<String, NoteImageMeta>,
+) -> String {
+    images.clear();
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    let mut counter = 0u32;
+    while let Some(start) = rest.find("<img") {
+        let after = &rest[start + 4..];
+        let looks_like_tag = after.starts_with(char::is_whitespace) || after.starts_with('/');
+        let Some(end) = after.find('>') else {
+            break;
+        };
+        if !looks_like_tag {
+            out.push_str(&rest[..start + 4]);
+            rest = after;
+            continue;
+        }
+        out.push_str(&rest[..start]);
+        let tag = &after[..end];
+        let src_attr = html_attr(tag, "src").unwrap_or_default();
+        let alt = html_attr(tag, "alt").unwrap_or_default();
+        let width =
+            html_attr(tag, "width").and_then(|v| v.trim_end_matches("px").parse::<f32>().ok());
+        let height =
+            html_attr(tag, "height").and_then(|v| v.trim_end_matches("px").parse::<f32>().ok());
+        counter += 1;
+        let id = format!("noteimg-{counter}");
+        images.insert(
+            id.clone(),
+            NoteImageMeta {
+                src: src_attr,
+                alt: alt.clone(),
+                width,
+                height,
+            },
+        );
+        let label = if alt.is_empty() {
+            "image"
+        } else {
+            alt.as_str()
+        };
+        out.push_str(&format!(
+            "<span data-pill=\"{id}\">{}</span>",
+            html_escape_text(label)
+        ));
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn editor_html_to_note(
+    html: &str,
+    images: &std::collections::BTreeMap<String, NoteImageMeta>,
+) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find("<span data-pill=\"") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + "<span data-pill=\"".len()..];
+        let Some(id_end) = after.find('"') else {
+            out.push_str(rest);
+            return out;
+        };
+        let id = &after[..id_end];
+        let Some(close) = after.find("</span>") else {
+            out.push_str(rest);
+            return out;
+        };
+        if let Some(meta) = images.get(id) {
+            let mut tag = format!("<img src=\"{}\"", html_escape_attr(&meta.src));
+            if !meta.alt.is_empty() {
+                tag.push_str(&format!(" alt=\"{}\"", html_escape_attr(&meta.alt)));
+            }
+            if let Some(w) = meta.width {
+                tag.push_str(&format!(" width=\"{}\"", w as u32));
+            }
+            if let Some(h) = meta.height {
+                tag.push_str(&format!(" height=\"{}\"", h as u32));
+            }
+            tag.push('>');
+            out.push_str(&tag);
+        } else {
+            out.push_str(
+                &rest[start..start + "<span data-pill=\"".len() + close + "</span>".len()],
+            );
+        }
+        rest = &after[close + "</span>".len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+thread_local! {
+    static NOTE_IMAGE_SOURCES: std::cell::RefCell<std::collections::HashMap<String, (String, Option<f32>, Option<f32>)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static NOTE_IMAGE_DECODE: std::cell::RefCell<std::collections::HashMap<String, Option<(rune::Pixels, u32, u32)>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn register_note_images(images: &std::collections::BTreeMap<String, NoteImageMeta>) {
+    NOTE_IMAGE_SOURCES.with(|sources| {
+        let mut sources = sources.borrow_mut();
+        sources.clear();
+        for (id, meta) in images {
+            sources.insert(id.clone(), (meta.src.clone(), meta.width, meta.height));
+        }
+    });
+}
+
+fn decode_note_image_bytes(src: &str) -> Option<Vec<u8>> {
+    if let Some(base64) = src
+        .strip_prefix("data:")
+        .and_then(|v| v.split(";base64,").nth(1))
+    {
+        return base64_decode(base64);
+    }
+    std::fs::read(src).ok()
+}
+
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    fn value(byte: u8) -> Option<u32> {
+        match byte {
+            b'A'..=b'Z' => Some((byte - b'A') as u32),
+            b'a'..=b'z' => Some((byte - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((byte - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut acc = 0u32;
+    let mut bits = 0u32;
+    for byte in input.bytes().filter(|b| !b.is_ascii_whitespace()) {
+        if byte == b'=' {
+            break;
+        }
+        acc = (acc << 6) | value(byte)?;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn note_inline_image(id: &str) -> Option<rune::InlineImage> {
+    let (src, width_attr, height_attr) =
+        NOTE_IMAGE_SOURCES.with(|sources| sources.borrow().get(id).cloned())?;
+    let decoded = NOTE_IMAGE_DECODE.with(|cache| {
+        if let Some(hit) = cache.borrow().get(&src) {
+            return hit.clone();
+        }
+        let loaded = (|| {
+            let bytes = decode_note_image_bytes(&src)?;
+            let rgba = image::load_from_memory(&bytes).ok()?.into_rgba8();
+            let (width, height) = rgba.dimensions();
+            let pixels = rune::Pixels::from_rgba(width, height, rgba.into_vec());
+            Some((pixels, width, height))
+        })();
+        cache.borrow_mut().insert(src.clone(), loaded.clone());
+        loaded
+    })?;
+    let (pixels, natural_w, natural_h) = decoded;
+    let mut width = width_attr.unwrap_or(natural_w as f32);
+    let mut height = height_attr.unwrap_or(natural_h as f32);
+    if width_attr.is_some() && height_attr.is_none() {
+        height = width * natural_h as f32 / natural_w.max(1) as f32;
+    } else if height_attr.is_some() && width_attr.is_none() {
+        width = height * natural_w as f32 / natural_h.max(1) as f32;
+    }
+    const MAX_WIDTH: f32 = 420.0;
+    if width > MAX_WIDTH {
+        height *= MAX_WIDTH / width;
+        width = MAX_WIDTH;
+    }
+    let descent = 2.0f32;
+    let ascent = (height - descent).max(1.0);
+    Some(rune::InlineImage::new(pixels, width, ascent, descent))
+}
+
+fn request_note_image_picker(tx: &mut Tx) {
+    let options = rune::FileDialogOptions {
+        title: "Insert image".into(),
+        ..Default::default()
+    }
+    .filter("Images", &["png", "jpg", "jpeg", "gif", "webp"]);
+    tx.open_files(options, |s: &mut State, result, _| {
+        if let Ok(Some(paths)) = result {
+            if let Some(path) = paths.into_iter().next() {
+                insert_note_image(s, &path);
+            }
+        }
+    });
+}
+
+fn insert_note_image(s: &mut State, path: &std::path::Path) {
+    if s.note_editor.note_item_id.is_none() {
+        s.status = "Select a note before inserting an image".to_owned();
+        return;
+    }
+    let Some(ext) = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+    else {
+        s.status = "Image file needs an extension".to_owned();
+        return;
+    };
+    let files_dir = s
+        .db_path
+        .parent()
+        .map(|parent| parent.join("files"))
+        .unwrap_or_else(|| std::path::PathBuf::from("files"));
+    let target = files_dir.join(format!("note-image-{}.{}", uuid::Uuid::now_v7(), ext));
+    if std::fs::create_dir_all(&files_dir)
+        .and_then(|_| std::fs::copy(path, &target))
+        .is_err()
+    {
+        s.status = "Could not copy the image into the library".to_owned();
+        return;
+    }
+    let mut counter = s.note_editor.images.len() as u32 + 1;
+    let id = loop {
+        let candidate = format!("noteimg-{counter}");
+        if !s.note_editor.images.contains_key(&candidate) {
+            break candidate;
+        }
+        counter += 1;
+    };
+    let alt = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("image")
+        .to_owned();
+    s.note_editor.images.insert(
+        id.clone(),
+        NoteImageMeta {
+            src: target.to_string_lossy().into_owned(),
+            alt: alt.clone(),
+            width: None,
+            height: None,
+        },
+    );
+    register_note_images(&s.note_editor.images);
+    s.note_editor.body.insert_pill(id, &alt);
+    persist_note_field(s, "body");
+    s.status = format!("Inserted image {alt}");
+}
+
 fn note_input(
     key: &'static str,
     label: &'static str,
@@ -14736,6 +15056,11 @@ fn note_input(
     } else {
         input.single_line().h(30.0)
     };
+    let input = if key == "body" {
+        input.pill_inline_image(note_inline_image)
+    } else {
+        input
+    };
     col()
         .key(format!("detail-{label}"))
         .w_full()
@@ -14758,7 +15083,10 @@ fn persist_note_field(s: &mut State, key: &'static str) {
     };
     let value = note_edit_for_key(s, key).text.clone();
     let body_html = if key == "body" {
-        Some(note_edit_for_key(s, key).to_html())
+        Some(editor_html_to_note(
+            &note_edit_for_key(s, key).to_html(),
+            &s.note_editor.images,
+        ))
     } else {
         None
     };
@@ -16729,7 +17057,9 @@ fn add_image_annotation_to_note(s: &mut State, annotation_id: ItemId) {
     }
     s.note_texts.insert(note.item_id, note.plain_text.clone());
     if s.note_editor.note_item_id == Some(note.item_id) {
-        s.note_editor.body = TextEdit::from_html_with_color(&note.html);
+        let transformed = note_html_to_editor(&note.html, &mut s.note_editor.images);
+        register_note_images(&s.note_editor.images);
+        s.note_editor.body = TextEdit::from_html_with_color(&transformed);
     }
     s.status = if created {
         format!("Added image to new note \"{EXTRACTED_IMAGES_NOTE_TITLE}\"")
@@ -20145,6 +20475,36 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn note_images_round_trip_through_pills() {
+        let html = r#"<p>before <img src="data:image/png;base64,AAAA" width="10" height="12" alt="dot"> after</p>"#;
+        let mut images = std::collections::BTreeMap::new();
+        let transformed = note_html_to_editor(html, &mut images);
+        assert!(
+            transformed.contains("data-pill=\"noteimg-1\""),
+            "{transformed}"
+        );
+        assert_eq!(images["noteimg-1"].width, Some(10.0));
+        assert_eq!(images["noteimg-1"].height, Some(12.0));
+        let edit = TextEdit::from_html_with_color(&transformed);
+        let serialized = edit.to_html();
+        let restored = editor_html_to_note(&serialized, &images);
+        assert!(
+            restored.contains("<img src=\"data:image/png;base64,AAAA\""),
+            "{restored}"
+        );
+        assert!(restored.contains("width=\"10\""), "{restored}");
+        assert!(restored.contains("height=\"12\""), "{restored}");
+        assert!(restored.contains("alt=\"dot\""), "{restored}");
+    }
+
+    #[test]
+    fn note_image_base64_decoder_handles_standard_payloads() {
+        assert_eq!(base64_decode("aGVsbG8"), Some(b"hello".to_vec()));
+        assert_eq!(base64_decode("aGVsbG8="), Some(b"hello".to_vec()));
+        assert!(base64_decode("!!!").is_none());
+    }
+
     use super::*;
 
     fn isolated_test_state(name: &str) -> (std::path::PathBuf, State) {
