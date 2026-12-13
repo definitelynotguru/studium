@@ -338,6 +338,7 @@ struct State {
     evidence_comments: BTreeMap<EvidenceId, TextEdit>,
     related_item_input: TextEdit,
     advanced_builder_open: bool,
+    type_picker_open: bool,
     advanced_join_any: bool,
     advanced_clauses: Vec<AdvancedClauseEditor>,
     duplicate_field_choices: BTreeMap<(ItemId, ItemId, String), bool>,
@@ -938,6 +939,7 @@ impl State {
             evidence_comments: BTreeMap::new(),
             related_item_input: TextEdit::default(),
             advanced_builder_open: false,
+            type_picker_open: false,
             advanced_join_any: false,
             advanced_clauses: vec![AdvancedClauseEditor::default()],
             duplicate_field_choices: BTreeMap::new(),
@@ -12702,44 +12704,77 @@ fn change_selected_item_kind(s: &mut State, kind: ItemKind) {
 }
 
 fn item_type_section(
+    open: bool,
     item: &Item,
     text_color: Color,
     secondary: Color,
     border: Color,
     accent: Color,
 ) -> El {
-    let mut options = col().key("item-type-options").w_full().gap(1.0);
-    for kind in BIBLIOGRAPHIC_ITEM_KINDS {
-        let selected = kind == item.kind;
-        options = options.child(
-            row()
-                .key(format!("item-type-{}", kind.as_str()))
-                .role("button")
-                .label(format!("Change item type to {}", kind.as_str()))
-                .w_full()
-                .h(24.0)
-                .px(7.0)
-                .center_y()
-                .radius(radius::SM)
-                .fill(if selected {
-                    accent.alpha(0.18)
-                } else {
-                    Color::TRANSPARENT
-                })
-                .on_press(move |s: &mut State| change_selected_item_kind(s, kind))
-                .child(text(kind.as_str()).font(type_::LABEL).color(if selected {
-                    text_color
-                } else {
-                    secondary
-                })),
-        );
-    }
-    col()
+    let mut section = col()
         .key("item-type-editor")
         .w_full()
         .gap(4.0)
         .child(text(tr("Item Type")).font(type_::LABEL).color(secondary))
         .child(
+            row()
+                .key("item-type-toggle")
+                .role("button")
+                .label(format!(
+                    "Change item type (currently {})",
+                    item.kind.as_str()
+                ))
+                .w_full()
+                .h(28.0)
+                .px(7.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(Color::TRANSPARENT)
+                .border(1.0, border)
+                .on_press(|s: &mut State| s.type_picker_open = !s.type_picker_open)
+                .child(
+                    text(item.kind.as_str())
+                        .font(type_::BODY)
+                        .color(text_color)
+                        .grow(1.0),
+                )
+                .child(
+                    text(if open { "▾" } else { "▸" })
+                        .font(type_::LABEL)
+                        .color(secondary),
+                ),
+        );
+    if open {
+        let mut options = col().key("item-type-options").w_full().gap(1.0);
+        for kind in BIBLIOGRAPHIC_ITEM_KINDS {
+            let selected = kind == item.kind;
+            options = options.child(
+                row()
+                    .key(format!("item-type-{}", kind.as_str()))
+                    .role("button")
+                    .label(format!("Change item type to {}", kind.as_str()))
+                    .w_full()
+                    .h(24.0)
+                    .px(7.0)
+                    .center_y()
+                    .radius(radius::SM)
+                    .fill(if selected {
+                        accent.alpha(0.18)
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .on_press(move |s: &mut State| {
+                        change_selected_item_kind(s, kind);
+                        s.type_picker_open = false;
+                    })
+                    .child(text(kind.as_str()).font(type_::LABEL).color(if selected {
+                        text_color
+                    } else {
+                        secondary
+                    })),
+            );
+        }
+        section = section.child(
             options
                 .scroll(ScrollSpec {
                     stick_bottom: false,
@@ -12750,7 +12785,9 @@ fn item_type_section(
                 .py(2.0)
                 .radius(radius::SM)
                 .border(1.0, border),
-        )
+        );
+    }
+    section
 }
 
 fn duplicate_review_section(
@@ -13018,7 +13055,12 @@ fn detail_pane(
         );
     } else {
         pane = pane.child(item_type_section(
-            item, text_color, secondary, border, accent,
+            state.type_picker_open,
+            item,
+            text_color,
+            secondary,
+            border,
+            accent,
         ));
     }
     if state.special_view == Some(LibrarySpecialView::Duplicates)
@@ -13708,7 +13750,7 @@ fn note_input(
     let input = text_input(edit, type_::BODY)
         .key(format!("note-edit-{key}"))
         .label(label)
-        .placeholder(label, secondary)
+        .placeholder(label, secondary.alpha(0.55))
         .color(text_color)
         .w_full()
         .px(8.0)
@@ -13810,7 +13852,7 @@ fn metadata_input(
     let input = text_input(edit, type_::BODY)
         .key(format!("metadata-{key}"))
         .label(label)
-        .placeholder(label, secondary)
+        .placeholder(label, secondary.alpha(0.55))
         .color(text_color)
         .w_full()
         .px(8.0)
@@ -23647,8 +23689,21 @@ second"
         let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
         rt.frame(0.0);
         assert!(rt.find("item-type-editor").is_some());
+        assert!(rt.find("item-type-toggle").is_some());
+        assert!(
+            rt.find("item-type-journalArticle").is_none(),
+            "type options start collapsed"
+        );
+        rt.click("item-type-toggle");
+        rt.frame(0.1);
         assert!(rt.find("item-type-journalArticle").is_some());
         assert!(rt.find("item-type-book").is_some());
+        rt.click("item-type-toggle");
+        rt.frame(0.1);
+        assert!(
+            rt.find("item-type-journalArticle").is_none(),
+            "toggle collapses the picker again"
+        );
     }
     #[test]
     fn item_table_sorts_columns_in_both_directions() {
