@@ -61,7 +61,7 @@ Status values: `inventory`, `scenario`, `implemented`, `passing`.
 | Attachments list | PDF attachments open internally, web links open externally, local files open or reveal through the desktop system launcher from clickable detail rows with type labels; type-specific icons, snapshots and conversion actions remain inventory | scenario |
 | Related items | User-created relationships add, deduplicate, remove and navigate in both directions through the details pane; picker-style selection and imported relationships remain inventory | scenario |
 | Info sections | Abstract, extra, dates, identifiers, rights and library catalog fields preserve formatting | inventory |
-| Custom sections | Plugin-like sections can be added through a stable extension seam later | inventory |
+| Custom sections | item-hook plugins run as external processes through a documented JSON protocol (discovery, context-menu surfacing, validated typed-command application) per docs/plugins.md; in-process UI sections remain a future architectural seam | scenario |
 | Empty/overflow | Long detail panes scroll while titles and narrow metadata truncate; complete responsive wrapping parity remains inventory | scenario |
 
 ## Notes

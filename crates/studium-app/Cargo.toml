@@ -17,6 +17,7 @@ studium-feed = { path = "../studium-feed" }
 studium-ebook = { path = "../studium-ebook" }
 studium-store.workspace = true
 studium-sync = { path = "../studium-sync" }
+studium-plugin = { path = "../studium-plugin" }
 studium-import.workspace = true
 studium-graph.workspace = true
 studium-pdf.workspace = true

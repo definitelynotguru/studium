@@ -302,6 +302,7 @@ struct State {
     rubber_band: Option<[f32; 4]>,
     read_aloud: Option<ReadAloudState>,
     speech: Option<rune::Speech>,
+    plugins: Vec<studium_plugin::PluginManifest>,
     library_scroll_offset: Live<f32>,
     selection_pivot: Option<usize>,
     undo_stack: Vec<UndoEntry>,
@@ -829,7 +830,16 @@ impl State {
                 format!("Could not open library: {error}"),
             ),
         };
+        let plugins = db
+            .file_stem()
+            .map(|stem| {
+                studium_plugin::discover_plugins(
+                    &db.with_file_name(format!("{}-plugins", stem.to_string_lossy())),
+                )
+            })
+            .unwrap_or_default();
         let mut state = Self {
+            plugins,
             items,
             workspaces,
             collections,
@@ -4616,6 +4626,111 @@ fn collection_context_menu_overlay(s: &State, dark: bool) -> El {
         )
 }
 
+fn run_item_plugin(s: &mut State, plugin_index: usize) {
+    let Some(manifest) = s.plugins.get(plugin_index).cloned() else {
+        return;
+    };
+    let targets = effective_selection(s);
+    let mut items = Vec::new();
+    for target in &targets {
+        if let Some(item) = s.items.iter().find(|item| item.id == *target) {
+            if matches!(
+                item.kind,
+                ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+            ) {
+                continue;
+            }
+            items.push(studium_plugin::PluginItemPayload {
+                id: item.id.to_string(),
+                kind: item.kind.as_str().to_owned(),
+                title: item.title(),
+                fields: item
+                    .fields
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.as_text().to_owned()))
+                    .collect(),
+                creators: item
+                    .creators
+                    .iter()
+                    .map(|creator| creator.name.display())
+                    .collect(),
+                tags: item.tags.iter().cloned().collect(),
+            });
+        }
+    }
+    if items.is_empty() {
+        s.status = "No bibliographic items selected".to_owned();
+        return;
+    }
+    let request = studium_plugin::PluginRequest {
+        hook: "item".to_owned(),
+        items,
+    };
+    let count = request.items.len();
+    match studium_plugin::invoke_plugin(&manifest, &request) {
+        Ok(response) => {
+            let operations = studium_plugin::validate_operations(&response);
+            let Ok(mut store) = Store::open(s.db_path.clone()) else {
+                s.status = "Could not open library".to_owned();
+                return;
+            };
+            let mut applied = 0usize;
+            for operation in operations {
+                let result = match operation {
+                    studium_plugin::ValidatedOperation::SetField {
+                        item_id,
+                        field,
+                        value,
+                    } => store
+                        .item(item_id)
+                        .ok()
+                        .flatten()
+                        .map(|item| {
+                            let mut fields = item.fields.clone();
+                            fields.insert(field, studium_core::MetadataValue::Text(value));
+                            store.apply(studium_core::LibraryCommand::UpdateItemFields {
+                                item_id,
+                                fields,
+                            })
+                        })
+                        .map(|result| result.is_ok())
+                        .unwrap_or(false),
+                    studium_plugin::ValidatedOperation::AddTag { item_id, tag } => store
+                        .apply(studium_core::LibraryCommand::AddTag { item_id, tag })
+                        .is_ok(),
+                    studium_plugin::ValidatedOperation::RemoveTag { item_id, tag } => store
+                        .apply(studium_core::LibraryCommand::RemoveTag { item_id, tag })
+                        .is_ok(),
+                };
+                if result {
+                    applied += 1;
+                }
+            }
+            if applied > 0 {
+                if let Ok(mut items) = store.list_items(10_000) {
+                    if let Ok(mut trashed) = store.list_trash_items(10_000) {
+                        items.append(&mut trashed);
+                        s.items = items;
+                    }
+                }
+                s.child_links = store.child_item_links().unwrap_or_default();
+            }
+            let message = response.message.unwrap_or_default();
+            s.status = if message.is_empty() {
+                format!(
+                    "{}: applied {} operations to {} items",
+                    manifest.name, applied, count
+                )
+            } else {
+                format!("{}: {}", manifest.name, message)
+            };
+        }
+        Err(error) => {
+            s.status = format!("{} failed: {}", manifest.name, error);
+        }
+    }
+}
+
 fn item_context_menu_overlay(s: &State, dark: bool) -> El {
     let Some(menu) = s.context_menu else {
         return el();
@@ -4720,6 +4835,21 @@ fn item_context_menu_overlay(s: &State, dark: bool) -> El {
             entry("context-trash".into(), trash_label).on_press(|s: &mut State| {
                 s.context_menu = None;
                 trash_selected_item(s);
+            }),
+        );
+    }
+    for (plugin_index, manifest) in s.plugins.iter().enumerate() {
+        if !manifest.hooks.iter().any(|hook| hook == "item") {
+            continue;
+        }
+        entries.push(
+            entry(
+                format!("context-plugin-{plugin_index}"),
+                format!("{} (plugin)", manifest.name),
+            )
+            .on_press(move |s: &mut State| {
+                s.context_menu = None;
+                run_item_plugin(s, plugin_index);
             }),
         );
     }
@@ -17664,6 +17794,80 @@ mod tests {
             .into_iter()
             .find(|element| element.key.as_deref() == Some(key))
             .map(|element| element.rect)
+    }
+
+    #[test]
+    fn plugins_discover_invoke_and_apply_operations() {
+        let (path, _) = isolated_test_state("plugins");
+        let plugin_dir = path
+            .with_file_name(format!(
+                "{}-plugins",
+                path.file_stem().unwrap().to_string_lossy()
+            ))
+            .join("doi-upper");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.json"),
+            r#"{"name":"DOI Upper","version":"1","command":["python3","plugin.py"],"hooks":["item"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.py"),
+            r#"import json, sys
+request = json.load(sys.stdin)
+ops = []
+for item in request["items"]:
+    doi = item["fields"].get("DOI", "")
+    if doi:
+        ops.append({"op": "setField", "item_id": item["id"], "field": "DOI", "value": doi.upper()})
+    ops.append({"op": "addTag", "item_id": item["id"], "tag": "reviewed"})
+print(json.dumps({"operations": ops}))
+"#,
+        )
+        .unwrap();
+
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Plugin target").unwrap();
+        item.set_field("DOI", "10.1/abc").unwrap();
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        assert_eq!(
+            state.plugins.len(),
+            1,
+            "plugin discovered from the database plugin dir"
+        );
+        state.selected = state
+            .items
+            .iter()
+            .position(|candidate| candidate.id == item.id)
+            .unwrap();
+        run_item_plugin(&mut state, 0);
+        let updated = state
+            .items
+            .iter()
+            .find(|candidate| candidate.id == item.id)
+            .unwrap();
+        assert_eq!(
+            updated
+                .fields
+                .get("DOI")
+                .map(|value| value.as_text().to_owned()),
+            Some("10.1/ABC".to_owned()),
+            "plugin field mutation applied"
+        );
+        assert!(updated.tags.contains("reviewed"), "plugin tag applied");
+        assert!(
+            state.status.contains("DOI Upper"),
+            "status names the plugin"
+        );
+        let _ = std::fs::remove_dir_all(plugin_dir);
     }
 
     #[test]

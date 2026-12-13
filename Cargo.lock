@@ -4666,6 +4666,7 @@ dependencies = [
  "studium-graph",
  "studium-import",
  "studium-pdf",
+ "studium-plugin",
  "studium-store",
  "studium-sync",
  "uuid",
@@ -4778,6 +4779,16 @@ dependencies = [
  "lopdf",
  "pdfium-render",
  "sha2",
+]
+
+[[package]]
+name = "studium-plugin"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "studium-core",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -8,6 +8,7 @@ members = [
     "crates/studium-import",
     "crates/studium-cite",
     "crates/studium-pdf",
+    "crates/studium-plugin",
     "crates/studium-graph",
     "crates/studium-cli",
     "crates/studium-feed",
