@@ -1,5 +1,6 @@
 {
   "API key": "API key",
+  "Abstract": "Abstract",
   "Add": "Add",
   "Add a comment": "Add a comment",
   "Add creator": "Add creator",
@@ -53,6 +54,7 @@
   "Delete selected saved search": "Delete selected saved search",
   "Discover related": "Discover related",
   "Discover related research": "Discover related research",
+  "Discovering…": "Discovering…",
   "Duplicate Item": "Duplicate Item",
   "Duplicate Items": "Duplicate Items",
   "Duplicate items": "Duplicate items",

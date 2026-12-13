@@ -12881,7 +12881,7 @@ fn detail_pane(
         pane = pane
             .child(metadata_input(
                 "title",
-                "Title",
+                tr("Title"),
                 &state.metadata.title,
                 false,
                 text_color,
@@ -12890,7 +12890,7 @@ fn detail_pane(
             ))
             .child(metadata_input(
                 "date",
-                "Date",
+                tr("Date"),
                 &state.metadata.date,
                 false,
                 text_color,
@@ -12899,7 +12899,7 @@ fn detail_pane(
             ))
             .child(metadata_input(
                 "publicationTitle",
-                "Publication",
+                tr("Publication"),
                 &state.metadata.publication,
                 false,
                 text_color,
@@ -12917,7 +12917,7 @@ fn detail_pane(
             ))
             .child(metadata_input(
                 "abstractNote",
-                "Abstract",
+                tr("Abstract"),
                 &state.metadata.abstract_note,
                 true,
                 text_color,
@@ -12940,9 +12940,9 @@ fn detail_pane(
                 .on_press(|s: &mut State| request_item_enrichment(s))
                 .child(
                     text(if discovering {
-                        "Discovering…"
+                        tr("Discovering…")
                     } else {
-                        "Discover related"
+                        tr("Discover related")
                     })
                     .font(type_::LABEL)
                     .color(text_color),

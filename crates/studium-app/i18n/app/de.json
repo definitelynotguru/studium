@@ -1,5 +1,6 @@
 {
   "API key": "API-Schlüssel",
+  "Abstract": "Zusammenfassung",
   "Add": "Hinzufügen",
   "Add a comment": "Kommentar hinzufügen",
   "Add creator": "Autor hinzufügen",
@@ -53,6 +54,7 @@
   "Delete selected saved search": "Gespeicherte Suche löschen",
   "Discover related": "Verwandtes entdecken",
   "Discover related research": "Verwandte Forschung entdecken",
+  "Discovering…": "Entdecke…",
   "Duplicate Item": "Eintrag duplizieren",
   "Duplicate Items": "Doppelte Einträge",
   "Duplicate items": "Doppelte Einträge",
