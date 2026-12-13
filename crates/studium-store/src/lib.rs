@@ -88,6 +88,47 @@ impl Store {
         }
     }
 
+    /// Remove files inside the managed synced-files directory that no attachment row
+    /// references anymore. Files outside the managed directory are never touched.
+    pub fn gc_orphaned_files(&self) -> Result<usize> {
+        let dir = self.files_dir();
+        if !dir.is_dir() {
+            return Ok(0);
+        }
+        let mut referenced = std::collections::BTreeSet::new();
+        let mut stmt = self.conn.prepare("SELECT path FROM attachments")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            let path = std::path::PathBuf::from(row?);
+            referenced.insert(path.to_string_lossy().into_owned());
+            if let Ok(canonical) = std::fs::canonicalize(&path) {
+                referenced.insert(canonical.to_string_lossy().into_owned());
+            }
+        }
+        let mut removed = 0usize;
+        let entries = std::fs::read_dir(&dir)
+            .map_err(|error| studium_core::Error::invalid("files", error.to_string()))?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|error| studium_core::Error::invalid("files", error.to_string()))?;
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let as_string = path.to_string_lossy().into_owned();
+            let canonical = std::fs::canonicalize(&path)
+                .map(|value| value.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if referenced.contains(&as_string) || referenced.contains(&canonical) {
+                continue;
+            }
+            std::fs::remove_file(&path)
+                .map_err(|error| studium_core::Error::invalid("files", error.to_string()))?;
+            removed += 1;
+        }
+        Ok(removed)
+    }
+
     fn migrate(&self) -> Result<()> {
         self.conn.pragma_update(None, "foreign_keys", "ON")?;
         self.conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -4206,6 +4247,48 @@ mod tests {
         let merged = store.item(primary.id).unwrap().unwrap();
         assert_eq!(merged.fields["title"].as_text(), "Duplicate title");
         assert!(!merged.fields.contains_key("DOI"));
+    }
+
+    #[test]
+    fn gc_orphaned_files_removes_only_unreferenced_managed_files() {
+        let dir = std::env::temp_dir().join(format!("studium-gc-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.sqlite");
+        let mut store = Store::open(&db_path).unwrap();
+        let library = store.ensure_library("Test").unwrap();
+        let files_dir = store.files_dir();
+        std::fs::create_dir_all(&files_dir).unwrap();
+
+        let referenced = files_dir.join("key1-referenced.pdf");
+        std::fs::write(&referenced, b"pdf").unwrap();
+        let orphan = files_dir.join("key2-orphan.pdf");
+        std::fs::write(&orphan, b"pdf").unwrap();
+
+        let parent = Item::new(library, ItemKind::JournalArticle);
+        store.upsert_item(&parent).unwrap();
+        let mut backing = Item::new(library, ItemKind::Attachment);
+        backing.set_field("title", "referenced").unwrap();
+        let attachment = Attachment {
+            id: AttachmentId::new(),
+            item_id: backing.id,
+            parent_item_id: Some(parent.id),
+            link_mode: AttachmentLinkMode::ImportedFile,
+            content_type: "application/pdf".into(),
+            path: referenced.to_string_lossy().into_owned(),
+            content_hash: None,
+            title: "referenced".into(),
+        };
+        store
+            .create_attachment(&parent, &backing, &attachment)
+            .unwrap();
+
+        assert_eq!(store.gc_orphaned_files().unwrap(), 1);
+        assert!(referenced.is_file(), "referenced file survives");
+        assert!(!orphan.exists(), "orphan removed");
+        assert_eq!(store.gc_orphaned_files().unwrap(), 0, "idempotent");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

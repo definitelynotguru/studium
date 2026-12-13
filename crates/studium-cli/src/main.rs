@@ -139,6 +139,8 @@ enum Commands {
         #[arg(long, default_value = "")]
         api_key: String,
     },
+    /// Remove orphaned files from the managed synced-files directory
+    Gc,
     /// Run the programmable local HTTP API on localhost
     Serve {
         /// Listen address; keep loopback-only unless you understand the exposure
@@ -678,6 +680,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(pdf_url) = &meta.pdf_url {
                 println!("PDF available at {pdf_url}");
             }
+        }
+        Commands::Gc => {
+            let removed = store.gc_orphaned_files()?;
+            println!("Removed {removed} orphaned file(s)");
         }
         Commands::Sync {
             server,
