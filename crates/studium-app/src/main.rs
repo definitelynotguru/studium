@@ -1685,6 +1685,34 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                                 .on_input_change(move |s: &mut State, _| {
                                     persist_ebook_annotation_comment(s, annotation_id)
                                 }),
+                        )
+                        .child(
+                            text_input(
+                                &s.annotation_custom_colors
+                                    .get(&annotation_id)
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                type_::LABEL,
+                            )
+                            .key("ebook-custom-color")
+                            .label("Custom highlight color")
+                            .placeholder("#rrggbb", t.text_secondary)
+                            .single_line()
+                            .color(t.text)
+                            .w(70.0)
+                            .h(28.0)
+                            .px(6.0)
+                            .radius(radius::SM)
+                            .fill(t.card)
+                            .border(1.0, t.card_border)
+                            .on_edit(move |s: &mut State| {
+                                s.annotation_custom_colors
+                                    .entry(annotation_id)
+                                    .or_insert_with(|| TextEdit::new(""))
+                            })
+                            .on_submit(move |s: &mut State, _| {
+                                apply_custom_ebook_color(s, annotation_id)
+                            }),
                         );
                 }
             }
@@ -9186,6 +9214,20 @@ fn annotation_sidebar(
     panel.scroll(ScrollSpec {
         stick_bottom: false,
     })
+}
+
+fn apply_custom_ebook_color(s: &mut State, annotation_id: ItemId) {
+    let Some(editor) = s.annotation_custom_colors.get(&annotation_id) else {
+        return;
+    };
+    let raw = editor.text.trim().trim_start_matches('#').to_owned();
+    if raw.len() != 6 || !raw.chars().all(|c| c.is_ascii_hexdigit()) {
+        s.status = "Enter a hex color like #ff8800".to_owned();
+        return;
+    }
+    let color = format!("#{}", raw.to_lowercase());
+    set_ebook_annotation_color(s, annotation_id, &color);
+    s.status = format!("Highlight color set to {color}");
 }
 
 fn apply_custom_annotation_color(s: &mut State, annotation_id: ItemId) {
@@ -17834,7 +17876,7 @@ fn persist_ebook_annotation_comment(s: &mut State, annotation_id: ItemId) {
     s.status = "Highlight comment saved".to_owned();
 }
 
-fn set_ebook_annotation_color(s: &mut State, annotation_id: ItemId, color: &'static str) {
+fn set_ebook_annotation_color(s: &mut State, annotation_id: ItemId, color: &str) {
     let mut changed = None;
     if let Some(ebook) = s.ebook.as_mut() {
         if let Some(annotation) = ebook
@@ -25462,9 +25504,30 @@ second"
             "#2ea8ff",
             "in-memory color updates"
         );
+        state
+            .annotation_custom_colors
+            .insert(annotation_id, TextEdit::new("zzzz".to_owned()));
+        apply_custom_ebook_color(&mut state, annotation_id);
+        assert_eq!(
+            state.ebook.as_ref().unwrap().annotations[0].color,
+            "#2ea8ff",
+            "invalid custom input rejected"
+        );
+        state
+            .annotation_custom_colors
+            .insert(annotation_id, TextEdit::new("#00FFAA".to_owned()));
+        apply_custom_ebook_color(&mut state, annotation_id);
+        assert_eq!(
+            state.ebook.as_ref().unwrap().annotations[0].color,
+            "#00ffaa",
+            "valid custom hex applies normalized"
+        );
         let store = Store::open(&path).unwrap();
         let persisted = store.annotations_for_attachment(attachment_id).unwrap();
-        assert_eq!(persisted[0].color, "#2ea8ff", "color persists in the store");
+        assert_eq!(
+            persisted[0].color, "#00ffaa",
+            "custom color persists in the store"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
