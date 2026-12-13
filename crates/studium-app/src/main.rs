@@ -18219,6 +18219,12 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             cycle_reader_tab(s, event.mods.shift);
             return true;
         }
+        if let Key::Command('c') = event.key {
+            if s.reader.is_none() && s.ebook.is_none() {
+                copy_selected_citation(s, tx, event.mods.shift);
+                return true;
+            }
+        }
         if let Key::Command('z') = event.key {
             if event.mods.shift {
                 redo_last(s);
@@ -26088,6 +26094,31 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             let entries = store.feed_entries(feed_id).unwrap();
             assert!(entries.iter().all(|entry| entry.read), "bulk read persists");
         }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn cmd_c_copies_citation_for_selection() {
+        let (path, mut state) = isolated_test_state("cmd-c-citation");
+        let library = studium_core::LibraryId::new();
+        state.items = Vec::new();
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        rt.key(KeyEvent {
+            key: Key::Command('c'),
+            mods: rune::Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        });
+        for _ in 0..8 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(
+            rt.state.status, "Select an item before copying citation text",
+            "cmd+c dispatches to the citation copy path"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
