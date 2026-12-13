@@ -205,5 +205,9 @@
   "Warning: this work has been retracted": "Warning: this work has been retracted",
   "Wider margins": "Wider margins",
   "Workspaces": "Workspaces",
-  "Linked From": "Linked From"
+  "Linked From": "Linked From",
+  "Enrich": "Enrich",
+  "Toggle feed metadata enrichment": "Toggle feed metadata enrichment",
+  "Feed enrichment enabled": "Feed enrichment enabled",
+  "Feed enrichment disabled": "Feed enrichment disabled"
 }

@@ -5293,6 +5293,23 @@ fn feed_entries_pane(s: &State, feed_index: usize, t: tok::Theme, accent: Color)
                 )
                 .child(
                     row()
+                        .key("feed-enrich-toggle")
+                        .role("button")
+                        .label(tr("Toggle feed metadata enrichment"))
+                        .h(24.0)
+                        .px(8.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(if feed_enrichment_enabled(s) {
+                            accent.alpha(0.25)
+                        } else {
+                            t.control_off
+                        })
+                        .child(text(tr("Enrich")).font(type_::LABEL).color(t.text))
+                        .on_press(move |s: &mut State| toggle_feed_enrichment(s)),
+                )
+                .child(
+                    row()
                         .key("feed-mark-read")
                         .role("button")
                         .label(tr("Mark all entries read"))
@@ -12181,6 +12198,26 @@ fn remove_tag_from_item(s: &mut State, item_id: ItemId, tag: String) {
     }
 }
 
+fn feed_enrichment_enabled(s: &State) -> bool {
+    Store::open(s.db_path.clone())
+        .ok()
+        .and_then(|store| store.ui_state("feeds.enrich").ok().flatten())
+        .map(|value| value != "false")
+        .unwrap_or(true)
+}
+
+fn toggle_feed_enrichment(s: &mut State) {
+    let next = !feed_enrichment_enabled(s);
+    if let Ok(store) = Store::open(s.db_path.clone()) {
+        let _ = store.set_ui_state("feeds.enrich", if next { "true" } else { "false" });
+    }
+    s.status = if next {
+        tr("Feed enrichment enabled").to_string()
+    } else {
+        tr("Feed enrichment disabled").to_string()
+    };
+}
+
 fn extract_note_links(text: &str) -> Vec<String> {
     let mut links = Vec::new();
     let mut rest = text;
@@ -18074,21 +18111,23 @@ fn convert_feed_entry(s: &mut State, entry_index: usize) {
     if !entry.summary.is_empty() {
         let _ = item.set_field("abstract", entry.summary.clone());
     }
-    for (order, author) in entry.authors.iter().enumerate() {
-        let mut parts = author.trim().split_whitespace().collect::<Vec<_>>();
-        if parts.is_empty() {
-            continue;
+    if feed_enrichment_enabled(s) {
+        for (order, author) in entry.authors.iter().enumerate() {
+            let mut parts = author.trim().split_whitespace().collect::<Vec<_>>();
+            if parts.is_empty() {
+                continue;
+            }
+            let last = parts.pop().unwrap_or_default();
+            let first = parts.join(" ");
+            item.creators.push(studium_core::Creator::person(
+                first,
+                last.to_string(),
+                order as u32,
+            ));
         }
-        let last = parts.pop().unwrap_or_default();
-        let first = parts.join(" ");
-        item.creators.push(studium_core::Creator::person(
-            first,
-            last.to_string(),
-            order as u32,
-        ));
-    }
-    for category in &entry.categories {
-        let _ = item.add_tag(category.clone());
+        for category in &entry.categories {
+            let _ = item.add_tag(category.clone());
+        }
     }
     if store
         .apply(LibraryCommand::CreateItem { item: item.clone() })
@@ -27109,6 +27148,52 @@ print(json.dumps({"section_items": [
             &creator.name,
             studium_core::CreatorName::Person { last, .. } if last == "Lovelace"
         ));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn feed_enrichment_toggle_controls_conversion_metadata() {
+        let (path, mut state) = isolated_test_state("feed-enrich-toggle");
+        assert!(feed_enrichment_enabled(&state), "enrichment defaults on");
+        toggle_feed_enrichment(&mut state);
+        assert!(!feed_enrichment_enabled(&state), "toggle persists off");
+        let library = studium_core::LibraryId::new();
+        let feed = studium_core::Feed {
+            id: FeedId::new(),
+            library_id: library,
+            title: "Feed".into(),
+            url: "https://example.com/feed".into(),
+            last_refreshed: None,
+        };
+        state.feeds = vec![feed.clone()];
+        state.feed_entries = vec![FeedEntry {
+            id: FeedEntryId::new(),
+            feed_id: feed.id,
+            guid: "g1".into(),
+            title: "Plain post".into(),
+            url: Some("https://example.com/1".into()),
+            summary: String::new(),
+            published: None,
+            read: false,
+            item_id: None,
+            categories: vec!["rust".into()],
+            authors: vec!["Ada Lovelace".into()],
+        }];
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_feed(&feed).unwrap();
+        }
+        convert_feed_entry(&mut state, 0);
+        let item = state
+            .items
+            .iter()
+            .find(|item| item.title() == "Plain post")
+            .expect("item created");
+        assert!(item.creators.is_empty(), "no creators when enrichment off");
+        assert!(
+            !item.tags.contains("rust"),
+            "no category tags when enrichment off"
+        );
         let _ = std::fs::remove_file(&path);
     }
 

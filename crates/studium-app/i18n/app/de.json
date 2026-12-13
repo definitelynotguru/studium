@@ -205,5 +205,9 @@
   "Warning: this work has been retracted": "Warnung: Dieses Werk wurde zurückgezogen",
   "Wider margins": "Breitere Ränder",
   "Workspaces": "Arbeitsbereiche",
-  "Linked From": "Verlinkt von"
+  "Linked From": "Verlinkt von",
+  "Enrich": "Anreichern",
+  "Toggle feed metadata enrichment": "Feed-Metadatenanreicherung umschalten",
+  "Feed enrichment enabled": "Feed-Anreicherung aktiviert",
+  "Feed enrichment disabled": "Feed-Anreicherung deaktiviert"
 }
