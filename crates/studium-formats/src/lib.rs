@@ -20,6 +20,8 @@ pub enum FormatError {
     Domain(#[from] studium_core::Error),
     #[error("invalid CSL JSON: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("invalid MODS XML: {0}")]
+    Xml(String),
 }
 
 pub type Result<T> = std::result::Result<T, FormatError>;
@@ -1104,8 +1106,324 @@ fn clean_bibtex_value(raw: &str) -> String {
     cleaned.trim().to_owned()
 }
 
+fn mods_child<'a>(node: roxmltree::Node<'a, 'a>, tag: &str) -> Option<roxmltree::Node<'a, 'a>> {
+    node.children()
+        .find(|child| child.is_element() && child.tag_name().name() == tag)
+}
+
+fn mods_children<'a>(node: roxmltree::Node<'a, 'a>, tag: &str) -> Vec<roxmltree::Node<'a, 'a>> {
+    node.children()
+        .filter(|child| child.is_element() && child.tag_name().name() == tag)
+        .collect()
+}
+
+fn mods_text(node: roxmltree::Node<'_, '_>, path: &[&str]) -> Option<String> {
+    let mut current = node;
+    for tag in path {
+        current = mods_child(current, tag)?;
+    }
+    current
+        .text()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+fn mods_texts(node: roxmltree::Node<'_, '_>, path: &[&str]) -> Vec<String> {
+    let Some((last, parents)) = path.split_last() else {
+        return Vec::new();
+    };
+    let mut bases = vec![node];
+    for tag in parents {
+        bases = bases
+            .into_iter()
+            .flat_map(|base| mods_children(base, tag))
+            .collect();
+    }
+    bases
+        .into_iter()
+        .flat_map(|base| mods_children(base, last))
+        .filter_map(|node| node.text().map(str::trim).map(str::to_owned))
+        .filter(|text| !text.is_empty())
+        .collect()
+}
+
+fn mods_identifiers(node: roxmltree::Node<'_, '_>, type_attr: &str) -> Vec<String> {
+    mods_children(node, "identifier")
+        .into_iter()
+        .filter(|child| child.attribute("type") == Some(type_attr))
+        .filter_map(|child| child.text().map(str::trim).map(str::to_owned))
+        .filter(|text| !text.is_empty())
+        .collect()
+}
+
+fn mods_person_name(name: roxmltree::Node<'_, '_>) -> CreatorName {
+    let parts = mods_children(name, "namePart");
+    let given = parts
+        .iter()
+        .find(|part| part.attribute("type") == Some("given"))
+        .and_then(|part| part.text())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned();
+    let family = parts
+        .iter()
+        .find(|part| part.attribute("type") == Some("family"))
+        .and_then(|part| part.text())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned();
+    if !family.is_empty() || !given.is_empty() {
+        return CreatorName::Person {
+            first: given,
+            last: family,
+        };
+    }
+    let display = parts
+        .iter()
+        .filter(|part| part.attribute("type").is_none())
+        .filter_map(|part| part.text())
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let display = if display.is_empty() {
+        name.text().map(str::trim).unwrap_or_default().to_owned()
+    } else {
+        display
+    };
+    if let Some((last, first)) = display.split_once(',') {
+        CreatorName::Person {
+            first: first.trim().to_owned(),
+            last: last.trim().to_owned(),
+        }
+    } else {
+        match display.rsplit_once(' ') {
+            Some((first, last)) => CreatorName::Person {
+                first: first.trim().to_owned(),
+                last: last.trim().to_owned(),
+            },
+            None => CreatorName::Organization { name: display },
+        }
+    }
+}
+
+fn mods_role(name: roxmltree::Node<'_, '_>) -> CreatorRole {
+    let role = mods_text(name, &["role", "roleTerm"]).unwrap_or_default();
+    match role.to_ascii_lowercase().as_str() {
+        "editor" | "edt" => CreatorRole::Editor,
+        "translator" | "trl" => CreatorRole::Translator,
+        _ => CreatorRole::Author,
+    }
+}
+
+/// Parses MODS XML (a `mods` document or a `modsCollection`) into items,
+/// extracting titles, creators with roles, dates, publishers, identifiers,
+/// host-publication contexts, page extents, urls and abstracts.
+pub fn items_from_mods(library: LibraryId, input: &str) -> Result<Vec<Item>> {
+    let document =
+        roxmltree::Document::parse(input).map_err(|error| FormatError::Xml(error.to_string()))?;
+    let root = document.root_element();
+    let records: Vec<roxmltree::Node<'_, '_>> = if root.tag_name().name() == "mods" {
+        vec![root]
+    } else {
+        root.children()
+            .filter(|child| child.is_element() && child.tag_name().name() == "mods")
+            .collect()
+    };
+    if records.is_empty() {
+        return Err(FormatError::Xml("no mods records found".to_owned()));
+    }
+    let mut items = Vec::new();
+    for record in records {
+        let host = mods_children(record, "relatedItem")
+            .into_iter()
+            .find(|item| item.attribute("type") == Some("host"));
+        let genre = mods_text(record, &["genre"])
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let kind = match genre.as_str() {
+            "article" | "journal article" | "journalArticle" => ItemKind::JournalArticle,
+            "book" => ItemKind::Book,
+            "book chapter" | "chapter" => ItemKind::BookSection,
+            "conference paper" | "proceedings" | "conference publication" => {
+                ItemKind::ConferencePaper
+            }
+            "thesis" | "dissertation" => ItemKind::Thesis,
+            "report" | "technical report" => ItemKind::Report,
+            "web page" | "website" | "webpage" => ItemKind::Webpage,
+            _ if host.is_some() => ItemKind::JournalArticle,
+            _ => ItemKind::Document,
+        };
+        let mut item = Item::new(library, kind);
+        let mut title = mods_text(record, &["titleInfo", "title"]).unwrap_or_default();
+        if let Some(subtitle) = mods_text(record, &["titleInfo", "subTitle"]) {
+            if !title.is_empty() {
+                title.push_str(": ");
+            }
+            title.push_str(&subtitle);
+        }
+        item.set_field(
+            "title",
+            if title.is_empty() {
+                "Untitled".to_owned()
+            } else {
+                title
+            },
+        )?;
+        for name in mods_children(record, "name") {
+            let mut creator = Creator {
+                name: mods_person_name(name),
+                role: mods_role(name),
+                order: item.creators.len() as u32,
+            };
+            if matches!(&creator.name, CreatorName::Organization { name } if name.is_empty()) {
+                continue;
+            }
+            creator.order = item.creators.len() as u32;
+            item.creators.push(creator);
+        }
+        if let Some(date) = mods_text(record, &["originInfo", "dateIssued"]) {
+            item.set_field("date", date)?;
+        }
+        if let Some(publisher) = mods_text(record, &["originInfo", "publisher"]) {
+            item.set_field("publisher", publisher)?;
+        }
+        if let Some(abstract_text) = mods_text(record, &["abstract"]) {
+            item.set_field("abstractNote", abstract_text)?;
+        }
+        if let Some(language) = mods_text(record, &["language", "languageTerm"]) {
+            item.set_field("language", language)?;
+        }
+        for url in mods_texts(record, &["location", "url"]) {
+            item.set_field("url", url)?;
+            break;
+        }
+        if let Some(doi) = mods_identifiers(record, "doi").into_iter().next() {
+            item.set_field("DOI", doi)?;
+        }
+        if let Some(isbn) = mods_identifiers(record, "isbn").into_iter().next() {
+            item.set_field("isbn", isbn)?;
+        }
+        if let Some(issn) = mods_identifiers(record, "issn").into_iter().next() {
+            item.set_field("issn", issn)?;
+        }
+        if let Some(id) = mods_text(record, &["recordInfo", "recordIdentifier"]) {
+            item.set_field("_modsId", id)?;
+        }
+        if let Some(host) = host {
+            if let Some(journal) = mods_text(host, &["titleInfo", "title"]) {
+                item.set_field("publicationTitle", journal)?;
+            }
+            let details = mods_children(host, "part")
+                .into_iter()
+                .flat_map(|part| mods_children(part, "detail"))
+                .collect::<Vec<_>>();
+            let detail_number = |type_attr: &str| {
+                details
+                    .iter()
+                    .find(|detail| detail.attribute("type") == Some(type_attr))
+                    .and_then(|detail| mods_text(*detail, &["number"]))
+            };
+            if let Some(volume) = detail_number("volume") {
+                item.set_field("volume", volume)?;
+            }
+            if let Some(issue) = detail_number("issue") {
+                item.set_field("issue", issue)?;
+            }
+            if let Some(start) = mods_text(host, &["part", "extent", "start"]) {
+                let end = mods_text(host, &["part", "extent", "end"]);
+                let pages = match end {
+                    Some(end) if end != start => format!("{start}-{end}"),
+                    _ => start,
+                };
+                item.set_field("pages", pages)?;
+            }
+        }
+        items.push(item);
+    }
+    Ok(items)
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn mods_records_parse_into_typed_items() {
+        let xml = r#"<?xml version="1.0"?>
+<modsCollection xmlns="http://www.loc.gov/mods/v3">
+  <mods>
+    <titleInfo><title>Deep Learning</title><subTitle>A Modern Approach</subTitle></titleInfo>
+    <name type="personal">
+      <namePart type="given">Ian</namePart>
+      <namePart type="family">Goodfellow</namePart>
+      <role><roleTerm type="text">author</roleTerm></role>
+    </name>
+    <name type="personal">
+      <namePart type="given">Yoshua</namePart>
+      <namePart type="family">Bengio</namePart>
+      <role><roleTerm type="text">editor</roleTerm></role>
+    </name>
+    <genre>article</genre>
+    <originInfo>
+      <dateIssued>2016</dateIssued>
+      <publisher>MIT Press</publisher>
+    </originInfo>
+    <abstract>Deep learning overview.</abstract>
+    <identifier type="doi">10.1000/test-mods</identifier>
+    <identifier type="isbn">9780262035613</identifier>
+    <language><languageTerm>eng</languageTerm></language>
+    <location><url>https://example.org/dl</url></location>
+    <recordInfo><recordIdentifier>mods-42</recordIdentifier></recordInfo>
+    <relatedItem type="host">
+      <titleInfo><title>Nature</title></titleInfo>
+      <part>
+        <detail type="volume"><number>521</number></detail>
+        <detail type="issue"><number>7553</number></detail>
+        <extent unit="page"><start>436</start><end>444</end></extent>
+      </part>
+    </relatedItem>
+  </mods>
+</modsCollection>"#;
+        let items = items_from_mods(LibraryId::new(), xml).unwrap();
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
+        assert_eq!(item.kind, ItemKind::JournalArticle);
+        assert_eq!(
+            item.fields.get("title").map(|v| v.as_text().to_owned()),
+            Some("Deep Learning: A Modern Approach".to_owned())
+        );
+        assert_eq!(item.creators.len(), 2);
+        assert!(matches!(item.creators[0].role, CreatorRole::Author));
+        assert!(matches!(item.creators[1].role, CreatorRole::Editor));
+        assert_eq!(
+            item.fields
+                .get("publicationTitle")
+                .map(|v| v.as_text().to_owned()),
+            Some("Nature".to_owned())
+        );
+        assert_eq!(
+            item.fields.get("volume").map(|v| v.as_text().to_owned()),
+            Some("521".to_owned())
+        );
+        assert_eq!(
+            item.fields.get("issue").map(|v| v.as_text().to_owned()),
+            Some("7553".to_owned())
+        );
+        assert_eq!(
+            item.fields.get("pages").map(|v| v.as_text().to_owned()),
+            Some("436-444".to_owned())
+        );
+        assert_eq!(
+            item.fields.get("DOI").map(|v| v.as_text().to_owned()),
+            Some("10.1000/test-mods".to_owned())
+        );
+        assert_eq!(
+            item.fields.get("_modsId").map(|v| v.as_text().to_owned()),
+            Some("mods-42".to_owned())
+        );
+    }
+
     use super::*;
     use studium_core::LibraryId;
 

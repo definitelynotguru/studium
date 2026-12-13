@@ -1635,6 +1635,19 @@ fn import_path(
             duplicates += ris_duplicates;
             continue;
         }
+        if matches!(extension.as_str(), "xml" | "mods") {
+            let input = std::fs::read_to_string(&file)?;
+            match studium_import::import_mods_text(store, library, &input) {
+                Ok((mods_imported, mods_duplicates)) => {
+                    imported += mods_imported;
+                    duplicates += mods_duplicates;
+                }
+                Err(_) => {
+                    skipped += 1;
+                }
+            }
+            continue;
+        }
         if extension == "csv" {
             let input = std::fs::read_to_string(&file)?;
             let (csv_imported, csv_duplicates) =

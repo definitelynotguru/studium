@@ -240,6 +240,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mods_text_imports_with_duplicate_detection() {
+        let xml = r#"<modsCollection xmlns="http://www.loc.gov/mods/v3">
+  <mods>
+    <titleInfo><title>Import target</title></titleInfo>
+    <genre>article</genre>
+    <originInfo><dateIssued>2021</dateIssued></originInfo>
+    <identifier type="doi">10.5555/mods-test</identifier>
+    <recordInfo><recordIdentifier>rec-1</recordIdentifier></recordInfo>
+  </mods>
+</modsCollection>"#;
+        let mut store = Store::in_memory().unwrap();
+        let library = store.ensure_library("test").unwrap();
+        let (imported, duplicates) = import_mods_text(&mut store, library, xml).unwrap();
+        assert_eq!((imported, duplicates), (1, 0));
+        let items = store.list_items(100).unwrap();
+        assert_eq!(
+            items[0].fields.get("DOI").map(|v| v.as_text().to_owned()),
+            Some("10.5555/mods-test".to_owned())
+        );
+        let (imported, duplicates) = import_mods_text(&mut store, library, xml).unwrap();
+        assert_eq!((imported, duplicates), (0, 1), "record id dedupes");
+
+        // auto-detection routes MODS XML through import_bibliographic_text
+        let mut store2 = Store::in_memory().unwrap();
+        let library2 = store2.ensure_library("test").unwrap();
+        let outcome = import_bibliographic_text(&mut store2, library2, xml).unwrap();
+        assert!(matches!(outcome, Some((BibliographicFormat::Mods, 1, 0))));
+    }
+
+    #[test]
     fn extracts_highwire_metadata() {
         let html = r#"<html><head>
 <meta name="citation_title" content="Memory safety in practice">
@@ -854,6 +884,40 @@ fn item_identity_fallback(item: &Item) -> String {
 }
 
 /// Import RIS entries from text, returning (imported, duplicates).
+/// Import MODS XML records from text, returning (imported, duplicates).
+pub fn import_mods_text(
+    store: &mut Store,
+    library: LibraryId,
+    input: &str,
+) -> Result<(usize, usize), ImportError> {
+    let items = studium_formats::items_from_mods(library, input)?;
+    let existing = store.list_items(100_000)?;
+    let mut seen_ids = existing
+        .iter()
+        .filter_map(|item| item.fields.get("_modsId").map(|value| value.as_text()))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut seen_fallbacks = existing
+        .iter()
+        .map(item_identity_fallback)
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut imported = 0usize;
+    let mut duplicates = 0usize;
+    for item in items {
+        let duplicate = item
+            .fields
+            .get("_modsId")
+            .map(|value| !seen_ids.insert(value.as_text()))
+            .unwrap_or_else(|| !seen_fallbacks.insert(item_identity_fallback(&item)));
+        if duplicate {
+            duplicates += 1;
+            continue;
+        }
+        store.apply(LibraryCommand::CreateItem { item })?;
+        imported += 1;
+    }
+    Ok((imported, duplicates))
+}
+
 pub fn import_ris_text(
     store: &mut Store,
     library: LibraryId,
@@ -964,6 +1028,7 @@ pub enum BibliographicFormat {
     Bibtex,
     CslJson,
     Csv,
+    Mods,
 }
 
 /// Detect and import bibliographic text (RIS, BibTeX or CSL JSON), returning the
@@ -977,6 +1042,10 @@ pub fn import_bibliographic_text(
     let trimmed = input.trim_start();
     if trimmed.is_empty() {
         return Ok(None);
+    }
+    if trimmed.starts_with('<') && trimmed.contains("<mods") {
+        let (imported, duplicates) = import_mods_text(store, library, input)?;
+        return Ok(Some((BibliographicFormat::Mods, imported, duplicates)));
     }
     if trimmed.starts_with("TY  -")
         || trimmed.contains(

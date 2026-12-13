@@ -4640,6 +4640,7 @@ dependencies = [
 name = "studium-formats"
 version = "0.1.0"
 dependencies = [
+ "roxmltree",
  "serde",
  "serde_json",
  "studium-core",
