@@ -188,6 +188,10 @@ struct EbookReaderState {
     scroll_max: Live<f32>,
     scroll_fraction: f32,
     pending_restore_fraction: Option<f32>,
+    anchor: Option<(usize, usize)>,
+    pending_restore_anchor: Option<(usize, usize)>,
+    paragraph_tops: std::collections::BTreeMap<(usize, usize), f32>,
+    text_col_y: f32,
     margin_scale: f32,
     spacing_scale: f32,
     search: TextEdit,
@@ -1847,7 +1851,12 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
             .w_full()
             .px(margin)
             .py(24.0)
-            .gap(spacing);
+            .gap(spacing)
+            .on_layout(|s: &mut State, rect: [f32; 4]| {
+                if let Some(ebook) = s.ebook.as_mut() {
+                    ebook.text_col_y = rect[1];
+                }
+            });
         for (section_index, section) in ebook.sections.iter().enumerate() {
             for (paragraph_index, paragraph) in section.text.split("\n\n").enumerate() {
                 let is_match = ebook
@@ -1893,7 +1902,14 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                         ))
                         .color(if is_match { accent } else { t.text })
                         .spans(spans)
-                        .w_full(),
+                        .w_full()
+                        .on_layout(move |s: &mut State, rect: [f32; 4]| {
+                            if let Some(ebook) = s.ebook.as_mut() {
+                                ebook
+                                    .paragraph_tops
+                                    .insert((section_index, paragraph_index), rect[1]);
+                            }
+                        }),
                 );
             }
         }
@@ -9798,7 +9814,7 @@ fn park_active_reader(s: &mut State) {
         if let Ok(store) = Store::open(s.db_path.clone()) {
             let _ = store.set_ui_state(
                 &format!("ebook.scroll.{}", ebook.attachment_item_id),
-                &format!("{:.4}", ebook.scroll_fraction),
+                &ebook_position_value(ebook),
             );
         }
     }
@@ -13564,6 +13580,7 @@ fn open_ebook_reader(s: &mut State, attachment: &Attachment, fallback_parent: It
         s.status = format!("Opening {}", attachment.title);
         return;
     }
+    let (stored_fraction, stored_anchor) = stored_ebook_position(s, attachment_item_id);
     s.ebook = Some(EbookReaderState {
         item_id,
         attachment_item_id,
@@ -13586,16 +13603,11 @@ fn open_ebook_reader(s: &mut State, attachment: &Attachment, fallback_parent: It
             .and_then(|store| store.annotations_for_attachment(attachment_item_id).ok())
             .unwrap_or_default(),
         selection: None,
-        pending_restore_fraction: Store::open(s.db_path.clone())
-            .ok()
-            .and_then(|store| {
-                store
-                    .ui_state(&format!("ebook.scroll.{attachment_item_id}"))
-                    .ok()
-                    .flatten()
-            })
-            .and_then(|value| value.parse::<f32>().ok())
-            .filter(|fraction| *fraction > 0.001),
+        pending_restore_fraction: stored_fraction,
+        pending_restore_anchor: stored_anchor,
+        anchor: None,
+        paragraph_tops: std::collections::BTreeMap::new(),
+        text_col_y: 0.0,
     });
     let (font_scale, margin_scale, spacing_scale) = ebook_settings(s);
     if let Some(ebook) = s.ebook.as_mut() {
@@ -13628,6 +13640,7 @@ fn open_snapshot_reader(s: &mut State, attachment: &Attachment, fallback_parent:
         s.status = format!("Opening {}", attachment.title);
         return;
     }
+    let (stored_fraction, stored_anchor) = stored_ebook_position(s, attachment_item_id);
     s.ebook = Some(EbookReaderState {
         item_id,
         attachment_item_id,
@@ -13650,16 +13663,11 @@ fn open_snapshot_reader(s: &mut State, attachment: &Attachment, fallback_parent:
             .and_then(|store| store.annotations_for_attachment(attachment_item_id).ok())
             .unwrap_or_default(),
         selection: None,
-        pending_restore_fraction: Store::open(s.db_path.clone())
-            .ok()
-            .and_then(|store| {
-                store
-                    .ui_state(&format!("ebook.scroll.{attachment_item_id}"))
-                    .ok()
-                    .flatten()
-            })
-            .and_then(|value| value.parse::<f32>().ok())
-            .filter(|fraction| *fraction > 0.001),
+        pending_restore_fraction: stored_fraction,
+        pending_restore_anchor: stored_anchor,
+        anchor: None,
+        paragraph_tops: std::collections::BTreeMap::new(),
+        text_col_y: 0.0,
     });
     let (font_scale, margin_scale, spacing_scale) = ebook_settings(s);
     if let Some(ebook) = s.ebook.as_mut() {
@@ -13714,6 +13722,33 @@ fn apply_ebook_result(
     true
 }
 
+fn stored_ebook_position(
+    s: &State,
+    attachment_item_id: ItemId,
+) -> (Option<f32>, Option<(usize, usize)>) {
+    let stored = Store::open(s.db_path.clone()).ok().and_then(|store| {
+        store
+            .ui_state(&format!("ebook.scroll.{attachment_item_id}"))
+            .ok()
+            .flatten()
+    });
+    let Some(stored) = stored else {
+        return (None, None);
+    };
+    let mut parts = stored.split('|');
+    let fraction = parts
+        .next()
+        .and_then(|value| value.parse::<f32>().ok())
+        .filter(|fraction| *fraction > 0.001);
+    let anchor = parts.next().and_then(|value| {
+        let mut pieces = value.splitn(2, ',');
+        let section = pieces.next()?.parse::<usize>().ok()?;
+        let paragraph = pieces.next()?.parse::<usize>().ok()?;
+        Some((section, paragraph))
+    });
+    (fraction, anchor)
+}
+
 fn ebook_settings(s: &State) -> (f32, f32, f32) {
     Store::open(s.db_path.clone())
         .ok()
@@ -13744,12 +13779,21 @@ fn persist_ebook_settings(s: &State) {
     }
 }
 
+fn ebook_position_value(ebook: &EbookReaderState) -> String {
+    match ebook.anchor {
+        Some((section, paragraph)) => {
+            format!("{:.4}|{},{}", ebook.scroll_fraction, section, paragraph)
+        }
+        None => format!("{:.4}", ebook.scroll_fraction),
+    }
+}
+
 fn persist_ebook_position(s: &State) {
     if let Some(ebook) = s.ebook.as_ref() {
         if let Ok(store) = Store::open(s.db_path.clone()) {
             let _ = store.set_ui_state(
                 &format!("ebook.scroll.{}", ebook.attachment_item_id),
-                &format!("{:.4}", ebook.scroll_fraction),
+                &ebook_position_value(ebook),
             );
         }
     }
@@ -16822,7 +16866,23 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         if max > 1.0 {
             ebook.scroll_fraction = (ebook.scroll_offset.get() / max).clamp(0.0, 1.0);
         }
-        if ebook.pending_restore_fraction.is_some() && !ebook.sections.is_empty() {
+        let offset = ebook.scroll_offset.get();
+        let col_y = ebook.text_col_y;
+        if !ebook.paragraph_tops.is_empty() {
+            ebook.anchor = ebook
+                .paragraph_tops
+                .iter()
+                .take_while(|(_, top)| **top - col_y <= offset + 1.0)
+                .last()
+                .map(|(key, _)| *key);
+        }
+        if ebook.pending_restore_anchor.is_some() && !ebook.sections.is_empty() {
+            let (section, paragraph) = ebook.pending_restore_anchor.take().unwrap();
+            let key = format!("ebook-p-{section}-{paragraph}");
+            ebook.pending_restore_fraction = None;
+            tx.scroll_center_in_instant("ebook-scroll", &key);
+            changed = true;
+        } else if ebook.pending_restore_fraction.is_some() && !ebook.sections.is_empty() {
             let fraction = ebook.pending_restore_fraction.take().unwrap_or(0.0);
             let total: usize = ebook
                 .sections
@@ -23834,6 +23894,10 @@ second"
             scroll_max: Live::new(0.0),
             scroll_fraction: 0.0,
             pending_restore_fraction: None,
+            anchor: None,
+            pending_restore_anchor: None,
+            paragraph_tops: std::collections::BTreeMap::new(),
+            text_col_y: 0.0,
             search: TextEdit::default(),
             search_matches: Vec::new(),
             search_cursor: None,
@@ -23977,6 +24041,10 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             scroll_max: Live::new(0.0),
             scroll_fraction: 0.0,
             pending_restore_fraction: None,
+            anchor: None,
+            pending_restore_anchor: None,
+            paragraph_tops: std::collections::BTreeMap::new(),
+            text_col_y: 0.0,
             search: TextEdit::default(),
             search_matches: Vec::new(),
             search_cursor: None,
@@ -24827,6 +24895,10 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             scroll_max: Live::new(0.0),
             scroll_fraction: 0.0,
             pending_restore_fraction: None,
+            anchor: None,
+            pending_restore_anchor: None,
+            paragraph_tops: std::collections::BTreeMap::new(),
+            text_col_y: 0.0,
             search: TextEdit::default(),
             search_matches: Vec::new(),
             search_cursor: None,
@@ -24903,6 +24975,10 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             scroll_max: Live::new(0.0),
             scroll_fraction: 0.0,
             pending_restore_fraction: None,
+            anchor: None,
+            pending_restore_anchor: None,
+            paragraph_tops: std::collections::BTreeMap::new(),
+            text_col_y: 0.0,
             search: TextEdit::default(),
             search_matches: Vec::new(),
             search_cursor: None,
@@ -24948,6 +25024,10 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             scroll_max: Live::new(0.0),
             scroll_fraction: 0.0,
             pending_restore_fraction: None,
+            anchor: None,
+            pending_restore_anchor: None,
+            paragraph_tops: std::collections::BTreeMap::new(),
+            text_col_y: 0.0,
             search: TextEdit::default(),
             search_matches: Vec::new(),
             search_cursor: None,
@@ -24956,6 +25036,56 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
         });
         create_ebook_highlight(&mut state);
         assert_eq!(state.status, "Select ebook text to highlight");
+    }
+
+    #[test]
+    fn ebook_exact_anchor_persists_and_restores() {
+        let (path, mut state) = isolated_test_state("ebook-anchor");
+        let library = studium_core::LibraryId::new();
+        let mut parent = Item::new(library, ItemKind::Book);
+        parent.set_field("title", "Anchor book").unwrap();
+        let parent_id = parent.id;
+        let mut attachment_item = Item::new(library, ItemKind::Attachment);
+        attachment_item.set_field("title", "Anchor book").unwrap();
+        let attachment = studium_core::Attachment {
+            id: studium_core::AttachmentId::new(),
+            item_id: attachment_item.id,
+            parent_item_id: Some(parent_id),
+            link_mode: studium_core::AttachmentLinkMode::LinkedFile,
+            content_type: "application/epub+zip".to_owned(),
+            path: "/tmp/nowhere.epub".to_owned(),
+            content_hash: None,
+            title: "Anchor book".to_owned(),
+        };
+        state.items = vec![parent, attachment_item];
+
+        open_ebook_reader(&mut state, &attachment, parent_id);
+        if let Some(ebook) = state.ebook.as_mut() {
+            ebook.scroll_fraction = 0.5;
+            ebook.anchor = Some((2, 7));
+        }
+        close_ebook_reader(&mut state);
+        {
+            let store = Store::open(&path).unwrap();
+            let saved = store
+                .ui_state(&format!("ebook.scroll.{}", attachment.item_id))
+                .unwrap();
+            assert_eq!(
+                saved.as_deref(),
+                Some("0.5000|2,7"),
+                "fraction and paragraph anchor persist together"
+            );
+        }
+
+        open_ebook_reader(&mut state, &attachment, parent_id);
+        let ebook = state.ebook.as_ref().unwrap();
+        assert_eq!(
+            ebook.pending_restore_anchor,
+            Some((2, 7)),
+            "reopening queues exact anchor restoration"
+        );
+        assert_eq!(ebook.pending_restore_fraction, Some(0.5));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -26618,6 +26748,10 @@ print(json.dumps({"section_items": [
             annotations: Vec::new(),
             selection: None,
             pending_restore_fraction: None,
+            anchor: None,
+            pending_restore_anchor: None,
+            paragraph_tops: std::collections::BTreeMap::new(),
+            text_col_y: 0.0,
         });
         persist_ebook_settings(&state);
         let restored = State::with_db(&path);
