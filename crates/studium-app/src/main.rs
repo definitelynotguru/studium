@@ -19283,7 +19283,7 @@ print(json.dumps({"operations": ops}))
 
     #[test]
     fn tag_input_suggests_and_applies_existing_tags() {
-        let mut state = State::default();
+        let (_db, mut state) = isolated_test_state("tag-suggestions");
         let library = studium_core::LibraryId::new();
         let mut item_a = Item::new(library, ItemKind::JournalArticle);
         item_a.set_field("title", "Paper A").unwrap();
@@ -19305,6 +19305,7 @@ print(json.dumps({"operations": ops}))
             assert!(s.items[0].tags.contains("rust"));
             assert!(s.tag_editor.new_tag.text.is_empty());
         });
+        let _ = std::fs::remove_file(&_db);
     }
 
     #[test]
@@ -26889,13 +26890,16 @@ print(json.dumps({"section_items": [
     #[test]
     fn creator_role_cycles_through_valid_roles() {
         let mut state = State::default();
-        state.creator_editor.rows.push(CreatorRowEditor {
+        // State::default() may preload creator rows from the shared default database;
+        // replace the rows entirely so the cycle starts from a known role.
+        state.creator_editor.item_id = None;
+        state.creator_editor.rows = vec![CreatorRowEditor {
             mode: CreatorNameMode::Person,
             first: TextEdit::new("Ada"),
             last: TextEdit::new("Lovelace"),
             organization: TextEdit::default(),
             role: TextEdit::new("author"),
-        });
+        }];
         cycle_creator_role(&mut state, 0);
         assert_eq!(state.creator_editor.rows[0].role.text, "editor");
         cycle_creator_role(&mut state, 0);
