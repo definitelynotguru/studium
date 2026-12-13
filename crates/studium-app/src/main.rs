@@ -1632,7 +1632,7 @@ fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                             text_input(edit, type_::BODY)
                                 .key("ebook-annotation-comment")
                                 .label("Highlight comment")
-                                .placeholder("Comment on this highlight", t.text_secondary)
+                                .placeholder(tr("Comment on this highlight"), t.text_secondary)
                                 .single_line()
                                 .color(t.text)
                                 .w(170.0)
@@ -5059,7 +5059,7 @@ fn feed_entry_detail_pane(s: &State, t: tok::Theme, accent: Color) -> El {
         .and_then(|index| s.feed_entries.get(index))
     else {
         return pane.child(
-            text("Select a feed entry")
+            text(tr("Select a feed entry"))
                 .font(type_::BODY)
                 .color(t.text_secondary),
         );
@@ -5292,7 +5292,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     let search = text_input(&s.filter, type_::BODY)
         .key("search")
         .label("Search library")
-        .placeholder("Search title, creators, or tags", t.text_secondary)
+        .placeholder(tr("Search title, creators, or tags"), t.text_secondary)
         .single_line()
         .color(t.text)
         .grow(1.0)
@@ -5687,7 +5687,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     text_input(&s.collection_name, type_::BODY)
                         .key("collection-new-name")
                         .label("New collection")
-                        .placeholder("New collection", t.text_secondary)
+                        .placeholder(tr("New collection"), t.text_secondary)
                         .color(t.text)
                         .w(150.0)
                         .h(26.0)
@@ -5826,7 +5826,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     }
     collections = collections
         .child(
-            text("Saved searches")
+            text(tr("Saved searches"))
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .px(8.0)
@@ -5967,7 +5967,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     text_input(&s.feed_url_input, type_::BODY)
                         .key("feed-url-input")
                         .label("Feed URL")
-                        .placeholder("Feed URL", t.text_secondary)
+                        .placeholder(tr("Feed URL"), t.text_secondary)
                         .color(t.text)
                         .w(150.0)
                         .h(26.0)
@@ -6170,7 +6170,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     text_input(&s.sync_server_input, type_::BODY)
                         .key("sync-server-input")
                         .label("Sync server")
-                        .placeholder("Server URL", t.text_secondary)
+                        .placeholder(tr("Server URL"), t.text_secondary)
                         .color(t.text)
                         .w_full()
                         .h(24.0)
@@ -6185,7 +6185,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     text_input(&s.sync_user_input, type_::BODY)
                         .key("sync-user-input")
                         .label("Sync user id")
-                        .placeholder("User id", t.text_secondary)
+                        .placeholder(tr("User id"), t.text_secondary)
                         .color(t.text)
                         .w_full()
                         .h(24.0)
@@ -6200,7 +6200,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     text_input(&s.sync_key_input, type_::BODY)
                         .key("sync-key-input")
                         .label("Sync API key")
-                        .placeholder("API key", t.text_secondary)
+                        .placeholder(tr("API key"), t.text_secondary)
                         .color(t.text)
                         .w_full()
                         .h(24.0)
@@ -6233,7 +6233,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(plugin_sections_col);
     collections = collections
         .child(
-            text("Workspaces")
+            text(tr("Workspaces"))
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .px(8.0)
@@ -6251,7 +6251,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     text_input(&s.workspace_name, type_::BODY)
                         .key("workspace-new-name")
                         .label("New workspace")
-                        .placeholder("New workspace", t.text_secondary)
+                        .placeholder(tr("New workspace"), t.text_secondary)
                         .color(t.text)
                         .w(150.0)
                         .h(26.0)
@@ -6344,7 +6344,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             .px(8.0)
             .center_y()
             .child(
-                text("Tags")
+                text(tr("Tags"))
                     .font(type_::LABEL)
                     .color(t.text_secondary)
                     .grow(1.0),
@@ -7217,7 +7217,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                 .fill(t.card)
                 .border(1.0, t.card_border)
                 .child(
-                    text("This PDF is password protected")
+                    text(tr("This PDF is password protected"))
                         .font(type_::TITLE)
                         .color(t.text),
                 )
@@ -7225,7 +7225,7 @@ fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                     text_input(&s.pdf_password_input, type_::BODY)
                         .key("pdf-password-input")
                         .label("PDF password")
-                        .placeholder("Password", t.text_secondary)
+                        .placeholder(tr("Password"), t.text_secondary)
                         .secure()
                         .single_line()
                         .color(t.text)
@@ -8466,7 +8466,7 @@ fn annotation_sidebar(
             text_input(&reader.annotation_filter, type_::BODY)
                 .key("reader-annotation-filter")
                 .label("Filter annotations")
-                .placeholder("Filter annotations", secondary)
+                .placeholder(tr("Filter annotations"), secondary)
                 .single_line()
                 .color(text_color)
                 .w_full()
@@ -8652,7 +8652,7 @@ fn annotation_sidebar(
                 text_input(edit, type_::BODY)
                     .key(format!("annotation-comment-{index}"))
                     .label("Annotation comment")
-                    .placeholder("Add a comment", secondary)
+                    .placeholder(tr("Add a comment"), secondary)
                     .color(text_color)
                     .w_full()
                     .min_h(54.0)
@@ -10420,7 +10420,7 @@ fn evidence_quote_field(
         text_input(edit, type_::BODY)
             .key(format!("evidence-quote-{evidence_id}"))
             .label("Evidence excerpt")
-            .placeholder("Evidence excerpt", secondary)
+            .placeholder(tr("Evidence excerpt"), secondary)
             .color(text_color)
             .w_full()
             .h(28.0)
@@ -10547,7 +10547,7 @@ fn workspace_question_editor(
         text_input(edit, type_::BODY)
             .key(format!("workspace-question-text-{question_index}"))
             .label("Research question")
-            .placeholder("Research question", secondary)
+            .placeholder(tr("Research question"), secondary)
             .color(text_color)
             .w_full()
             .h(28.0)
@@ -10585,7 +10585,7 @@ fn workspace_hypothesis_editor(
         text_input(edit, type_::BODY)
             .key(format!("workspace-hypothesis-text-{hypothesis_index}"))
             .label("Hypothesis")
-            .placeholder("Hypothesis", secondary)
+            .placeholder(tr("Hypothesis"), secondary)
             .color(text_color)
             .w_full()
             .min_h(44.0)
@@ -10661,7 +10661,7 @@ fn workspace_pane(
                     text_input(&state.workspace_question, type_::BODY)
                         .key("workspace-new-question")
                         .label("New research question")
-                        .placeholder("Research question", secondary)
+                        .placeholder(tr("Research question"), secondary)
                         .color(text_color)
                         .w(190.0)
                         .h(28.0)
@@ -10699,7 +10699,7 @@ fn workspace_pane(
                     text_input(&state.workspace_hypothesis, type_::BODY)
                         .key("workspace-new-hypothesis")
                         .label("New hypothesis")
-                        .placeholder("Hypothesis", secondary)
+                        .placeholder(tr("Hypothesis"), secondary)
                         .color(text_color)
                         .w(190.0)
                         .h(28.0)
@@ -10743,7 +10743,7 @@ fn workspace_pane(
                     enqueue_selected_item_in_workspace(s, workspace_index)
                 })
                 .child(
-                    text("Enqueue selected item")
+                    text(tr("Enqueue selected item"))
                         .font(type_::LABEL)
                         .color(text_color),
                 ),
@@ -10780,7 +10780,7 @@ fn workspace_pane(
                 .fill(secondary.alpha(0.14))
                 .on_press(move |s: &mut State| add_selected_item_evidence(s, workspace_index))
                 .child(
-                    text("Add selected item as evidence")
+                    text(tr("Add selected item as evidence"))
                         .font(type_::LABEL)
                         .color(text_color),
                 ),
@@ -11348,13 +11348,13 @@ fn graph_relationship_panel(
         .radius(radius::SM)
         .border(1.0, border)
         .child(
-            text("Local graph relationships")
+            text(tr("Local graph relationships"))
                 .font(type_::LABEL)
                 .color(secondary),
         );
     if outgoing.is_empty() && incoming.is_empty() && other.is_empty() {
         return panel.child(
-            text("No local relationships are known yet.")
+            text(tr("No local relationships are known yet."))
                 .font(type_::LABEL)
                 .color(secondary),
         );
@@ -11976,7 +11976,7 @@ fn tag_editor_section(
         .key("detail-Tags")
         .w_full()
         .gap(4.0)
-        .child(text("Tags").font(type_::LABEL).color(secondary));
+        .child(text(tr("Tags")).font(type_::LABEL).color(secondary));
     for tag in &item.tags {
         let tag_value = tag.clone();
         let item_id = item.id;
@@ -12021,7 +12021,7 @@ fn tag_editor_section(
                 text_input(&state.tag_editor.new_tag, type_::BODY)
                     .key("tag-new")
                     .label("Add tag")
-                    .placeholder("Add tag", secondary)
+                    .placeholder(tr("Add tag"), secondary)
                     .color(text_color)
                     .w(190.0)
                     .h(28.0)
@@ -12441,7 +12441,7 @@ fn duplicate_review_section(
     let differences = duplicate_field_differences(item, duplicate);
     if differences.is_empty() {
         fields = fields.child(
-            text("No differing metadata fields")
+            text(tr("No differing metadata fields"))
                 .font(type_::LABEL)
                 .color(secondary),
         );
@@ -12598,7 +12598,7 @@ fn detail_pane(
                 .radius(radius::SM)
                 .fill(Color::srgb(0x7f1d1d).alpha(0.14))
                 .child(
-                    text("Warning: this work has been retracted")
+                    text(tr("Warning: this work has been retracted"))
                         .font(type_::LABEL)
                         .color(Color::srgb(0x7f1d1d)),
                 ),
@@ -12606,7 +12606,7 @@ fn detail_pane(
     }
     let Some(item) = item else {
         return pane.child(
-            text("Select an item to inspect its metadata.")
+            text(tr("Select an item to inspect its metadata."))
                 .font(type_::BODY)
                 .color(secondary),
         );
@@ -12707,7 +12707,7 @@ fn detail_pane(
                     .fill(secondary.alpha(0.14))
                     .on_press(|s: &mut State, tx: &mut Tx| copy_selected_citation(s, tx, true))
                     .child(
-                        text("Copy bibliography")
+                        text(tr("Copy bibliography"))
                             .font(type_::LABEL)
                             .color(text_color),
                     ),
@@ -12867,7 +12867,7 @@ fn detail_pane(
         );
     if state.related_items.is_empty() {
         related = related.child(
-            text("No user-related items")
+            text(tr("No user-related items"))
                 .font(type_::LABEL)
                 .color(secondary),
         );
