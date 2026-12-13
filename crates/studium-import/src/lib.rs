@@ -320,6 +320,39 @@ mod tests {
     }
 
     #[test]
+    fn detect_isbn_validates_shapes() {
+        assert_eq!(
+            detect_isbn("978-0-13-468599-1"),
+            Some("9780134685991".to_string())
+        );
+        assert_eq!(detect_isbn("0-13-468599-X"), Some("013468599X".to_string()));
+        assert_eq!(
+            detect_isbn("isbn:9780134685991"),
+            Some("9780134685991".to_string())
+        );
+        assert_eq!(detect_isbn("0134685991"), None, "bare 10 digits stay PMIDs");
+        assert_eq!(detect_isbn("10.1234/xyz"), None, "dois are not isbns");
+        assert_eq!(detect_isbn("12345"), None);
+    }
+
+    #[test]
+    fn openlibrary_book_converts_to_external_work() {
+        let book = OpenLibraryBook {
+            title: "The Rust Book".into(),
+            authors: vec!["Ada Lovelace".into()],
+            first_publish_year: Some(2023),
+            publisher: Some("Press".into()),
+            isbn: "9780134685991".into(),
+        };
+        let work = external_work_from_book(&book);
+        assert_eq!(work.title, "The Rust Book");
+        assert_eq!(work.work_type.as_deref(), Some("book"));
+        assert_eq!(work.publication_year, Some(2023));
+        assert_eq!(work.authorships, vec!["Ada Lovelace".to_string()]);
+        assert_eq!(work.id, "isbn:9780134685991");
+    }
+
+    #[test]
     fn extracts_highwire_metadata() {
         let html = r#"<html><head>
 <meta name="citation_title" content="Memory safety in practice">
@@ -808,6 +841,127 @@ pub fn item_from_webpage_metadata(
 }
 
 /// Fetch a webpage, returning its raw body alongside extracted bibliographic metadata.
+/// Detect an ISBN-10/ISBN-13 in user input, returning the normalized digits.
+pub fn detect_isbn(input: &str) -> Option<String> {
+    let stripped: String = input
+        .trim()
+        .trim_start_matches("isbn:")
+        .trim_start_matches("ISBN:")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if stripped.len() == 13
+        && stripped.bytes().all(|b| b.is_ascii_digit())
+        && (stripped.starts_with("978") || stripped.starts_with("979"))
+    {
+        return Some(stripped);
+    }
+    if stripped.len() == 10 {
+        let (digits, check) = stripped.split_at(9);
+        let well_formed = digits.bytes().all(|b| b.is_ascii_digit())
+            && check
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b'X' || b == b'x');
+        // All-digit 10-character input is ambiguous with PMIDs; require
+        // unambiguous ISBN evidence (hyphens, X check digit, or a prefix).
+        let unambiguous = input.contains('-')
+            || check.eq_ignore_ascii_case("x")
+            || input.to_ascii_lowercase().starts_with("isbn:");
+        if well_formed && unambiguous {
+            return Some(stripped.to_uppercase());
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenLibraryBook {
+    pub title: String,
+    pub authors: Vec<String>,
+    pub first_publish_year: Option<i32>,
+    pub publisher: Option<String>,
+    pub isbn: String,
+}
+
+/// Fetch book metadata from an OpenLibrary-compatible search endpoint.
+pub fn fetch_openlibrary_book(
+    base_url: &str,
+    isbn: &str,
+) -> Result<Option<OpenLibraryBook>, ImportError> {
+    let url = format!(
+        "{}/search.json?isbn={isbn}&limit=1",
+        base_url.trim_end_matches('/')
+    );
+    let body = ureq::get(&url)
+        .call()
+        .map_err(|error| ImportError::Fetch(error.to_string()))?
+        .into_body()
+        .read_to_string()
+        .map_err(|error| ImportError::Fetch(error.to_string()))?;
+    let json: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|error| ImportError::Fetch(format!("invalid JSON: {error}")))?;
+    let doc = json
+        .get("docs")
+        .and_then(|docs| docs.as_array())
+        .and_then(|docs| docs.first())
+        .cloned();
+    let Some(doc) = doc else {
+        return Ok(None);
+    };
+    let title = doc
+        .get("title")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if title.is_empty() {
+        return Ok(None);
+    }
+    let authors = doc
+        .get("author_name")
+        .and_then(|value| value.as_array())
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(|name| name.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let first_publish_year = doc
+        .get("first_publish_year")
+        .and_then(|value| value.as_i64())
+        .map(|year| year as i32);
+    let publisher = doc
+        .get("publisher")
+        .and_then(|value| value.as_array())
+        .and_then(|names| names.first())
+        .and_then(|name| name.as_str())
+        .map(str::to_string);
+    Ok(Some(OpenLibraryBook {
+        title,
+        authors,
+        first_publish_year,
+        publisher,
+        isbn: isbn.to_string(),
+    }))
+}
+
+/// Convert an OpenLibrary book into the shared external-work shape so the
+/// standard item-creation path applies.
+pub fn external_work_from_book(book: &OpenLibraryBook) -> studium_core::ExternalWork {
+    studium_core::ExternalWork {
+        id: format!("isbn:{}", book.isbn),
+        title: book.title.clone(),
+        doi: None,
+        work_type: Some("book".to_string()),
+        publication_year: book.first_publish_year,
+        cited_by_count: 0,
+        authorships: book.authors.clone(),
+        topics: Vec::new(),
+        referenced_work_ids: Vec::new(),
+        is_retracted: false,
+    }
+}
+
 pub fn fetch_webpage(url: &str) -> Result<(String, WebpageMetadata), ImportError> {
     let body = ureq::get(url)
         .call()

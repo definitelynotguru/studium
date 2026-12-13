@@ -9109,7 +9109,7 @@ fn state_library_id(s: &State) -> Option<studium_core::LibraryId> {
 fn request_identifier_lookup(s: &mut State) {
     let identifier = s.identifier_input.text.trim().to_owned();
     if identifier.is_empty() {
-        s.status = "Enter a DOI, PMID, or arXiv id before lookup".to_owned();
+        s.status = "Enter a DOI, PMID, arXiv id, or ISBN before lookup".to_owned();
         return;
     }
     if identifier.starts_with("http://") || identifier.starts_with("https://") {
@@ -9254,6 +9254,14 @@ fn apply_webpage_import(
 }
 
 fn lookup_identifier_background(identifier: String) -> Result<ExternalWork, String> {
+    if let Some(isbn) = studium_import::detect_isbn(&identifier) {
+        if let Some(book) = studium_import::fetch_openlibrary_book("https://openlibrary.org", &isbn)
+            .map_err(|error| error.to_string())?
+        {
+            return Ok(studium_import::external_work_from_book(&book));
+        }
+        return Err(format!("no book matched ISBN '{isbn}'"));
+    }
     let client = OpenAlexClient::default();
     work_by_identifier(&client, &identifier)
         .map_err(|error| error.to_string())?

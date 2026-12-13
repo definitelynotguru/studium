@@ -280,9 +280,9 @@ enum ItemCommands {
         #[arg(long)]
         title: String,
     },
-    /// Create a collected item from a DOI, PMID, or arXiv identifier using OpenAlex metadata
+    /// Create a collected item from a DOI, PMID, arXiv, or ISBN identifier using OpenAlex/OpenLibrary metadata
     Lookup {
-        /// DOI, PMID, arXiv id, or identifier URL
+        /// DOI, PMID, arXiv id, ISBN, or identifier URL
         identifier: String,
         /// Emit JSON
         #[arg(long)]
@@ -845,9 +845,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             ItemCommands::Lookup { identifier, json } => {
                 let client = OpenAlexClient::default();
-                let work = work_by_identifier(&client, &identifier)?.ok_or_else(|| {
-                    format!("no scholarly work matched identifier '{identifier}'")
-                })?;
+                let work = if let Some(isbn) = studium_import::detect_isbn(&identifier) {
+                    let book =
+                        studium_import::fetch_openlibrary_book("https://openlibrary.org", &isbn)?
+                            .ok_or_else(|| format!("no book matched ISBN '{isbn}'"))?;
+                    studium_import::external_work_from_book(&book)
+                } else {
+                    work_by_identifier(&client, &identifier)?.ok_or_else(|| {
+                        format!("no scholarly work matched identifier '{identifier}'")
+                    })?
+                };
                 let duplicate = work.doi.as_ref().and_then(|doi| {
                     store.list_items(100_000).ok()?.into_iter().find(|item| {
                         item.fields
