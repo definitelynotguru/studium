@@ -2053,9 +2053,9 @@ fn menu_definitions() -> [(
             "View",
             vec![
                 ("view-advanced-search", "Advanced Search"),
-                ("view-unfiled", "Unfiled Items"),
-                ("view-duplicates", "Duplicate Items"),
-                ("view-trash", "Trash"),
+                ("view-unfiled", tr("Unfiled Items")),
+                ("view-duplicates", tr("Duplicate Items")),
+                ("view-trash", tr("Trash")),
                 ("view-theme-system", "Theme: System"),
                 ("view-theme-dark", "Theme: Dark"),
                 ("view-theme-light", "Theme: Light"),
@@ -3111,12 +3111,12 @@ const ADVANCED_OPERATORS: [SearchOperator; 8] = [
 fn search_field_label(field: SearchField) -> &'static str {
     match field {
         SearchField::Any => "Any",
-        SearchField::Title => "Title",
-        SearchField::Creator => "Creator",
+        SearchField::Title => tr("Title"),
+        SearchField::Creator => tr("Creator"),
         SearchField::Tag => "Tag",
-        SearchField::Date => "Date",
+        SearchField::Date => tr("Date"),
         SearchField::Doi => "DOI",
-        SearchField::Publication => "Publication",
+        SearchField::Publication => tr("Publication"),
         SearchField::Abstract => "Abstract",
         SearchField::ItemKind => "Kind",
     }
@@ -4934,12 +4934,14 @@ fn item_context_menu_overlay(s: &State, dark: bool) -> El {
     );
     if bibliographic {
         entries.push(
-            entry("context-copy-citation".into(), "Copy citation".to_owned()).on_press(
-                |s: &mut State, tx: &mut Tx| {
-                    s.context_menu = None;
-                    copy_selected_citation(s, tx, false);
-                },
-            ),
+            entry(
+                "context-copy-citation".into(),
+                tr("Copy citation").to_owned(),
+            )
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.context_menu = None;
+                copy_selected_citation(s, tx, false);
+            }),
         );
         entries.push(
             entry(
@@ -5423,7 +5425,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             .center()
             .radius(radius::SM)
             .fill(t.control_off)
-            .child(text("Trash").font(type_::LABEL).color(t.text))
+            .child(text(tr("Trash")).font(type_::LABEL).color(t.text))
             .on_press(|s: &mut State| trash_selected_item(s))
     };
 
@@ -5586,7 +5588,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     s.selected = 0;
                 })
                 .child(
-                    text("Unfiled Items")
+                    text(tr("Unfiled Items"))
                         .font(type_::BODY)
                         .color(t.text)
                         .grow(1.0),
@@ -5621,7 +5623,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     s.selected = 0;
                 })
                 .child(
-                    text("Duplicate Items")
+                    text(tr("Duplicate Items"))
                         .font(type_::BODY)
                         .color(t.text)
                         .grow(1.0),
@@ -5636,7 +5638,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             row()
                 .key("collection-trash")
                 .role("button")
-                .label("Trash")
+                .label(tr("Trash"))
                 .w_full()
                 .h(30.0)
                 .px(8.0)
@@ -5655,7 +5657,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     s.selected_saved_search = None;
                     s.selected = 0;
                 })
-                .child(text("Trash").font(type_::BODY).color(t.text).grow(1.0))
+                .child(text(tr("Trash")).font(type_::BODY).color(t.text).grow(1.0))
                 .child(
                     text(
                         s.items
@@ -5709,7 +5711,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .center()
                         .radius(radius::SM)
                         .fill(t.control_off)
-                        .child(text("New").font(type_::LABEL).color(t.text))
+                        .child(text(tr("New")).font(type_::LABEL).color(t.text))
                         .on_press(|s: &mut State| create_collection_from_editor(s)),
                 ),
         )
@@ -5844,7 +5846,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     text_input(&s.saved_search_name, type_::BODY)
                         .key("saved-search-new-name")
                         .label("Saved search name")
-                        .placeholder("Search name", t.text_secondary)
+                        .placeholder(tr("Search name"), t.text_secondary)
                         .color(t.text)
                         .w(146.0)
                         .h(26.0)
@@ -5943,7 +5945,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     .center()
                     .radius(radius::SM)
                     .fill(t.control_off)
-                    .child(text("Delete search").font(type_::LABEL).color(t.text))
+                    .child(text(tr("Delete search")).font(type_::LABEL).color(t.text))
                     .on_press(|s: &mut State| delete_selected_saved_search(s)),
             ),
     );
@@ -6222,9 +6224,13 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .radius(radius::SM)
                         .fill(t.control_off)
                         .child(
-                            text(if s.syncing { "Syncing…" } else { "Sync now" })
-                                .font(type_::LABEL)
-                                .color(t.text),
+                            text(if s.syncing {
+                                tr("Syncing…")
+                            } else {
+                                tr("Sync now")
+                            })
+                            .font(type_::LABEL)
+                            .color(t.text),
                         )
                         .on_press(|s: &mut State| request_sync(s)),
                 )
@@ -6273,7 +6279,7 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .center()
                         .radius(radius::SM)
                         .fill(t.control_off)
-                        .child(text("New").font(type_::LABEL).color(t.text))
+                        .child(text(tr("New")).font(type_::LABEL).color(t.text))
                         .on_press(|s: &mut State| create_workspace_from_editor(s)),
                 ),
         );
@@ -6462,10 +6468,10 @@ fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         });
     for column in visible_column_order(s) {
         let (key, label, width) = match column {
-            LibrarySortColumn::Title => ("sort-title", "Title", None),
-            LibrarySortColumn::Creator => ("sort-creator", "Creator", Some(180.0)),
-            LibrarySortColumn::Date => ("sort-date", "Date", Some(72.0)),
-            LibrarySortColumn::Publication => ("sort-publication", "Publication", Some(160.0)),
+            LibrarySortColumn::Title => ("sort-title", tr("Title"), None),
+            LibrarySortColumn::Creator => ("sort-creator", tr("Creator"), Some(180.0)),
+            LibrarySortColumn::Date => ("sort-date", tr("Date"), Some(72.0)),
+            LibrarySortColumn::Publication => ("sort-publication", tr("Publication"), Some(160.0)),
             LibrarySortColumn::Doi => ("sort-doi", "DOI", Some(120.0)),
             LibrarySortColumn::Url => ("sort-url", "URL", Some(150.0)),
             LibrarySortColumn::Added => ("sort-added", "Added", Some(96.0)),
@@ -12686,14 +12692,18 @@ fn detail_pane(
                 row()
                     .key("copy-citation")
                     .role("button")
-                    .label("Copy citation")
+                    .label(tr("Copy citation"))
                     .h(28.0)
                     .px(8.0)
                     .center()
                     .radius(radius::SM)
                     .fill(secondary.alpha(0.14))
                     .on_press(|s: &mut State, tx: &mut Tx| copy_selected_citation(s, tx, false))
-                    .child(text("Copy citation").font(type_::LABEL).color(text_color)),
+                    .child(
+                        text(tr("Copy citation"))
+                            .font(type_::LABEL)
+                            .color(text_color),
+                    ),
             )
             .child(
                 row()
