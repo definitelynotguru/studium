@@ -11999,6 +11999,19 @@ fn remove_creator_row(s: &mut State, index: usize) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CreatorRowDrag(usize);
+
+fn reorder_creator_rows(s: &mut State, from: usize, to: usize) {
+    let len = s.creator_editor.rows.len();
+    if from >= len || to >= len || from == to {
+        return;
+    }
+    let row = s.creator_editor.rows.remove(from);
+    s.creator_editor.rows.insert(to, row);
+    persist_creator_rows(s);
+}
+
 fn move_creator_row(s: &mut State, index: usize, delta: i32) {
     let len = s.creator_editor.rows.len();
     let Some(target) = index.checked_add_signed(delta as isize) else {
@@ -12104,6 +12117,13 @@ fn creator_editor_section(state: &State, text_color: Color, secondary: Color, bo
                 .key(format!("creator-row-{index}"))
                 .w_full()
                 .gap(3.0)
+                .drag_payload(CreatorRowDrag(index))
+                .accepts_payload(move |_s: &State, payload| payload.is::<CreatorRowDrag>())
+                .on_payload_drop(move |s: &mut State, payload, _point, _| {
+                    if let Some(dragged) = payload.downcast_ref::<CreatorRowDrag>() {
+                        reorder_creator_rows(s, dragged.0, index);
+                    }
+                })
                 .child(name_row)
                 .child(
                     row()
@@ -27508,6 +27528,46 @@ print(json.dumps({"section_items": [
             .filter(|item| item.title() == "Memory safety" && !item.deleted)
             .count();
         assert_eq!(visible, 1, "only the primary remains visible");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn creator_rows_reorder_through_drag_drop() {
+        let (path, _) = isolated_test_state("creator-drag-reorder");
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let mut item = Item::new(library, ItemKind::JournalArticle);
+        item.set_field("title", "Creator drag").unwrap();
+        item.creators
+            .push(studium_core::Creator::person("Ada", "Lovelace", 0));
+        item.creators
+            .push(studium_core::Creator::person("Alan", "Turing", 1));
+        item.creators
+            .push(studium_core::Creator::person("Grace", "Hopper", 2));
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.upsert_item(&item).unwrap();
+        }
+        let mut state = State::with_db(&path);
+        state.selected = 0;
+        state.sync_creator_editor();
+        reorder_creator_rows(&mut state, 2, 0);
+        let store = Store::open(&path).unwrap();
+        let reloaded = store.item(item.id).unwrap().unwrap();
+        let last_names: Vec<String> = reloaded
+            .creators
+            .iter()
+            .filter_map(|creator| match &creator.name {
+                studium_core::CreatorName::Person { last, .. } => Some(last.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(last_names, vec!["Hopper", "Lovelace", "Turing"]);
+        for (order, creator) in reloaded.creators.iter().enumerate() {
+            assert_eq!(creator.order, order as u32, "order fields rewritten");
+        }
         let _ = std::fs::remove_file(&path);
     }
 
