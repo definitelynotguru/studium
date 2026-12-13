@@ -5149,12 +5149,38 @@ fn item_context_menu_overlay(s: &State, dark: bool) -> El {
             .child(text(label).font(type_::LABEL).color(t.text))
     };
     let mut entries: Vec<El> = Vec::new();
-    entries.push(
-        entry("context-open".into(), "Open PDF".to_owned()).on_press(|s: &mut State| {
-            s.context_menu = None;
-            open_selected_reader(s);
-        }),
-    );
+    let openable = Store::open(s.db_path.clone()).ok().and_then(|store| {
+        let mut kinds = Vec::new();
+        if item.kind == ItemKind::Attachment {
+            if let Ok(Some(attachment)) = store.attachment_by_item_id(item.id) {
+                kinds.push(attachment.content_type);
+            }
+        }
+        if let Ok(attachments) = store.attachments_for_item(item.id) {
+            kinds.extend(
+                attachments
+                    .into_iter()
+                    .map(|attachment| attachment.content_type),
+            );
+        }
+        if kinds.iter().any(|kind| kind == "application/pdf") {
+            Some("Open PDF")
+        } else if kinds.iter().any(|kind| kind == "application/epub+zip") {
+            Some("Open EPUB")
+        } else if kinds.iter().any(|kind| kind == "text/html") {
+            Some("Open snapshot")
+        } else {
+            None
+        }
+    });
+    if let Some(open_label) = openable {
+        entries.push(
+            entry("context-open".into(), open_label.to_owned()).on_press(|s: &mut State| {
+                s.context_menu = None;
+                open_selected_reader(s);
+            }),
+        );
+    }
     if bibliographic {
         entries.push(
             entry(
@@ -5215,6 +5241,16 @@ fn item_context_menu_overlay(s: &State, dark: bool) -> El {
             entry("context-restore".into(), restore_label).on_press(|s: &mut State| {
                 s.context_menu = None;
                 restore_selected_item(s);
+            }),
+        );
+        entries.push(
+            entry(
+                "context-delete-permanently".into(),
+                "Delete permanently".to_owned(),
+            )
+            .on_press(|s: &mut State| {
+                s.context_menu = None;
+                delete_selected_item_permanently(s);
             }),
         );
     } else {
@@ -14709,7 +14745,27 @@ fn open_selected_reader(s: &mut State) {
         s.status = "Select an item before opening the reader".to_owned();
         return;
     };
-    let attachments = Store::open(s.db_path.clone())
+    let store = Store::open(s.db_path.clone());
+    if item.kind == ItemKind::Attachment {
+        let own = store
+            .as_ref()
+            .ok()
+            .and_then(|store| store.attachment_by_item_id(item.id).ok().flatten());
+        if let Some(attachment) = own {
+            let fallback = attachment.parent_item_id.unwrap_or(item.id);
+            if attachment.content_type == "application/pdf" {
+                open_pdf_attachment_reader(s, &attachment, fallback);
+            } else if attachment.content_type == "application/epub+zip" {
+                open_ebook_reader(s, &attachment, fallback);
+            } else if attachment.content_type == "text/html" {
+                open_snapshot_reader(s, &attachment, fallback);
+            } else {
+                s.status = "This attachment type has no internal reader".to_owned();
+            }
+            return;
+        }
+    }
+    let attachments = store
         .and_then(|store| store.attachments_for_item(item.id))
         .unwrap_or_default();
     if let Some(attachment) = attachments
@@ -27141,7 +27197,10 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             "secondary press opens menu"
         );
         assert!(rt.find("context-menu").is_some());
-        assert!(rt.find("context-open").is_some());
+        assert!(
+            rt.find("context-open").is_none(),
+            "items without readable attachments hide the open action"
+        );
         assert!(rt.find("context-copy-citation").is_some());
         assert!(rt.find("context-trash").is_some());
         assert_eq!(rt.state.selected, 0, "menu targets the pressed row");
@@ -27157,6 +27216,62 @@ Book One,\"Smith, Ann\",2020,,Publisher House,tag1,book\n";
             rt.state.status
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn context_menu_adapts_to_readable_attachments_and_trash() {
+        let (path, mut state) = isolated_test_state("context-adapts");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studium-pdf/tests/fixtures/text.pdf");
+        let work = std::env::temp_dir().join(format!("context-{}.pdf", ItemId::new()));
+        std::fs::copy(&fixture, &work).unwrap();
+        let library = {
+            let store = Store::open(&path).unwrap();
+            store.ensure_library("My Library").unwrap()
+        };
+        let prepared = studium_import::prepare_pdf_import(&work).unwrap();
+        let outcome = {
+            let mut store = Store::open(&path).unwrap();
+            studium_import::persist_pdf_import(&mut store, library, prepared).unwrap()
+        };
+        let studium_import::PdfImportOutcome::Imported { parent_item, .. } = outcome else {
+            panic!("fresh import succeeds");
+        };
+        state.items = vec![parent_item];
+        state.context_menu = Some(ItemContextMenu {
+            item_index: 0,
+            x: 400.0,
+            y: 300.0,
+        });
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(
+            rt.find("context-open").is_some(),
+            "items with a PDF expose the open action"
+        );
+        assert!(
+            rt.find("context-delete-permanently").is_none(),
+            "library view hides permanent deletion"
+        );
+
+        rt.update(|s, _| {
+            s.context_menu = None;
+            s.special_view = Some(LibrarySpecialView::Trash);
+            s.items[0].deleted = true;
+            s.context_menu = Some(ItemContextMenu {
+                item_index: 0,
+                x: 400.0,
+                y: 300.0,
+            });
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.find("context-delete-permanently").is_some(),
+            "trash view exposes permanent deletion"
+        );
+        assert!(rt.find("context-restore").is_some());
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&work);
     }
 
     #[test]
