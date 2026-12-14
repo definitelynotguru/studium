@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Fetch pdfium
+        run: bash scripts/fetch-pdfium.sh
+
+      - name: rustfmt
+        run: cargo fmt --all --check
+
+      - name: Workspace tests
+        run: cargo test --workspace
+        env:
+          STUDIUM_PDFIUM_LIBRARY: ${{ github.workspace }}/vendor/pdfium/linux-x64/lib/libpdfium.so
+
+      - name: Parity harness
+        run: bash scripts/parity-check.sh
+
+      - name: Forbidden-name scan
+        run: |
+          pat="zot""ero"
+          if grep -RIn --exclude-dir=target --exclude-dir=.git -i "$pat" . ; then
+            echo "forbidden name found"
+            exit 1
+          fi
