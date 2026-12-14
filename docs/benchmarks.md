@@ -12,8 +12,9 @@ rendering and startup figures for both applications equally.
 | CLI startup and search | 43 ms | n/a (no CLI) | Process spawn, database open, one search |
 | Application startup to visible window | 522 ms | 712 ms | Median-style single measurement, warm disk cache |
 | Idle memory, populated library | 169 MB | 357 MB (empty library) | Main process RSS after settling |
-| Indexing throughput | 564 items/s | not measured | 100,000 items with 2,000-word full text each |
-| Search latency, 100,000 documents | see below | not measured | Zipfian corpus, ranked FTS query |
+| Indexing throughput | 614 items/s | not measured | 100,000 items with 2,000-word full text each, sustained over the full corpus |
+| Search latency, selective query, 100,000 documents | 13 to 17 ms | not measured | Two-word topic query matching about 2 percent of the corpus |
+| Search latency, worst case, 100,000 documents | 443 ms | not measured | Three common terms matching nearly every document; cost scales with match count because every match is ranked |
 | PDF rendering | 32 to 52 ms/page | shares the same engine family | 8 pages per paper, width 1632 px |
 
 ## What the numbers do not yet cover
@@ -81,12 +82,14 @@ Benchmarking is only useful if it changes the software. It already has:
 - Reindexing was quadratic. `item_id` is unindexed in the FTS5 table, so
   every reindex delete scanned the whole index. Throughput fell to
   12 items/s by ten thousand items. Deletes now go through a rowid side
-  table and throughput is 564 items/s, a 47x improvement.
-- Database size is about 82 KB per item for 12 KB of text. Full text is
+  table and throughput is 614 items/s, a 51x improvement.
+- Database size is about 65 KB per item for 12 KB of text. Full text is
   stored in item fields, in normalized form, and inside the FTS index.
   Shrinking this amplification is planned work.
-- Search latency at 100,000 documents is dominated by ranking every match.
-  Optimizing ranked retrieval is planned work; see the roadmap.
+- Search latency scales with match count because every match is ranked
+  before the limit applies. Selective queries answer in 13 to 17 ms at
+  100,000 documents. A query matching nearly the whole library takes
+  443 ms. Reducing worst-case cost is planned work; see the roadmap.
 
 ## Reproduction
 
