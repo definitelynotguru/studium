@@ -134,6 +134,18 @@ impl Store {
         self.conn.pragma_update(None, "journal_mode", "WAL")?;
         self.conn.pragma_update(None, "synchronous", "NORMAL")?;
         self.conn.execute_batch(SCHEMA)?;
+        // Backfill the FTS rowid map once for databases created before it existed.
+        let needs_backfill: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM item_search) AND NOT EXISTS(SELECT 1 FROM item_search_rows)",
+            [],
+            |row| row.get::<_, i64>(0).map(|v| v != 0),
+        )?;
+        if needs_backfill {
+            self.conn.execute(
+                "INSERT OR REPLACE INTO item_search_rows (item_id, row_id) SELECT item_id, rowid FROM item_search",
+                [],
+            )?;
+        }
         self.ensure_column(
             "external_works",
             "topics_json",
@@ -862,7 +874,14 @@ impl Store {
 
     fn reindex_item_tx(tx: &Connection, item: &Item) -> Result<()> {
         let id = item.id.to_string();
-        tx.execute("DELETE FROM item_search WHERE item_id = ?1", params![id])?;
+        tx.execute(
+            "DELETE FROM item_search WHERE rowid IN (SELECT row_id FROM item_search_rows WHERE item_id = ?1)",
+            params![id],
+        )?;
+        tx.execute(
+            "DELETE FROM item_search_rows WHERE item_id = ?1",
+            params![id],
+        )?;
         let creators = item
             .creators
             .iter()
@@ -880,6 +899,10 @@ impl Store {
             "INSERT INTO item_search (item_id, title, creators, tags, body)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![item.id.to_string(), item.title(), creators, tags, body],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO item_search_rows (item_id, row_id) VALUES (?1, ?2)",
+            params![item.id.to_string(), tx.last_insert_rowid()],
         )?;
         Ok(())
     }
@@ -1263,7 +1286,7 @@ impl Store {
         }
         for id in &descendants {
             tx.execute(
-                "DELETE FROM item_search WHERE item_id = ?1",
+                "DELETE FROM item_search WHERE rowid IN (SELECT row_id FROM item_search_rows WHERE item_id = ?1)",
                 params![id.to_string()],
             )?;
             tx.execute("DELETE FROM items WHERE id = ?1", params![id.to_string()])?;
@@ -3304,6 +3327,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS item_search USING fts5(
     tags,
     body,
     tokenize = 'unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE IF NOT EXISTS item_search_rows (
+    item_id TEXT PRIMARY KEY,
+    row_id INTEGER NOT NULL
 );
 
 INSERT OR IGNORE INTO schema_migrations (version) VALUES (1);
