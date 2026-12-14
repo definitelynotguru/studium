@@ -1,38 +1,121 @@
 # Studium
 
-**Research and knowledge management. Knowledge, connected.**
+A native, local-first research workspace. Collect papers, read them in a fast asynchronous PDF and EPUB reader, annotate them, connect them in a knowledge graph, and cite them. Written in Rust on the Rune toolkit, with a CLI and a local HTTP API driven by the same engine as the desktop shell.
 
-A native, local-first research workspace for collecting, reading, connecting and citing knowledge. Built with Rust and Rune.
+![Studium demo](docs/assets/demo.gif)
 
-> Status: early foundation. The first implementation pass is establishing the typed domain core, SQLite storage, programmable CLI, parity methodology, and Rune shell architecture.
+## Screenshots
 
-## Principles
+| Library | Reader |
+| --- | --- |
+| ![Library, dark](docs/assets/library-dark.png) | ![PDF reader, dark](docs/assets/reader-dark.png) |
+| ![Library, light](docs/assets/library-light.png) | ![PDF reader, light](docs/assets/reader-light.png) |
 
-- **Local-first:** your library, notes, files, annotations and graph remain usable without a network.
-- **Programmable:** the same Rust engine powers the desktop UI, CLI and local API.
-- **Native reading:** asynchronous PDF rendering, intelligent caching, split-screen reading and responsive annotation tools.
-- **Connected research:** citations, references, authors, topics, notes and unread relevant research become a first-class knowledge graph.
-- **Research workspaces:** questions, hypotheses, reading queues, evidence boards and progress are project objects rather than loose files.
-- **Verifiable parity:** behavior and visual compatibility are tested through executable scenarios, not remembered manually.
+## Features
 
-## Programmable interface
+**Library management**
 
-The target CLI surface is:
+- Collections and nested subcollections, tags with colors, saved searches, feeds, duplicate detection and merge, trash with restore
+- Quick search across titles, creators, tags, notes, and the full text of every imported PDF and EPUB
+- Advanced search builder with field, operator, and boolean composition
+- Identifier import: paste a DOI, PMID, arXiv id, or ISBN and the item is created with full metadata from OpenAlex and OpenLibrary
+- Bulk PDF import with embedded metadata extraction, folder import, drag and drop import from the filesystem
+- Undo and redo across library edits, annotation edits, collection operations, and merges
+
+**Reading**
+
+- Asynchronous PDF rendering through PDFium: continuous and paginated scrolling, true zoom with persistent fit modes, rotation, encrypted PDFs, text search inside the document
+- EPUB and web snapshot readers with font, margin, and spacing controls and exact position anchoring
+- Split-pane reading, tabbed documents, tab reordering, session restore
+- Read aloud with pause, resume, and position tracking
+
+**Annotations**
+
+- Highlights, underlines, ink with pressure-sensitive width, text notes, image annotations, eraser
+- Custom colors beyond the preset palette, per-annotation comments, drag to move, full undo
+- Pinned annotation sidebar with navigation and editing
+- EPUB and snapshot highlights with their own sidebar
+
+**Knowledge graph and workspaces**
+
+- A local graph over citations, references, authors, topics, notes, and annotations
+- Ranked discovery of related research through OpenAlex enrichment
+- Research workspaces: questions, hypotheses with confidence history, reading queues, evidence boards
+
+**Citations**
+
+- APA, MLA, Chicago, and IEEE styles for copy citations and bibliographies
+- Page locators pulled from the open reader position
+
+**Sync and programmability**
+
+- Sync with a reference-protocol server, including attachment files and interactive conflict resolution
+- External-process plugin API: context menu actions, validated mutations, sidebar sections
+- Full CLI and a localhost HTTP API over the same command surface as the UI
+- German and English interface catalogs, system locale negotiation
+
+## Installation
+
+There are no binary releases yet. Build from source:
 
 ```sh
-studium import ./papers
-studium search "memory safety"
-studium cite --style apa
-studium export --format bibtex
-studium item lookup 10.1038/nature12373
-studium item lookup arXiv:1706.03762
-studium enrich <item-id> --discover 5
-studium graph --collection rust
-studium pdf rotate paper.pdf --pages 0 --degrees 90
-studium serve --addr 127.0.0.1:8642
+git clone https://github.com/definitelynotguru/studium.git
+cd studium
+scripts/fetch-pdfium.sh
+export STUDIUM_PDFIUM_LIBRARY="$PWD/vendor/pdfium/linux-x64/lib/libpdfium.so"
+cargo build --release
 ```
 
-The CLI and UI are intentionally thin adapters over the same core commands and queries.
+Run the desktop application:
+
+```sh
+./target/release/studium-app
+```
+
+Run the CLI:
+
+```sh
+./target/release/studium --help
+```
+
+Requirements: a Rust stable toolchain, a C linker, and the pinned PDFium build fetched by `scripts/fetch-pdfium.sh`.
+
+## Supported platforms
+
+- **Linux x86_64**: developed and tested here. This is the only platform with continuous verification.
+- **macOS and Windows**: the engine and the Rune shell are portable, but the PDFium bootstrap script is Linux-only today and neither platform is tested. Treat both as unsupported until the bootstrap and CI cover them.
+
+## Migration and interoperability
+
+Import formats: BibTeX, RIS, CSL JSON, MODS XML, CSV, and clipboard auto-detection of the same. Export formats: BibTeX, RIS, CSL JSON, CSV.
+
+Moving an existing library is the deciding factor for most users, so import correctness is treated as a first-class feature with round-trip fixtures rather than a best-effort converter. The current state:
+
+- **BibTeX, RIS, CSL JSON**: full import with duplicate detection, unknown fields preserved in `extra` for lossless round trips.
+- **MODS XML**: full records with host volume, issue, pages, creator roles, and record-id dedupe.
+- **Direct database migration from the legacy reference application's own storage format**: planned, not implemented. See the roadmap.
+
+## Roadmap
+
+Ordered by priority. The feature set above is complete and tested; this list is what comes next.
+
+1. **Migration path from the legacy reference application**: direct import of its native database and storage layout, including collections, tags, notes, and annotation positions.
+2. **Benchmarks as a permanent gate**: startup time, idle memory, indexing throughput, search latency, PDF render latency, and scroll performance measured in CI against fixed corpus sizes. Current numbers live in [docs/benchmarks.md](docs/benchmarks.md).
+3. **Binary releases**: signed Linux packages first, then macOS and Windows once platform support is real.
+4. **Group libraries**: shared collections over the sync protocol. Needs server infrastructure that does not exist yet.
+5. **Wider localization**: the catalog infrastructure is in place with English and German complete; more locales are mechanical work.
+
+Tracked architectural limitations and upstream toolkit gaps are documented in [docs/parity-inventory.md](docs/parity-inventory.md) and [docs/rune-gap-log.md](docs/rune-gap-log.md).
+
+## Development
+
+```sh
+cargo test --workspace     # unit and integration tests
+scripts/parity-check.sh    # behavioral parity harness
+scripts/gate.sh            # the full validation gate
+```
+
+CI runs rustfmt, the workspace tests, and the parity harness on every push. PDFium is pinned and fetched per machine; `vendor/pdfium` is not committed. Rune is pinned to an exact revision because it is pre-release.
 
 ## Workspace layout
 
@@ -40,45 +123,25 @@ The CLI and UI are intentionally thin adapters over the same core commands and q
 | --- | --- |
 | `studium-core` | Typed domain model, commands, queries, events, graph and workspace vocabulary |
 | `studium-store` | SQLite persistence, migrations, invariants, normalized metadata and FTS5 indexing |
-| `studium-formats` | Import/export format parsing and serialization, covering BibTeX, CSL JSON and RIS |
-| `studium-cite` | Citation and bibliography formatting through a dedicated citation seam |
-| `studium-pdf` | PDF engine seam, PDFium integration, extraction, asynchronous rendering policy and page-structure editing |
-| `studium-graph` | Knowledge graph construction, neighborhood queries and discovery logic |
+| `studium-formats` | Import/export parsing and serialization: BibTeX, RIS, CSL JSON, MODS, CSV |
+| `studium-import` | Identifier resolution, embedded PDF metadata, webpage metadata import |
+| `studium-cite` | Citation and bibliography formatting |
+| `studium-pdf` | PDFium integration, extraction, asynchronous rendering, page editing |
+| `studium-ebook` | EPUB parsing, layout, and reading state |
+| `studium-graph` | Knowledge graph construction, neighborhood queries, discovery |
+| `studium-feed` | Syndication feed parsing and conversion |
+| `studium-sync` | Sync protocol client, conflict preservation |
+| `studium-plugin` | External plugin protocol, discovery, validated mutations |
 | `studium-cli` | `studium` command-line interface |
-| `studium-app` | Native Rune desktop shell |
+| `studium-app` | Native desktop shell |
 
 ## Documents
 
-- [Rust rewrite principles](docs/rust-rewrite-principles.md)
 - [Architecture](docs/architecture.md)
-- [Parity inventory](docs/parity-inventory.md)
-- [Rune gap log](docs/rune-gap-log.md)
-- [Technology decisions](docs/technology-decisions.md)
-- [Local API](docs/local-api.md)
+- [Rust rewrite principles](docs/rust-rewrite-principles.md)
 - [Import/export formats](docs/import-export-formats.md)
+- [Plugin protocol](docs/plugins.md)
+- [Local API](docs/local-api.md)
+- [Parity inventory](docs/parity-inventory.md)
+- [Technology decisions](docs/technology-decisions.md)
 - [Domain glossary](GLOSSARY.md)
-
-## Development
-
-```sh
-cargo check
-cargo test
-scripts/parity-check.sh
-cargo run -p studium-cli -- --help
-cargo run -p studium-app
-```
-
-PDF features use PDFium at runtime. On a Linux x86_64 development machine, bootstrap the pinned PDFium build with:
-
-```sh
-scripts/fetch-pdfium.sh
-export STUDIUM_PDFIUM_LIBRARY="$PWD/vendor/pdfium/linux-x64/lib/libpdfium.so"
-```
-
-The `vendor/pdfium` directory is local machine state and is not committed.
-
-Rune is pinned to an exact development revision because it is pre-release. The workspace root carries the required `[patch.crates-io]` entries at the same revision.
-
-## License
-
-AGPL-3.0-or-later
