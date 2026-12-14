@@ -26,15 +26,18 @@ fn word_stream(seed: u64, words: usize) -> String {
 }
 
 fn bench_insert_and_search(corpus: usize) -> serde_json::Value {
-    let dir = std::env::temp_dir().join(format!("studium-bench-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = std::path::PathBuf::from("/tmp/studium-bench-corpus");
+    let reuse = std::env::var("BENCH_REUSE_DB").is_ok() && dir.join("bench.db").exists();
+    if !reuse {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("bench.db");
     let mut store = Store::open(&db).expect("open bench db");
     let library = store.ensure_library("bench").expect("library");
 
     let t0 = Instant::now();
-    for i in 0..corpus {
+    for i in 0..if reuse { 0 } else { corpus } {
         let mut item = Item::new(library, ItemKind::JournalArticle);
         item.fields.insert(
             "title".into(),
@@ -62,11 +65,10 @@ fn bench_insert_and_search(corpus: usize) -> serde_json::Value {
         timings.push(serde_json::json!({ "query": q, "hits": hits.len(), "micros": elapsed.as_micros() }));
     }
     let db_bytes = std::fs::metadata(&db).map(|m| m.len()).unwrap_or(0);
-    let _ = std::fs::remove_dir_all(&dir);
     serde_json::json!({
         "corpus": corpus,
         "insert_total_ms": insert_elapsed.as_millis(),
-        "insert_per_sec": (corpus as f64 / insert_elapsed.as_secs_f64()) as u64,
+        "insert_per_sec": if reuse { 0 } else { (corpus as f64 / insert_elapsed.as_secs_f64().max(0.001)) as u64 },
         "db_bytes": db_bytes,
         "queries": timings,
     })

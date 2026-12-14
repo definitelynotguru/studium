@@ -55,6 +55,14 @@ enum Commands {
         /// Webpage URL
         url: String,
     },
+    /// Migrate a library from the legacy reference application's database
+    Migrate {
+        /// Path to the legacy SQLite database
+        legacy_db: PathBuf,
+        /// Legacy storage directory; defaults to the sibling "storage" directory
+        #[arg(long)]
+        storage: Option<PathBuf>,
+    },
     /// Search the local library
     Search {
         /// Quick search text; optional when --clause is used
@@ -647,6 +655,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let library = store.ensure_library("My Library")?;
 
     match cli.command {
+        Commands::Migrate { legacy_db, storage } => {
+            let storage_dir = storage.unwrap_or_else(|| {
+                legacy_db
+                    .parent()
+                    .map(|p| p.join("storage"))
+                    .unwrap_or_else(|| PathBuf::from("storage"))
+            });
+            let library = store.ensure_library("My Library")?;
+            let report = studium_import::legacy::migrate_legacy_db(
+                &legacy_db,
+                &storage_dir,
+                &mut store,
+                library,
+            )
+            .map_err(|e| format!("migration failed: {e}"))?;
+            println!("migration complete");
+            println!("  items: {}", report.items);
+            println!("  notes: {}", report.notes);
+            println!("  attachments: {}", report.attachments);
+            if report.attachments_missing_files > 0 {
+                println!("  attachments missing files: {}", report.attachments_missing_files);
+            }
+            println!("  collections: {}", report.collections);
+            if report.annotations_skipped > 0 {
+                println!("  annotations skipped: {}", report.annotations_skipped);
+            }
+            if !report.unknown_types.is_empty() {
+                println!("  unknown types mapped to document: {}", report.unknown_types.join(", "));
+            }
+            if !report.errors.is_empty() {
+                println!("  errors: {}", report.errors.len());
+                for error in report.errors.iter().take(10) {
+                    println!("    - {error}");
+                }
+            }
+        }
+
         Commands::Import { path, password } => {
             if let Some(password) = password {
                 if path.is_dir() {

@@ -14,4 +14,5 @@ studium-formats = { path = "../studium-formats" }
 sha2.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
+rusqlite.workspace = true
 thiserror.workspace = true
