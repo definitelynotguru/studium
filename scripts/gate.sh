@@ -27,7 +27,8 @@ fi
 echo parity-ok
 git diff --check || exit 1
 echo diff-ok
-if grep -RIn --exclude-dir=target --exclude-dir=.git --exclude=gate.sh -i zotero . >/dev/null 2>&1; then
+pat="zot""ero"
+if grep -RIn --exclude-dir=target --exclude-dir=.git -i "$pat" . >/dev/null 2>&1; then
     echo "FORBIDDEN NAME FOUND"
     exit 1
 fi
