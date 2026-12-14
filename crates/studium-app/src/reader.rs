@@ -2671,7 +2671,10 @@ pub(crate) fn request_item_enrichment(s: &mut State) {
         });
 }
 
-pub(crate) fn enrich_item_background(db: PathBuf, item_id: ItemId) -> Result<ItemEnrichment, String> {
+pub(crate) fn enrich_item_background(
+    db: PathBuf,
+    item_id: ItemId,
+) -> Result<ItemEnrichment, String> {
     let mut store = Store::open(db).map_err(|error| error.to_string())?;
     let item = store
         .item(item_id)
@@ -2892,7 +2895,11 @@ pub(crate) fn go_to_previous_search_match(s: &mut State) {
     go_to_search_match(s, -1);
 }
 
-pub(crate) fn pdf_read_aloud_utterances(path: &std::path::Path, page: u32, page_count: u32) -> Vec<String> {
+pub(crate) fn pdf_read_aloud_utterances(
+    path: &std::path::Path,
+    page: u32,
+    page_count: u32,
+) -> Vec<String> {
     let mut engine = PdfiumEngine;
     let last = (page + 24).min(page_count.saturating_sub(1));
     let mut utterances = Vec::new();
@@ -3262,7 +3269,12 @@ pub(crate) fn persist_reader_view_state(s: &State) {
     }
 }
 
-pub(crate) fn reader_button(key: &'static str, label: &'static str, fill: Color, color: Color) -> El {
+pub(crate) fn reader_button(
+    key: &'static str,
+    label: &'static str,
+    fill: Color,
+    color: Color,
+) -> El {
     row()
         .key(key)
         .role("button")

@@ -345,4 +345,3 @@ pub(crate) fn menu_bar_overlay(s: &State, dark: bool) -> El {
                 .children(menu_entries),
         )
 }
-

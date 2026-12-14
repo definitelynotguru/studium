@@ -825,4 +825,3 @@ pub(crate) fn note_color_button(
         })
         .child(text("").font(type_::LABEL))
 }
-

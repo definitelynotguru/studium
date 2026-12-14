@@ -1,53 +1,58 @@
 {
   "index_search": {
-    "corpus": 100000,
-    "db_bytes": 8229830656,
-    "insert_per_sec": 564,
-    "insert_total_ms": 177144,
+    "corpus": 5000,
+    "db_bytes": 322580480,
+    "insert_per_sec": 747,
+    "insert_total_ms": 6692,
     "queries": [
       {
         "hits": 25,
-        "micros": 359204,
+        "micros": 1986,
         "query": "attention transformer"
       },
       {
         "hits": 25,
-        "micros": 371529,
+        "micros": 2164,
         "query": "protein folding"
       },
       {
-        "hits": 25,
-        "micros": 513343,
+        "hits": 13,
+        "micros": 1387,
         "query": "quantum entropy lattice"
       },
       {
         "hits": 25,
-        "micros": 351587,
+        "micros": 1980,
         "query": "climate glacier"
       },
       {
         "hits": 0,
-        "micros": 187,
+        "micros": 83,
         "query": "nonexistentxyzzy"
+      },
+      {
+        "hits": 25,
+        "micros": 22980,
+        "query": "study model analysis"
       }
     ]
   },
-  "machine": "devin-vm-software-gl",
+  "machine": "unlabeled",
   "pdf_render": [
     {
-      "ms_per_page": 39.8,
+      "ms_per_page": 39.7,
       "pages": 8,
       "paper": "attention",
       "target_width": 1632
     },
     {
-      "ms_per_page": 52.0,
+      "ms_per_page": 52.2,
       "pages": 8,
       "paper": "diffusion",
       "target_width": 1632
     },
     {
-      "ms_per_page": 32.3,
+      "ms_per_page": 32.2,
       "pages": 8,
       "paper": "resnet",
       "target_width": 1632

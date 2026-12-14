@@ -99,8 +99,8 @@ Moving an existing library is the deciding factor for most users, so import corr
 
 Ordered by priority. The feature set above is complete and tested; this list is what comes next.
 
-1. **Migration path from the legacy reference application**: direct import of its native database and storage layout, including collections, tags, notes, and annotation positions.
-2. **Benchmarks as a permanent gate**: startup time, idle memory, indexing throughput, search latency, PDF render latency, and scroll performance measured in CI against fixed corpus sizes. Current numbers live in [docs/benchmarks.md](docs/benchmarks.md).
+1. **Migration depth**: the direct database migration shipped (see above). Remaining gaps: group library migration, saved searches, feed subscriptions, and linked-file attachment styles beyond stored files.
+2. **Performance work driven by benchmarks**: search ranking cost and database size amplification are the known targets. Numbers and methodology live in [docs/benchmarks.md](docs/benchmarks.md); the harness runs as a permanent gate next.
 3. **Binary releases**: signed Linux packages first, then macOS and Windows once platform support is real.
 4. **Group libraries**: shared collections over the sync protocol. Needs server infrastructure that does not exist yet.
 5. **Wider localization**: the catalog infrastructure is in place with English and German complete; more locales are mechanical work.

@@ -687,4 +687,3 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         )
 }
-

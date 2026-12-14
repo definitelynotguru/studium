@@ -23,6 +23,7 @@ pub struct MigrationReport {
     pub collections: usize,
     pub tags: usize,
     pub annotations_skipped: usize,
+    pub annotations_imported: usize,
     pub unknown_types: Vec<String>,
     pub errors: Vec<String>,
 }
@@ -104,7 +105,9 @@ pub fn migrate_legacy_db(
                 )
                 .map_err(|e| e.to_string())?;
             let pairs: Vec<(i64, String)> = fstmt
-                .query_map([item_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                .query_map([item_id], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })
                 .map_err(|e| e.to_string())?
                 .filter_map(|r| r.ok())
                 .collect();
@@ -135,7 +138,11 @@ pub fn migrate_legacy_db(
                 .filter_map(|r| r.ok())
                 .collect();
             for (first, last, order, type_id, field_mode) in crows {
-                let first = if field_mode == 1 { String::new() } else { first };
+                let first = if field_mode == 1 {
+                    String::new()
+                } else {
+                    first
+                };
                 creators.push((first, last, order, type_id));
             }
             let mut tags = Vec::new();
@@ -279,6 +286,7 @@ pub fn migrate_legacy_db(
                 report.errors.push(format!("attachment item: {e}"));
                 continue;
             }
+            id_map.insert(_legacy_id, attachment_item.id);
             let attachment = Attachment {
                 id: AttachmentId::new(),
                 item_id: attachment_item.id,
@@ -354,11 +362,91 @@ pub fn migrate_legacy_db(
         }
     }
 
-    // Count skipped annotations for the report.
-    if let Ok(count) = conn.query_row("SELECT COUNT(*) FROM itemAnnotations", [], |r| {
-        r.get::<_, i64>(0)
-    }) {
-        report.annotations_skipped = count as usize;
+    // Annotations: the position json format is compatible with studium's
+    // reader, so highlights, underlines, ink and notes transfer directly.
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT itemID, parentItemID, type, text, comment, color, pageLabel, sortIndex, position
+                 FROM itemAnnotations",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows: Vec<(
+            i64,
+            i64,
+            i64,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            String,
+            String,
+        )> = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok())
+            .collect();
+        for (_id, parent, kind, text, comment, color, page_label, sort_index, position) in rows {
+            let Some(attachment_item) = id_map.get(&parent).copied() else {
+                report.annotations_skipped += 1;
+                continue;
+            };
+            let kind = match kind {
+                1 => studium_core::AnnotationKind::Highlight,
+                2 => studium_core::AnnotationKind::Note,
+                3 => studium_core::AnnotationKind::Image,
+                4 => studium_core::AnnotationKind::Ink,
+                5 => studium_core::AnnotationKind::Underline,
+                _ => {
+                    report.annotations_skipped += 1;
+                    continue;
+                }
+            };
+            let position: serde_json::Value = match serde_json::from_str(&position) {
+                Ok(value) => value,
+                Err(_) => {
+                    report.annotations_skipped += 1;
+                    continue;
+                }
+            };
+            let mut annotation_item = Item::new(library, ItemKind::Annotation);
+            let _ = annotation_item.set_field(
+                "title",
+                text.clone().unwrap_or_else(|| "Annotation".to_owned()),
+            );
+            if store.upsert_item(&annotation_item).is_err() {
+                report.annotations_skipped += 1;
+                continue;
+            }
+            let annotation = studium_core::Annotation {
+                id: annotation_item.id,
+                attachment_item_id: attachment_item,
+                kind,
+                page_label: page_label.unwrap_or_default(),
+                sort_index,
+                position,
+                text,
+                comment,
+                color: color.unwrap_or_else(|| "#ffd400".to_owned()),
+            };
+            if store.upsert_annotation(&annotation).is_ok() {
+                report.annotations_imported += 1;
+            } else {
+                report.annotations_skipped += 1;
+            }
+        }
     }
 
     Ok(report)

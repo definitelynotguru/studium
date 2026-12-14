@@ -691,7 +691,12 @@ pub(crate) fn persist_metadata_field(s: &mut State, key: &'static str) {
     }
 }
 
-pub(crate) fn detail_section(label: &str, value: String, text_color: Color, secondary: Color) -> El {
+pub(crate) fn detail_section(
+    label: &str,
+    value: String,
+    text_color: Color,
+    secondary: Color,
+) -> El {
     col()
         .key(format!("detail-{label}"))
         .w_full()
@@ -699,4 +704,3 @@ pub(crate) fn detail_section(label: &str, value: String, text_color: Color, seco
         .child(text(label).font(type_::LABEL).color(secondary))
         .child(text(value).font(type_::BODY).color(text_color))
 }
-

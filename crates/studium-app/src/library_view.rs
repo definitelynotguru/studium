@@ -1590,4 +1590,3 @@ pub(crate) fn apply_reader_fit(s: &mut State, fit_page: bool) {
     }
     persist_reader_view_state(s);
 }
-

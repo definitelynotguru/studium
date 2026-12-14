@@ -2,7 +2,12 @@
 use super::*;
 use crate::library::*;
 
-pub(crate) fn workspace_action_button(key: String, label: String, text_color: Color, secondary: Color) -> El {
+pub(crate) fn workspace_action_button(
+    key: String,
+    label: String,
+    text_color: Color,
+    secondary: Color,
+) -> El {
     row()
         .key(key)
         .role("button")
@@ -1115,7 +1120,11 @@ pub(crate) fn graph_node(
         )
 }
 
-pub(crate) fn creator_edit_for_key<'a>(s: &'a mut State, index: usize, key: &str) -> &'a mut TextEdit {
+pub(crate) fn creator_edit_for_key<'a>(
+    s: &'a mut State,
+    index: usize,
+    key: &str,
+) -> &'a mut TextEdit {
     let row = &mut s.creator_editor.rows[index];
     match key {
         "first" => &mut row.first,
@@ -1309,7 +1318,12 @@ pub(crate) fn toggle_creator_name_mode(s: &mut State, index: usize) {
     persist_creator_rows(s);
 }
 
-pub(crate) fn creator_editor_section(state: &State, text_color: Color, secondary: Color, border: Color) -> El {
+pub(crate) fn creator_editor_section(
+    state: &State,
+    text_color: Color,
+    secondary: Color,
+    border: Color,
+) -> El {
     let mut section = col()
         .key("detail-Creators")
         .w_full()
@@ -1629,7 +1643,10 @@ pub(crate) fn extract_note_links(text: &str) -> Vec<String> {
     links
 }
 
-pub(crate) fn note_backlinks(note_texts: &BTreeMap<ItemId, String>, target_title: &str) -> Vec<ItemId> {
+pub(crate) fn note_backlinks(
+    note_texts: &BTreeMap<ItemId, String>,
+    target_title: &str,
+) -> Vec<ItemId> {
     note_texts
         .iter()
         .filter(|(_, text)| {
@@ -2464,7 +2481,11 @@ pub(crate) fn mutate_workspace_model(
     true
 }
 
-pub(crate) fn persist_workspace_question_text(s: &mut State, workspace_index: usize, question_index: usize) {
+pub(crate) fn persist_workspace_question_text(
+    s: &mut State,
+    workspace_index: usize,
+    question_index: usize,
+) {
     let Some(text) = s.workspaces.get(workspace_index).and_then(|workspace| {
         s.question_editors
             .get(&(workspace.id, question_index))
@@ -2487,7 +2508,11 @@ pub(crate) fn persist_workspace_question_text(s: &mut State, workspace_index: us
     }
 }
 
-pub(crate) fn toggle_workspace_question_status(s: &mut State, workspace_index: usize, question_index: usize) {
+pub(crate) fn toggle_workspace_question_status(
+    s: &mut State,
+    workspace_index: usize,
+    question_index: usize,
+) {
     if mutate_workspace_model(s, workspace_index, |workspace| {
         let Some(question) = workspace.questions.get_mut(question_index) else {
             return false;
@@ -2527,7 +2552,11 @@ pub(crate) fn adjust_workspace_question_priority(
     }
 }
 
-pub(crate) fn link_selected_item_to_question(s: &mut State, workspace_index: usize, question_index: usize) {
+pub(crate) fn link_selected_item_to_question(
+    s: &mut State,
+    workspace_index: usize,
+    question_index: usize,
+) {
     let Some(item_id) = selected_collection_target_item(s) else {
         s.status = "Select an item before linking a question".to_owned();
         return;
@@ -2601,7 +2630,12 @@ pub(crate) fn adjust_workspace_hypothesis_confidence(
     }
 }
 
-pub(crate) fn move_queue_entry(s: &mut State, workspace_index: usize, entry_index: usize, delta: i32) {
+pub(crate) fn move_queue_entry(
+    s: &mut State,
+    workspace_index: usize,
+    entry_index: usize,
+    delta: i32,
+) {
     if mutate_workspace_model(s, workspace_index, |workspace| {
         let Some(target) = entry_index.checked_add_signed(delta as isize) else {
             return false;
@@ -2637,7 +2671,11 @@ pub(crate) fn cycle_queue_entry_status(s: &mut State, workspace_index: usize, en
     }
 }
 
-pub(crate) fn cycle_queue_entry_priority(s: &mut State, workspace_index: usize, entry_index: usize) {
+pub(crate) fn cycle_queue_entry_priority(
+    s: &mut State,
+    workspace_index: usize,
+    entry_index: usize,
+) {
     if mutate_workspace_model(s, workspace_index, |workspace| {
         let Some(entry) = workspace.reading_queue.get_mut(entry_index) else {
             return false;
@@ -2918,7 +2956,11 @@ pub(crate) fn open_workspace_evidence_item(s: &mut State, item_id: ItemId) {
     }
 }
 
-pub(crate) fn remove_workspace_evidence(s: &mut State, workspace_index: usize, evidence_id: EvidenceId) {
+pub(crate) fn remove_workspace_evidence(
+    s: &mut State,
+    workspace_index: usize,
+    evidence_id: EvidenceId,
+) {
     let Some(workspace) = s.workspaces.get_mut(workspace_index) else {
         return;
     };

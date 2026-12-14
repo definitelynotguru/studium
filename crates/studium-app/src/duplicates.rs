@@ -83,7 +83,10 @@ pub(crate) fn duplicate_partners(items: &[Item], item_id: ItemId) -> Vec<ItemId>
         .collect()
 }
 
-pub(crate) fn duplicate_field_differences(primary: &Item, duplicate: &Item) -> Vec<(String, String, String)> {
+pub(crate) fn duplicate_field_differences(
+    primary: &Item,
+    duplicate: &Item,
+) -> Vec<(String, String, String)> {
     let keys = primary
         .fields
         .keys()

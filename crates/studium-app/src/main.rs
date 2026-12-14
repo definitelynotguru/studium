@@ -217,22 +217,22 @@ mod duplicates;
 mod ebook;
 use duplicates::*;
 use ebook::*;
-mod l10n;
 mod details;
+mod l10n;
 mod library;
 mod library_view;
+mod menus;
 mod notes;
 mod reader;
-mod menus;
 mod workspace;
 use details::*;
+use l10n::{negotiate_system_locale, tr};
 use library::*;
 use library_view::*;
+use menus::*;
 use notes::*;
 use reader::*;
-use menus::*;
 use workspace::*;
-use l10n::{negotiate_system_locale, tr};
 
 struct ReadAloudState {
     item_id: ItemId,

@@ -675,14 +675,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("  notes: {}", report.notes);
             println!("  attachments: {}", report.attachments);
             if report.attachments_missing_files > 0 {
-                println!("  attachments missing files: {}", report.attachments_missing_files);
+                println!(
+                    "  attachments missing files: {}",
+                    report.attachments_missing_files
+                );
             }
             println!("  collections: {}", report.collections);
+            println!("  annotations: {}", report.annotations_imported);
             if report.annotations_skipped > 0 {
                 println!("  annotations skipped: {}", report.annotations_skipped);
             }
             if !report.unknown_types.is_empty() {
-                println!("  unknown types mapped to document: {}", report.unknown_types.join(", "));
+                println!(
+                    "  unknown types mapped to document: {}",
+                    report.unknown_types.join(", ")
+                );
             }
             if !report.errors.is_empty() {
                 println!("  errors: {}", report.errors.len());

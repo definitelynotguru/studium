@@ -320,7 +320,11 @@ pub(crate) fn subtree_matches(
         })
 }
 
-pub(crate) fn item_matches_query(item: &Item, query: &str, note_texts: &BTreeMap<ItemId, String>) -> bool {
+pub(crate) fn item_matches_query(
+    item: &Item,
+    query: &str,
+    note_texts: &BTreeMap<ItemId, String>,
+) -> bool {
     query.is_empty()
         || item.title().to_lowercase().contains(query)
         || item
@@ -797,7 +801,11 @@ pub(crate) fn collection_target_for_item(s: &State, item_id: ItemId) -> ItemId {
     item_id
 }
 
-pub(crate) fn drop_collection_on_collection(s: &mut State, dragged: CollectionId, target_index: usize) {
+pub(crate) fn drop_collection_on_collection(
+    s: &mut State,
+    dragged: CollectionId,
+    target_index: usize,
+) {
     let Some(target) = s
         .collections
         .get(target_index)
@@ -1670,4 +1678,3 @@ pub(crate) fn advanced_search_panel(
     }
     panel
 }
-
