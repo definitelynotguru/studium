@@ -1,0 +1,168 @@
+name: release
+
+# Tag pushes publish; a manual dispatch only builds and uploads workflow
+# artifacts, so a broken packaging change never reaches a published release.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    # Publishing creates a release and uploads assets; the workflow default is read.
+    permissions:
+      contents: write
+    env:
+      STUDIUM_PDFIUM_LIBRARY: ${{ github.workspace }}/vendor/pdfium/linux-x64/lib/libpdfium.so
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+
+      - name: System dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libfontconfig1-dev libxkbcommon-dev \
+            libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libxfixes-dev libxrender-dev xvfb
+
+      - name: Fetch pdfium
+        run: bash scripts/fetch-pdfium.sh
+
+      # A tag runs the same gate as ci before anything is packaged. The parity
+      # harness needs Python's http.server, which ubuntu-latest already has.
+      - name: rustfmt
+        run: cargo fmt --all --check
+
+      - name: Workspace tests
+        run: cargo test --workspace
+
+      - name: Parity harness
+        run: bash scripts/parity-check.sh
+
+      - name: Forbidden-name scan
+        run: |
+          pat="zot""ero"
+          if grep -RIn --exclude-dir=target --exclude-dir=.git -i "$pat" . ; then
+            echo "forbidden name found"
+            exit 1
+          fi
+
+      - name: Build release binaries
+        run: cargo build --release -p studium-app -p studium-cli
+
+      - name: Package
+        run: bash scripts/build-packages.sh
+
+      - name: Inspect the release artifacts
+        run: |
+          set -euo pipefail
+          version="$(awk '/^\[workspace.package\]/{f=1} f && /^version = /{gsub(/[",]/,""); print $3; exit}' Cargo.toml)"
+          deb="dist/studium_${version}_amd64.deb"
+          appimage="dist/Studium-${version}-x86_64.AppImage"
+          test -f "$deb"
+          test -f "$appimage"
+          test -f dist/SHA256SUMS.txt
+          (cd dist && sha256sum --check SHA256SUMS.txt)
+          work="$(mktemp -d)"
+          (cd "$work" && ar x "$GITHUB_WORKSPACE/$deb")
+          ls "$work"
+          test -f "$work/debian-binary"
+          tar -xOf "$work/control.tar.gz" ./control
+          tar -tzf "$work/data.tar.gz" | grep -qx './usr/bin/studium'
+          tar -tzf "$work/data.tar.gz" | grep -qx './usr/bin/studium-app'
+          tar -tzf "$work/data.tar.gz" | grep -qx './usr/lib/libpdfium.so'
+          echo "deb layout ok"
+          test "$(head -c 4 "$appimage")" = "$(printf '\x7fELF')"
+          chmod +x "$appimage"
+          "$appimage" --appimage-extract >/dev/null
+          test -x squashfs-root/AppRun
+          test -f squashfs-root/usr/bin/studium
+          test -f squashfs-root/usr/bin/studium-app
+          test -f squashfs-root/usr/lib/libpdfium.so
+          test -f squashfs-root/studium.desktop
+          test -f squashfs-root/studium.png
+          echo "appimage contents ok"
+          # AppRun routes arguments to the CLI and a bare launch to the app.
+          ./squashfs-root/AppRun --version > version.txt
+          grep -qx 'studium .*' version.txt
+          echo "apprun cli routing ok"
+
+      # The smoke tests load PDFium from the packages, so the workspace copy
+      # fetched for the test suite must not be reachable through the env.
+      - name: Install the deb and smoke-test the bundled PDFium
+        run: |
+          set -euo pipefail
+          unset STUDIUM_PDFIUM_LIBRARY
+          sudo apt-get install -y ./dist/studium_*_amd64.deb
+          dpkg -L studium
+          studium --version
+          if ldd /usr/bin/studium-app | grep -i "not found"; then exit 1; fi
+          echo "no unresolved shared libraries"
+          cp crates/studium-pdf/tests/fixtures/text.pdf "${RUNNER_TEMP}/rotate.pdf"
+          studium pdf rotate "${RUNNER_TEMP}/rotate.pdf" --pages 0 --degrees 90
+          LD_LIBRARY_PATH="$PWD/squashfs-root/usr/lib" \
+            squashfs-root/usr/bin/studium pdf rotate "${RUNNER_TEMP}/rotate.pdf" --pages 0 --degrees 180
+          echo "bundled PDFium loads from both packages"
+
+      - name: Bare AppRun launch starts the app
+        run: |
+          set -euo pipefail
+          unset STUDIUM_PDFIUM_LIBRARY
+          timeout 30s xvfb-run -a ./squashfs-root/AppRun &
+          pid=$!
+          for _ in $(seq 1 20); do
+            if pgrep -f squashfs-root/usr/bin/studium-app >/dev/null; then
+              found=1
+              break
+            fi
+            sleep 0.5
+          done
+          kill "$pid" 2>/dev/null || true
+          pkill -f squashfs-root/usr/bin/studium-app 2>/dev/null || true
+          test "${found:-}" = 1
+          echo "apprun bare launch starts studium-app"
+
+      - name: Upload packaged artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: studium-linux-x86_64
+          path: |
+            dist/studium_*_amd64.deb
+            dist/Studium-*-x86_64.AppImage
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish the GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          assets=("dist/studium_${version}_amd64.deb" "dist/Studium-${version}-x86_64.AppImage" "dist/SHA256SUMS.txt")
+          for asset in "${assets[@]}"; do test -f "$asset"; done
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # Re-run: update only the assets, keep any edited release notes.
+            gh release upload "$tag" "${assets[@]}" --clobber
+          else
+            gh release create "$tag" "${assets[@]}" --verify-tag \
+              --title "Studium $version" --notes-file "docs/releases/v${version}.md"
+          fi

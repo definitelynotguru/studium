@@ -4651,7 +4651,7 @@ dependencies = [
 
 [[package]]
 name = "studium-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "image",
  "lopdf",
@@ -4675,7 +4675,7 @@ dependencies = [
 
 [[package]]
 name = "studium-cite"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hayagriva",
  "serde_yaml",
@@ -4685,7 +4685,7 @@ dependencies = [
 
 [[package]]
 name = "studium-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "serde",
@@ -4707,7 +4707,7 @@ dependencies = [
 
 [[package]]
 name = "studium-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4719,7 +4719,7 @@ dependencies = [
 
 [[package]]
 name = "studium-ebook"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "studium-core",
  "thiserror 2.0.21",
@@ -4737,7 +4737,7 @@ dependencies = [
 
 [[package]]
 name = "studium-formats"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "roxmltree",
  "serde",
@@ -4748,7 +4748,7 @@ dependencies = [
 
 [[package]]
 name = "studium-graph"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4760,7 +4760,7 @@ dependencies = [
 
 [[package]]
 name = "studium-import"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rusqlite",
  "serde_json",
@@ -4776,7 +4776,7 @@ dependencies = [
 
 [[package]]
 name = "studium-pdf"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "lopdf",
  "pdfium-render",
@@ -4785,7 +4785,7 @@ dependencies = [
 
 [[package]]
 name = "studium-plugin"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4795,7 +4795,7 @@ dependencies = [
 
 [[package]]
 name = "studium-store"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rusqlite",
  "serde_json",
