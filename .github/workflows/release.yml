@@ -116,6 +116,7 @@ jobs:
           set -euo pipefail
           unset STUDIUM_PDFIUM_LIBRARY
           sudo apt-get install -y ./dist/studium_*_amd64.deb
+          sudo ldconfig
           dpkg -L studium
           studium --version
           if ldd /usr/bin/studium-app | grep -i "not found"; then exit 1; fi
