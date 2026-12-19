@@ -56,6 +56,8 @@ A native, local-first research workspace. Collect papers, read them in a fast as
 
 ## Installation
 
+### Linux
+
 Download the latest Linux package from [Releases](https://github.com/definitelynotguru/studium/releases/latest):
 
 ```sh
@@ -65,7 +67,21 @@ chmod +x Studium-<version>-x86_64.AppImage && ./Studium-<version>-x86_64.AppImag
 
 Both packages bundle the pinned PDFium build, so there is nothing else to install. The `.deb` ships `studium-app` and the `studium` CLI; the AppImage runs the app with no arguments and the CLI with any argument.
 
-To build from source:
+### Windows
+
+Every push to `main` builds a single `Studium-Setup.exe` on Windows CI. It installs the desktop app (`studium-app.exe`), the CLI (`studium.exe`), the pinned PDFium library, and the licenses into `%LOCALAPPDATA%\Programs\Studium` for the current user, without administrator rights. It is a CI build artifact, not a published release asset yet.
+
+1. Open the repository's **Actions** tab, pick the latest successful **ci** run on `main`, and download the `Studium-Setup.exe` artifact (GitHub requires signing in to download artifacts). It downloads as the installer itself, not a zip.
+2. Run `Studium-Setup.exe`. The installer is not code-signed, so Windows SmartScreen shows "Windows protected your PC": choose **More info**, then **Run anyway**.
+3. Finish the wizard and start Studium from the Start menu. Nothing else needs to be downloaded or extracted.
+
+The CLI lives next to the app, for example `"%LOCALAPPDATA%\Programs\Studium\studium.exe" --help`. Uninstall from **Settings > Apps** or the **Uninstall Studium** Start menu entry.
+
+Windows x64 only; ARM64 is not built.
+
+### From source
+
+To build from source on Linux:
 
 ```sh
 git clone https://github.com/definitelynotguru/studium.git
@@ -79,8 +95,9 @@ Requirements: a Rust stable toolchain, a C linker, and the pinned PDFium build f
 
 ## Supported platforms
 
-- **Linux x86_64**: developed and tested here. This is the only platform with continuous verification.
-- **macOS and Windows**: the engine and the Rune shell are portable, but the PDFium bootstrap script is Linux-only today and neither platform is tested. Treat both as unsupported until the bootstrap and CI cover them.
+- **Linux x86_64**: developed and tested here; CI runs the full workspace tests and the parity harness.
+- **Windows x64**: CI builds the release binaries with MSVC, packages them with the pinned PDFium DLL (`scripts/fetch-pdfium-windows.sh`) into `Studium-Setup.exe`, installs it, and imports and searches a PDF with the installed CLI. The parity harness runs on Linux only.
+- **macOS**: the engine and the Rune shell are portable, but there is no PDFium bootstrap or CI for it. Treat it as unsupported.
 
 ## Migration and interoperability
 
@@ -98,7 +115,7 @@ The v1.0.0 feature set is complete and tested. This list is what comes next, in 
 
 1. **Migration depth**: group libraries, saved searches, feed subscriptions, and linked-file attachment styles are not migrated by the direct database import yet.
 2. **Search performance**: ranking cost and database size amplification are the known targets. Numbers and methodology live in [docs/benchmarks.md](docs/benchmarks.md).
-3. **More platforms**: macOS and Windows packages once the PDFium bootstrap and CI cover them.
+3. **More platforms**: a signed Windows installer published with releases, and macOS packages once the PDFium bootstrap and CI cover it.
 4. **Group libraries**: shared collections over the sync protocol. Needs server infrastructure that does not exist yet.
 5. **Wider localization**: the catalog infrastructure is in place with English and German complete; more locales are mechanical work.
 
@@ -112,7 +129,7 @@ scripts/parity-check.sh    # behavioral parity harness
 scripts/gate.sh            # the full validation gate
 ```
 
-CI runs rustfmt, the workspace tests, and the parity harness on every push. A `v*` tag reruns the same gate, then builds and publishes the packages; the release notes for a version live in `docs/releases/v<version>.md`. `scripts/build-packages.sh` builds the same `.deb` and AppImage locally. PDFium is pinned and fetched per machine; `vendor/pdfium` is not committed. Rune is pinned to an exact revision because it is pre-release.
+CI runs rustfmt, the workspace tests, and the parity harness on every push, and builds, installs, and smoke-tests the Windows installer. A `v*` tag reruns the same gate, then builds and publishes the packages; the release notes for a version live in `docs/releases/v<version>.md`. `scripts/build-packages.sh` builds the same `.deb` and AppImage locally. PDFium is pinned and fetched per machine; `vendor/pdfium` is not committed. Rune is pinned to an exact revision because it is pre-release.
 
 ## Workspace layout
 

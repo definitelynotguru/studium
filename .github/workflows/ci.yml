@@ -38,3 +38,122 @@ jobs:
             echo "forbidden name found"
             exit 1
           fi
+
+  windows:
+    runs-on: windows-latest
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Fetch pdfium
+        shell: bash
+        run: bash scripts/fetch-pdfium-windows.sh
+
+      - name: Release build
+        run: cargo build --release --locked -p studium-app -p studium-cli
+
+      - name: Build Studium-Setup.exe
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          $version = ((cargo pkgid -p studium-app) -split '[#@]')[-1]
+          if ($version -notmatch '^\d+\.\d+\.\d+') { throw "unexpected workspace version '$version'" }
+          & $iscc "/DAppVersion=$version" installer\studium.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-FileHash target\installer\Studium-Setup.exe -Algorithm SHA256 | Format-List
+
+      - name: Install from Studium-Setup.exe
+        shell: pwsh
+        run: |
+          $setup = Start-Process target\installer\Studium-Setup.exe -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/LOG=$env:RUNNER_TEMP\setup.log"
+          if ($setup.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log"; exit $setup.ExitCode }
+          $app = "$env:LOCALAPPDATA\Programs\Studium"
+          foreach ($file in 'studium-app.exe', 'studium.exe', 'pdfium.dll', 'LICENSE', 'PDFIUM-LICENSE') {
+            if (-not (Test-Path "$app\$file")) { throw "installer did not place $file in $app" }
+          }
+          $dll = (Get-FileHash "$app\pdfium.dll" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($dll -ne 'b9324fe77556753e24443b8ff1d03b39a3aa01ccd6e56e7debb82922438e8965') { throw "installed pdfium.dll hash $dll" }
+          "STUDIUM_HOME=$app" >> $env:GITHUB_ENV
+
+      - name: Installed CLI imports and searches a PDF
+        shell: pwsh
+        run: |
+          Remove-Item Env:STUDIUM_PDFIUM_LIBRARY -ErrorAction SilentlyContinue
+          $work = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\cli-smoke"
+          Set-Location $work
+          if (Test-Path pdfium.dll) { throw 'smoke directory must not contain pdfium.dll' }
+          $db = "$work\smoke.db"
+          $fixture = "$env:GITHUB_WORKSPACE\crates\studium-pdf\tests\fixtures\text.pdf"
+          $import = & "$env:STUDIUM_HOME\studium.exe" --db $db import $fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $import
+          if (-not ($import -match 'imported=1')) { throw "expected imported=1, got: $import" }
+          $search = (& "$env:STUDIUM_HOME\studium.exe" --db $db search "systems research" --json) -join "`n"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $search
+          if (-not ($search -match 'Memory safety in systems research')) { throw 'search did not return the extracted PDF text' }
+
+      - name: Installed GUI opens the library and a PDF
+        shell: pwsh
+        run: |
+          Remove-Item Env:STUDIUM_PDFIUM_LIBRARY -ErrorAction SilentlyContinue
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing, Microsoft.VisualBasic
+          $shots = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\gui-screens"
+          function Save-Screen($name) {
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+            $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+            $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $bitmap.Save("$shots\$name.png", [System.Drawing.Imaging.ImageFormat]::Png)
+            $graphics.Dispose(); $bitmap.Dispose()
+          }
+          $home_dir = if ($env:HOME) { $env:HOME } else { $env:STUDIUM_HOME }
+          $db = "$home_dir\.local\share\studium\studium.db"
+          "HOME=$env:HOME app database: $db"
+          & "$env:STUDIUM_HOME\studium.exe" --db $db import "$env:GITHUB_WORKSPACE\crates\studium-pdf\tests\fixtures\text.pdf"
+          $shortcut = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Studium\Studium.lnk"
+          if (-not (Test-Path $shortcut)) { throw "installer did not create the Start menu shortcut" }
+          Start-Process $shortcut
+          Start-Sleep -Seconds 20
+          $app = Get-Process studium-app -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $app) { throw 'studium-app is not running after launching the Start menu shortcut' }
+          if ($app.HasExited) { throw "studium-app exited with code $($app.ExitCode)" }
+          [Microsoft.VisualBasic.Interaction]::AppActivate($app.Id)
+          Start-Sleep -Seconds 2
+          Save-Screen 'library'
+          [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+          Start-Sleep -Seconds 10
+          Save-Screen 'pdf-open'
+          if ($app.HasExited) { throw "studium-app exited with code $($app.ExitCode) after opening the PDF" }
+          Stop-Process -Id $app.Id
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-gui-screens
+          path: ${{ runner.temp }}/gui-screens
+          if-no-files-found: warn
+
+      - name: Uninstall
+        shell: pwsh
+        run: |
+          $uninstall = Start-Process "$env:STUDIUM_HOME\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          if ($uninstall.ExitCode -ne 0) { exit $uninstall.ExitCode }
+          Start-Sleep -Seconds 3
+          foreach ($file in 'studium-app.exe', 'studium.exe', 'pdfium.dll') {
+            if (Test-Path "$env:STUDIUM_HOME\$file") { throw "uninstaller left $file behind" }
+          }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: target/installer/Studium-Setup.exe
+          archive: false
+          if-no-files-found: error
