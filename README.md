@@ -56,7 +56,16 @@ A native, local-first research workspace. Collect papers, read them in a fast as
 
 ## Installation
 
-There are no binary releases yet. Build from source:
+Download the latest Linux package from [Releases](https://github.com/definitelynotguru/studium/releases/latest):
+
+```sh
+sudo apt install ./studium_<version>_amd64.deb   # Debian, Ubuntu, and derivatives
+chmod +x Studium-<version>-x86_64.AppImage && ./Studium-<version>-x86_64.AppImage  # any distribution
+```
+
+Both packages bundle the pinned PDFium build, so there is nothing else to install. The `.deb` ships `studium-app` and the `studium` CLI; the AppImage runs the app with no arguments and the CLI with any argument.
+
+To build from source:
 
 ```sh
 git clone https://github.com/definitelynotguru/studium.git
@@ -66,19 +75,7 @@ export STUDIUM_PDFIUM_LIBRARY="$PWD/vendor/pdfium/linux-x64/lib/libpdfium.so"
 cargo build --release
 ```
 
-Run the desktop application:
-
-```sh
-./target/release/studium-app
-```
-
-Run the CLI:
-
-```sh
-./target/release/studium --help
-```
-
-Requirements: a Rust stable toolchain, a C linker, and the pinned PDFium build fetched by `scripts/fetch-pdfium.sh`.
+Requirements: a Rust stable toolchain, a C linker, and the pinned PDFium build fetched by `scripts/fetch-pdfium.sh`. To build the release packages locally after the release build, run `scripts/build-packages.sh`.
 
 ## Supported platforms
 
@@ -97,11 +94,11 @@ Moving an existing library is the deciding factor for most users, so import corr
 
 ## Roadmap
 
-Ordered by priority. The feature set above is complete and tested; this list is what comes next.
+The v1.0.0 feature set is complete and tested. This list is what comes next, in priority order.
 
-1. **Migration depth**: the direct database migration shipped (see above). Remaining gaps: group library migration, saved searches, feed subscriptions, and linked-file attachment styles beyond stored files.
-2. **Performance work driven by benchmarks**: search ranking cost and database size amplification are the known targets. Numbers and methodology live in [docs/benchmarks.md](docs/benchmarks.md); the harness runs as a permanent gate next.
-3. **Binary releases**: signed Linux packages first, then macOS and Windows once platform support is real.
+1. **Migration depth**: group libraries, saved searches, feed subscriptions, and linked-file attachment styles are not migrated by the direct database import yet.
+2. **Search performance**: ranking cost and database size amplification are the known targets. Numbers and methodology live in [docs/benchmarks.md](docs/benchmarks.md).
+3. **More platforms**: macOS and Windows packages once the PDFium bootstrap and CI cover them.
 4. **Group libraries**: shared collections over the sync protocol. Needs server infrastructure that does not exist yet.
 5. **Wider localization**: the catalog infrastructure is in place with English and German complete; more locales are mechanical work.
 
@@ -115,7 +112,7 @@ scripts/parity-check.sh    # behavioral parity harness
 scripts/gate.sh            # the full validation gate
 ```
 
-CI runs rustfmt, the workspace tests, and the parity harness on every push. PDFium is pinned and fetched per machine; `vendor/pdfium` is not committed. Rune is pinned to an exact revision because it is pre-release.
+CI runs rustfmt, the workspace tests, and the parity harness on every push. A `v*` tag reruns the same gate, then builds and publishes the packages; the release notes for a version live in `docs/releases/v<version>.md`. `scripts/build-packages.sh` builds the same `.deb` and AppImage locally. PDFium is pinned and fetched per machine; `vendor/pdfium` is not committed. Rune is pinned to an exact revision because it is pre-release.
 
 ## Workspace layout
 

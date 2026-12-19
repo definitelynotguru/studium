@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Studium
+Comment=Local-first research workspace for collecting, reading, and citing
+Comment[de]=Lokale Forschungs-Werkbank zum Sammeln, Lesen und Zitieren
+Exec=studium-app %u
+Icon=studium
+Terminal=false
+Categories=Office;Education;Science;
+MimeType=application/pdf;application/epub+zip;
+Keywords=research;pdf;epub;citations;reference;library;notes;
+StartupWMClass=Studium
