@@ -90,7 +90,7 @@ Moving an existing library is the deciding factor for most users, so import corr
 
 - **BibTeX, RIS, CSL JSON**: full import with duplicate detection, unknown fields preserved in `extra` for lossless round trips.
 - **MODS XML**: full records with host volume, issue, pages, creator roles, and record-id dedupe.
-- **Direct database migration from the legacy reference application's own storage format**: planned, not implemented. See the roadmap.
+- **Direct database migration from the legacy reference application's storage**: implemented with annotations carried over. Remaining gaps for group libraries, saved searches, feed subscriptions, and linked-file attachments are listed in the roadmap.
 
 ## Roadmap
 

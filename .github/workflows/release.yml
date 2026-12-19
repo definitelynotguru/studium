@@ -86,15 +86,33 @@ jobs:
           tar -tzf "$work/data.tar.gz" | grep -qx './usr/bin/studium-app'
           tar -tzf "$work/data.tar.gz" | grep -qx './usr/lib/libpdfium.so'
           echo "deb layout ok"
-          test "$(head -c 4 "$appimage")" = "$(printf '\x7fELF')" && echo "appimage is an ELF"
+          test "$(head -c 4 "$appimage")" = "$(printf '\x7fELF')"
+          chmod +x "$appimage"
+          "$appimage" --appimage-extract >/dev/null
+          test -x squashfs-root/AppRun
+          test -f squashfs-root/usr/bin/studium
+          test -f squashfs-root/usr/bin/studium-app
+          test -f squashfs-root/usr/lib/libpdfium.so
+          test -f squashfs-root/studium.desktop
+          test -f squashfs-root/studium.png
+          echo "appimage contents ok"
 
-      - name: Install the deb and smoke-test the CLI
+      # The smoke tests load PDFium from the packages, so the workspace copy
+      # fetched for the test suite must not be reachable through the env.
+      - name: Install the deb and smoke-test the bundled PDFium
         run: |
+          set -euo pipefail
+          unset STUDIUM_PDFIUM_LIBRARY
           sudo apt-get install -y ./dist/studium_*_amd64.deb
           dpkg -L studium
           studium --version
           if ldd /usr/bin/studium-app | grep -i "not found"; then exit 1; fi
           echo "no unresolved shared libraries"
+          cp crates/studium-pdf/tests/fixtures/text.pdf "${RUNNER_TEMP}/rotate.pdf"
+          studium pdf rotate "${RUNNER_TEMP}/rotate.pdf" --pages 0 --degrees 90
+          LD_LIBRARY_PATH="$PWD/squashfs-root/usr/lib" \
+            squashfs-root/usr/bin/studium pdf rotate "${RUNNER_TEMP}/rotate.pdf" --pages 0 --degrees 180
+          echo "bundled PDFium loads from both packages"
 
       - name: Upload packaged artifacts
         uses: actions/upload-artifact@v4
