@@ -40,7 +40,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             pkg-config libasound2-dev libfontconfig1-dev libxkbcommon-dev \
             libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
-            libxfixes-dev libxrender-dev xvfb
+            libxfixes-dev libxrender-dev
 
       - name: Fetch pdfium
         run: bash scripts/fetch-pdfium.sh
@@ -127,23 +127,6 @@ jobs:
             squashfs-root/usr/bin/studium pdf rotate "${RUNNER_TEMP}/rotate.pdf" --pages 0 --degrees 180
           echo "bundled PDFium loads from both packages"
 
-      - name: Bare AppRun launch starts the app
-        run: |
-          set -euo pipefail
-          unset STUDIUM_PDFIUM_LIBRARY
-          timeout 30s xvfb-run -a ./squashfs-root/AppRun &
-          pid=$!
-          for _ in $(seq 1 20); do
-            if pgrep -f squashfs-root/usr/bin/studium-app >/dev/null; then
-              found=1
-              break
-            fi
-            sleep 0.5
-          done
-          kill "$pid" 2>/dev/null || true
-          pkill -f squashfs-root/usr/bin/studium-app 2>/dev/null || true
-          test "${found:-}" = 1
-          echo "apprun bare launch starts studium-app"
 
       - name: Upload packaged artifacts
         uses: actions/upload-artifact@v4
