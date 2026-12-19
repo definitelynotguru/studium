@@ -67,7 +67,7 @@ Description: Local-first research workspace for collecting, reading, and citing
 EOF
 
 (cd "$DEBROOT" && find . -path ./DEBIAN -prune -o -type f -print | sed 's|^\./||' | sort | xargs md5sum > DEBIAN/md5sums)
-(cd "$DEBROOT" && tar -cf - --exclude=./DEBIAN . | gzip -9n > "$OUT/deb/data.tar.gz")
+(cd "$DEBROOT" && tar --owner=0 --group=0 --numeric-owner -cf - --exclude=./DEBIAN . | gzip -9n > "$OUT/deb/data.tar.gz")
 (cd "$DEBROOT/DEBIAN" && tar -cf - . | gzip -9n > "$OUT/deb/control.tar.gz")
 : > "$OUT/deb/debian-binary"
 printf '2.0\n' > "$OUT/deb/debian-binary"

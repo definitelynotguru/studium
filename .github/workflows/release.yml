@@ -76,9 +76,9 @@ jobs:
           test -f "$deb"
           test -f "$appimage"
           test -f dist/SHA256SUMS.txt
-          cd dist && sha256sum --check SHA256SUMS.txt
+          (cd dist && sha256sum --check SHA256SUMS.txt)
           work="$(mktemp -d)"
-          (cd "$work" && ar x "$OLDPWD/$deb")
+          (cd "$work" && ar x "$GITHUB_WORKSPACE/$deb")
           ls "$work"
           test -f "$work/debian-binary"
           tar -xOf "$work/control.tar.gz" ./control
@@ -108,20 +108,20 @@ jobs:
 
       - name: Publish the GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
+        permissions:
+          contents: write
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
           version="${tag#v}"
-          manifest="dist/release-assets.txt"
-          ls -1 dist/studium_*_amd64.deb dist/Studium-*-x86_64.AppImage dist/SHA256SUMS.txt > "$manifest"
-          cat "$manifest"
+          assets=("dist/studium_${version}_amd64.deb" "dist/Studium-${version}-x86_64.AppImage" "dist/SHA256SUMS.txt")
+          for asset in "${assets[@]}"; do test -f "$asset"; done
           if gh release view "$tag" >/dev/null 2>&1; then
             # Re-run: update only the assets, keep any edited release notes.
-            args=(gh release upload "$tag" - --clobber)
+            gh release upload "$tag" "${assets[@]}" --clobber
           else
-            args=(gh release create "$tag" - --verify-tag --title "Studium $version" \
-              --notes-file "docs/releases/v${version}.md")
+            gh release create "$tag" "${assets[@]}" --verify-tag \
+              --title "Studium $version" --notes-file "docs/releases/v${version}.md"
           fi
-          "${args[@]}" < "$manifest"
