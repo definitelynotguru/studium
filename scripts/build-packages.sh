@@ -53,7 +53,7 @@ cat > "$DEBROOT/DEBIAN/control" <<EOF
 Package: studium
 Version: $VERSION
 Architecture: amd64
-Maintainer: definitelynotguru <parth@definitelynotguru.dev>
+Maintainer: definitelynotguru <definitelynotguru@users.noreply.github.com>
 Installed-Size: $installed_size
 Section: misc
 Priority: optional
