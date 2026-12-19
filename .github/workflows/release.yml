@@ -84,10 +84,15 @@ jobs:
           (cd "$work" && ar x "$GITHUB_WORKSPACE/$deb")
           ls "$work"
           test -f "$work/debian-binary"
-          tar -xOf "$work/control.tar.gz" ./control
-          tar -tzf "$work/data.tar.gz" | grep -qx './usr/bin/studium'
-          tar -tzf "$work/data.tar.gz" | grep -qx './usr/bin/studium-app'
-          tar -tzf "$work/data.tar.gz" | grep -qx './usr/lib/libpdfium.so'
+          # Write listings to files: under pipefail, grep -q exits early and
+          # the SIGPIPE takes the whole step down.
+          tar -xzf "$work/control.tar.gz" -C "$work" ./control
+          grep -qx 'Package: studium' "$work/control"
+          grep -qx "Version: $version" "$work/control"
+          tar -tzf "$work/data.tar.gz" > "$work/data.txt"
+          grep -qx './usr/bin/studium' "$work/data.txt"
+          grep -qx './usr/bin/studium-app' "$work/data.txt"
+          grep -qx './usr/lib/libpdfium.so' "$work/data.txt"
           echo "deb layout ok"
           test "$(head -c 4 "$appimage")" = "$(printf '\x7fELF')"
           chmod +x "$appimage"
@@ -111,6 +116,7 @@ jobs:
           set -euo pipefail
           unset STUDIUM_PDFIUM_LIBRARY
           sudo apt-get install -y ./dist/studium_*_amd64.deb
+          sudo ldconfig
           dpkg -L studium
           studium --version
           if ldd /usr/bin/studium-app | grep -i "not found"; then exit 1; fi
