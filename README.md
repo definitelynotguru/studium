@@ -72,7 +72,7 @@ Both packages bundle the pinned PDFium build, so there is nothing else to instal
 Every push to `main` builds a single `Studium-Setup.exe` on Windows CI. It installs the desktop app (`studium-app.exe`), the CLI (`studium.exe`), the pinned PDFium library, and the licenses into `%LOCALAPPDATA%\Programs\Studium` for the current user, without administrator rights. It is a CI build artifact, not a published release asset yet.
 
 1. Open the repository's **Actions** tab, pick the latest successful **ci** run on `main`, and download the `Studium-Setup.exe` artifact (GitHub requires signing in to download artifacts). It downloads as the installer itself, not a zip.
-2. Run `Studium-Setup.exe`. The installer is not code-signed, so Windows SmartScreen shows "Windows protected your PC": choose **More info**, then **Run anyway**.
+2. Run `Studium-Setup.exe`. The installer is not code-signed, so Windows SmartScreen may show "Windows protected your PC". If it does, choose **More info**, then **Run anyway**.
 3. Finish the wizard and start Studium from the Start menu. Nothing else needs to be downloaded or extracted.
 
 The CLI lives next to the app, for example `"%LOCALAPPDATA%\Programs\Studium\studium.exe" --help`. Uninstall from **Settings > Apps** or the **Uninstall Studium** Start menu entry.
