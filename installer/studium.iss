@@ -1,12 +1,9 @@
 ; Builds Studium-Setup.exe: one per-user installer with both binaries,
 ; the pinned PDFium DLL beside them, and the licenses.
 ; Compile from the repository root after a release build and
-; scripts/fetch-pdfium-windows.sh:
-;   iscc installer\studium.iss
+; scripts/fetch-pdfium-windows.sh, passing the workspace version:
+;   iscc /DAppVersion=1.0.0 installer\studium.iss
 
-#ifndef AppVersion
-  #define AppVersion "0.1.0"
-#endif
 #define RepoRoot ".."
 
 [Setup]

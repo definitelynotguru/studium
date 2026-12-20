@@ -17,6 +17,13 @@ case "$(uname -s)" in
     exit 1
     ;;
 esac
+case "$(uname -m)" in
+  x86_64|amd64) ;;
+  *)
+    echo "this bootstrap script installs the Windows x64 PDFium DLL; this machine is $(uname -m)" >&2
+    exit 1
+    ;;
+esac
 
 mkdir -p "$target"
 archive="$target/pdfium-win-x64.tgz"

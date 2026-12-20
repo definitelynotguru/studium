@@ -397,10 +397,21 @@ fn shared_pdfium() -> Result<&'static Pdfium> {
             let explicit = std::env::var_os("STUDIUM_PDFIUM_LIBRARY")
                 .filter(|value| !value.is_empty())
                 .map(|path| Pdfium::bind_to_library(path));
+            // Load the copy beside the executable first. A working-directory
+            // lookup would let a planted pdfium.dll win over the installed one.
             explicit
                 .unwrap_or_else(|| {
-                    Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path("./"))
-                        .or_else(|_| Pdfium::bind_to_system_library())
+                    let beside_exe = std::env::current_exe().ok().and_then(|exe| {
+                        exe.parent().map(|dir| {
+                            Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path(
+                                dir,
+                            ))
+                        })
+                    });
+                    match beside_exe {
+                        Some(Ok(bindings)) => Ok(bindings),
+                        _ => Pdfium::bind_to_system_library(),
+                    }
                 })
                 .map(Pdfium::new)
                 .map_err(|error| error.to_string())

@@ -115,11 +115,16 @@ jobs:
             $bitmap.Save("$shots\$name.png", [System.Drawing.Imaging.ImageFormat]::Png)
             $graphics.Dispose(); $bitmap.Dispose()
           }
-          $home_dir = if ($env:HOME) { $env:HOME } else { $env:STUDIUM_HOME }
-          $db = "$home_dir\.local\share\studium\studium.db"
-          "HOME=$env:HOME app database: $db"
-          & "$env:STUDIUM_HOME\studium.exe" --db $db import "$env:GITHUB_WORKSPACE\crates\studium-pdf\tests\fixtures\text.pdf"
+          # Seed the library through the CLI's default path with HOME unset.
+          # The app must open the same database from its Start menu shortcut,
+          # wherever the working directory is.
+          Remove-Item Env:HOME -ErrorAction SilentlyContinue
+          $db = "$env:LOCALAPPDATA\studium\studium.db"
+          $import = & "$env:STUDIUM_HOME\studium.exe" import "$env:GITHUB_WORKSPACE\crates\studium-pdf\tests\fixtures\text.pdf"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $import
+          if (-not ($import -match 'imported=1')) { throw "expected imported=1, got: $import" }
+          if (-not (Test-Path $db)) { throw "default database was not created at $db" }
           $shortcut = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Studium\Studium.lnk"
           if (-not (Test-Path $shortcut)) { throw "installer did not create the Start menu shortcut" }
           Start-Process $shortcut
