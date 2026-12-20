@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use rune::tok::{self, TextStyle, radius, type_};
 use rune::{
@@ -1337,10 +1338,7 @@ impl Default for State {
 
 #[cfg(not(test))]
 fn default_db_path() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".local/share/studium/studium.db")
+    studium_store::default_db_path()
 }
 
 // Tests parallelize within the binary; State::default() must never hydrate

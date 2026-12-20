@@ -35,6 +35,27 @@ pub struct Store {
     db_path: Option<std::path::PathBuf>,
 }
 
+/// Default on-disk location of the library database. The desktop app and the
+/// CLI both resolve it here so they always open the same library. Windows
+/// desktop sessions do not set `HOME`, so the library lives under
+/// `%LOCALAPPDATA%\studium` there; everywhere else under
+/// `$HOME/.local/share/studium`.
+pub fn default_db_path() -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(root) = std::env::var_os("LOCALAPPDATA")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(std::path::PathBuf::from)
+        {
+            return root.join("studium").join("studium.db");
+        }
+    }
+    std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join(".local/share/studium/studium.db")
+}
+
 fn attachments_merge_compatible(primary: &Attachment, duplicate: &Attachment) -> bool {
     if primary.link_mode != duplicate.link_mode || primary.content_type != duplicate.content_type {
         return false;

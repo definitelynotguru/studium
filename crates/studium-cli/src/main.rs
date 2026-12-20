@@ -642,7 +642,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         return run_pdf_command(command);
     }
-    let db = cli.db.unwrap_or_else(default_db_path);
+    let db = cli.db.unwrap_or_else(studium_store::default_db_path);
     if let Some(parent) = db.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -1665,13 +1665,6 @@ fn print_item_rows(items: &[Item]) {
             .unwrap_or_default();
         println!("{}\t{}\t{}\t{}", item.id, item.title(), creators, date);
     }
-}
-
-fn default_db_path() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".local/share/studium/studium.db")
 }
 
 fn import_path(
