@@ -119,6 +119,7 @@ jobs:
           $db = "$home_dir\.local\share\studium\studium.db"
           "HOME=$env:HOME app database: $db"
           & "$env:STUDIUM_HOME\studium.exe" --db $db import "$env:GITHUB_WORKSPACE\crates\studium-pdf\tests\fixtures\text.pdf"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $shortcut = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Studium\Studium.lnk"
           if (-not (Test-Path $shortcut)) { throw "installer did not create the Start menu shortcut" }
           Start-Process $shortcut
