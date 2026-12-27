@@ -88,6 +88,8 @@ PDFium sits behind `studium-pdf`. The engine interface owns:
 
 The UI does not call PDFium directly. Rendering is asynchronous, with a small control coordinator and bounded worker pool. Page bitmaps and text layers have separate cache policies.
 
+Non-destructive PDF Tools sit in the same crate under `studium-pdf::tools`: `lopdf` performs page surgery, split/merge, watermark and signature stamping, image embedding, structural compression and password encryption on new byte buffers; PDFium renders previews and verifies output. Encrypted and digitally signed inputs are refused for writes, high-risk features (forms, XFA, attachments) are reported before export, and writes stage temporary files before renaming. The desktop shell owns planning, confirmation modals and background workers in `pdf_tools.rs`; it does not touch the database and never imports exports into the library. See [docs/pdf-tools.md](pdf-tools.md).
+
 ## Knowledge graph strategy
 
 Relationships are durable rows before they are pixels. The graph layer builds projections for:
@@ -131,7 +133,7 @@ The sole durable addition is `ui.layout` in the existing `ui_state` store (`marg
 
 ### Rune shell seams
 
-The shell stays split by ownership rather than by visual component library: `design.rs` is pure tokens and metrics, `settings.rs` is pure Appearance presentation, `controls.rs` builds shared Rune elements, and existing `library*.rs`, `reader.rs`, `workspace.rs`, `details.rs`, `notes.rs` and `ebook.rs` owners keep command execution and specialized geometry. No Rune type crosses into domain or storage crates, and no new crate was added for the layout work.
+The shell stays split by ownership rather than by visual component library: `design.rs` is pure tokens and metrics, `settings.rs` is pure Appearance presentation, `controls.rs` builds shared Rune elements, and existing `library*.rs`, `reader.rs`, `workspace.rs`, `details.rs`, `notes.rs`, `ebook.rs` and `pdf_tools.rs` owners keep command execution and specialized geometry. No Rune type crosses into domain or storage crates, and no new crate was added for the layout or PDF Tools work.
 
 ### Core command seam
 

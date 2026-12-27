@@ -226,6 +226,7 @@ mod library;
 mod library_view;
 mod menus;
 mod notes;
+mod pdf_tools;
 mod reader;
 mod settings;
 mod workspace;
@@ -237,6 +238,7 @@ use library::*;
 use library_view::*;
 use menus::*;
 use notes::*;
+use pdf_tools::*;
 use reader::*;
 use settings::*;
 use workspace::*;
@@ -315,6 +317,7 @@ struct State {
     pdf_image_crop_results: Latest<Result<PdfImageCrop, (ItemId, String)>>,
     pdf_import_results: Latest<Vec<Result<PreparedPdfImport, String>>>,
     pdf_rotation_results: Latest<Result<PdfRotationResult, String>>,
+    pdf_tools: PdfToolsState,
     rotating_pdf: bool,
     enrichment_results: Latest<Result<ItemEnrichment, String>>,
     identifier_lookup_results: Latest<Result<ExternalWork, String>>,
@@ -969,6 +972,7 @@ impl State {
             pdf_image_crop_results: Latest::default(),
             pdf_import_results: Latest::default(),
             pdf_rotation_results: Latest::default(),
+            pdf_tools: PdfToolsState::default_state(),
             rotating_pdf: false,
             enrichment_results: Latest::default(),
             identifier_lookup_results: Latest::default(),
@@ -1448,7 +1452,7 @@ fn reader_tab_title(s: &State, attachment_id: ItemId) -> String {
 
 fn tab_strip(s: &State, design: &Design) -> El {
     let p = design.palette;
-    let library_active = s.reader.is_none() && s.ebook.is_none();
+    let library_active = s.reader.is_none() && s.ebook.is_none() && !s.pdf_tools.open;
     let mut strip = row()
         .key("tab-strip")
         .h(36.0)
@@ -1498,6 +1502,61 @@ fn tab_strip(s: &State, design: &Design) -> El {
             })
             .child(icon("library", p.lead, 14.0))
             .child(text(tr("My Library")).font(design.label()).color(p.ink)),
+    );
+    let pdf_tools_active = s.pdf_tools.open;
+    scroller = scroller.child(
+        row()
+            .key("tab-pdf-tools")
+            .role("tab")
+            .label(tr("PDF Tools"))
+            .checked(pdf_tools_active)
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 2.0, p.focus)
+            .h(28.0)
+            .w_fit()
+            .px(12.0)
+            .center()
+            .gap(6.0)
+            .radius(3.0)
+            .fill(if pdf_tools_active {
+                p.selected
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover(p.inset)
+            .border_sides(
+                [0.0, 0.0, 0.0, if pdf_tools_active { 2.0 } else { 0.0 }],
+                p.lead,
+            )
+            .on_press(|s: &mut State| {
+                if !s.pdf_tools.open {
+                    park_active_reader(s);
+                    open_pdf_tools(s);
+                }
+            })
+            .child(icon(
+                "pages",
+                if pdf_tools_active {
+                    p.lead
+                } else {
+                    p.supporting
+                },
+                14.0,
+            ))
+            .child(
+                text(tr("PDF Tools"))
+                    .font(if pdf_tools_active {
+                        design.label()
+                    } else {
+                        design.body()
+                    })
+                    .color(if pdf_tools_active {
+                        p.ink
+                    } else {
+                        p.supporting
+                    }),
+            ),
     );
     for (tab_index, attachment_id) in s.reader_tabs.iter().enumerate() {
         let active = s
@@ -1821,7 +1880,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     bench_stamp("first_view");
     let design = design_for(s, cx);
     let focus_reading = s.reader_focus_mode && s.reader.is_some();
-    let content = if s.ebook.is_some() {
+    let content = if s.pdf_tools.open {
+        pdf_tools_view(s, cx)
+    } else if s.ebook.is_some() {
         ebook_view(s, cx)
     } else if s.reader.is_some() {
         reader_view(s, cx)
@@ -6740,6 +6801,7 @@ fn setup(s: &mut State, waker: rune::Waker) {
     s.pdf_thumbnail_results.set_waker(waker.clone());
     s.pdf_image_crop_results.set_waker(waker.clone());
     s.pdf_rotation_results.set_waker(waker.clone());
+    s.pdf_tools.set_wakers(waker.clone());
     s.enrichment_results.set_waker(waker.clone());
     s.identifier_lookup_results.set_waker(waker.clone());
     s.pdf_import_results.set_waker(waker);
@@ -6904,6 +6966,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     if let Some(result) = sync_result {
         changed |= apply_sync_result(s, result);
     }
+    changed |= pdf_tools::poll_pdf_tools(s, tx);
     if changed {
         tx.instant();
     }
@@ -8466,7 +8529,7 @@ fn set_selected_row_expansion(s: &mut State, expand: bool) {
 }
 
 fn handle_library_key(s: &mut State, key: &Key, shift: bool) -> bool {
-    if s.reader.is_some() {
+    if s.reader.is_some() || s.pdf_tools.open {
         return false;
     }
     match key {
@@ -8509,13 +8572,17 @@ enum CommandKeyAction {
 fn command_key_action(s: &State, key: &Key) -> CommandKeyAction {
     match key {
         Key::Command('f') => {
-            if s.reader.is_some() {
+            if s.pdf_tools.open {
+                CommandKeyAction::Ignored
+            } else if s.reader.is_some() {
                 CommandKeyAction::FocusReaderSearch
             } else {
                 CommandKeyAction::FocusLibrarySearch
             }
         }
-        Key::Command('w') if s.reader.is_some() => CommandKeyAction::CloseActiveTab,
+        Key::Command('w') if s.reader.is_some() || s.pdf_tools.open => {
+            CommandKeyAction::CloseActiveTab
+        }
         _ => CommandKeyAction::Ignored,
     }
 }
@@ -8616,6 +8683,14 @@ fn dismiss_transient_surface(s: &mut State) -> bool {
         s.tag_renaming = None;
         return true;
     }
+    if s.pdf_tools.overwrite_pending.is_some() {
+        cancel_overwrite(s);
+        return true;
+    }
+    if s.pdf_tools.picker_target.is_some() {
+        s.pdf_tools.picker_target = None;
+        return true;
+    }
     false
 }
 
@@ -8629,7 +8704,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if let Key::Command('c') = event.key {
-            if s.reader.is_none() && s.ebook.is_none() {
+            if s.reader.is_none() && s.ebook.is_none() && !s.pdf_tools.open {
                 copy_selected_citation(s, tx, event.mods.shift);
                 return true;
             }
@@ -8647,10 +8722,12 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             }
         }
         if let Key::Command('z') = event.key {
-            if event.mods.shift {
-                redo_last(s);
-            } else {
-                undo_last(s);
+            if !s.pdf_tools.open {
+                if event.mods.shift {
+                    redo_last(s);
+                } else {
+                    undo_last(s);
+                }
             }
             return true;
         }
@@ -8668,6 +8745,10 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         CommandKeyAction::CloseActiveTab => {
+            if s.pdf_tools.open {
+                close_pdf_tools(s);
+                return true;
+            }
             if let Some(reader) = s.reader.as_ref() {
                 let id = reader.attachment_item_id;
                 close_reader_tab(s, id);

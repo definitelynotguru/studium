@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod tools;
+
 use pdfium_render::prelude::*;
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};

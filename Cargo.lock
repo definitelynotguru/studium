@@ -4653,6 +4653,7 @@ dependencies = [
 name = "studium-app"
 version = "1.0.0"
 dependencies = [
+ "flate2",
  "image",
  "lopdf",
  "png 0.17.16",
@@ -4778,6 +4779,9 @@ dependencies = [
 name = "studium-pdf"
 version = "1.0.0"
 dependencies = [
+ "flate2",
+ "getrandom 0.4.4",
+ "image",
  "lopdf",
  "pdfium-render",
  "sha2",

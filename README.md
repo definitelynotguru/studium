@@ -30,6 +30,7 @@ The choice is stored locally as `ui.layout` (no schema or research-data change) 
 - Advanced search builder with field, operator, and boolean composition
 - Identifier import: paste a DOI, PMID, arXiv id, or ISBN and the item is created with full metadata from OpenAlex and OpenLibrary
 - Bulk PDF import with embedded metadata extraction, folder import, drag and drop import from the filesystem
+- PDF Tools: non-destructive split, merge, compress, watermark, page extract/delete/reorder, visual signatures (image or drawn), images-to-PDF, and password-protected copies in a native workspace
 - Undo and redo across library edits, annotation edits, collection operations, and merges
 
 **Reading**
@@ -150,7 +151,7 @@ CI runs rustfmt, the workspace tests, and the parity harness on every push, and 
 | `studium-formats` | Import/export parsing and serialization: BibTeX, RIS, CSL JSON, MODS, CSV |
 | `studium-import` | Identifier resolution, embedded PDF metadata, webpage metadata import |
 | `studium-cite` | Citation and bibliography formatting |
-| `studium-pdf` | PDFium integration, extraction, asynchronous rendering, page editing |
+| `studium-pdf` | PDFium integration, extraction, asynchronous rendering, page editing, non-destructive PDF tools |
 | `studium-ebook` | EPUB parsing, layout, and reading state |
 | `studium-graph` | Knowledge graph construction, neighborhood queries, discovery |
 | `studium-feed` | Syndication feed parsing and conversion |
@@ -164,6 +165,7 @@ CI runs rustfmt, the workspace tests, and the parity harness on every push, and 
 - [Design language and native layouts](DESIGN.md)
 - [Architecture](docs/architecture.md)
 - [Rust rewrite principles](docs/rust-rewrite-principles.md)
+- [PDF Tools](docs/pdf-tools.md)
 - [Import/export formats](docs/import-export-formats.md)
 - [Plugin protocol](docs/plugins.md)
 - [Local API](docs/local-api.md)

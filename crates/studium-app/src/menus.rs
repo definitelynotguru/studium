@@ -56,7 +56,11 @@ pub(crate) fn menu_definitions() -> [(
         (
             "tools",
             "Tools",
-            vec![("tools-sync", "Sync"), ("tools-empty-trash", "Empty Trash")],
+            vec![
+                ("tools-pdf", "PDF Tools"),
+                ("tools-sync", "Sync"),
+                ("tools-empty-trash", "Empty Trash"),
+            ],
         ),
     ]
 }
@@ -78,18 +82,19 @@ pub(crate) fn set_citation_style(s: &mut State, style: &str) {
 
 pub(crate) fn menu_command_enabled(s: &State, command: &str) -> bool {
     match command {
-        "file-close-tab" => s.reader.is_some() || s.ebook.is_some(),
-        "edit-undo" => !s.undo_stack.is_empty(),
-        "edit-redo" => !s.redo_stack.is_empty(),
+        "file-close-tab" => s.reader.is_some() || s.ebook.is_some() || s.pdf_tools.open,
+        "edit-undo" => !s.undo_stack.is_empty() && !s.pdf_tools.open,
+        "edit-redo" => !s.redo_stack.is_empty() && !s.pdf_tools.open,
         "edit-select-all" | "edit-copy-citation" | "edit-copy-bibliography" => {
-            s.reader.is_none() && s.ebook.is_none() && !s.items.is_empty()
+            s.reader.is_none() && s.ebook.is_none() && !s.pdf_tools.open && !s.items.is_empty()
         }
         "edit-duplicate" | "edit-trash" => {
-            s.reader.is_none() && s.ebook.is_none() && !s.items.is_empty()
+            s.reader.is_none() && s.ebook.is_none() && !s.pdf_tools.open && !s.items.is_empty()
         }
         "file-new-note" => {
             s.reader.is_none()
                 && s.ebook.is_none()
+                && !s.pdf_tools.open
                 && s.items.get(s.selected).is_some_and(|item| {
                     !matches!(
                         item.kind,
@@ -98,9 +103,9 @@ pub(crate) fn menu_command_enabled(s: &State, command: &str) -> bool {
                 })
         }
         "view-advanced-search" | "view-unfiled" | "view-duplicates" => {
-            s.reader.is_none() && s.ebook.is_none()
+            s.reader.is_none() && s.ebook.is_none() && !s.pdf_tools.open
         }
-        "view-trash" => true,
+        "view-trash" => !s.pdf_tools.open,
         "view-zoom-in" | "view-zoom-out" | "view-fit-width" | "view-fit-page" => s.reader.is_some(),
         "tools-sync" => !s.syncing,
         "tools-empty-trash" => s.special_view == Some(LibrarySpecialView::Trash),
@@ -245,6 +250,15 @@ pub(crate) fn run_menu_command(s: &mut State, tx: &mut Tx, command: &str) {
             s.settings_open = true;
             s.settings_return_focus = "menu-trigger-2";
             s.toolbar_menu = None;
+        }
+        "tools-pdf" => {
+            if s.pdf_tools.open {
+                close_pdf_tools(s);
+                s.status = "PDF Tools closed".to_owned();
+            } else {
+                park_active_reader(s);
+                open_pdf_tools(s);
+            }
         }
         "tools-sync" => request_sync(s),
         "tools-empty-trash" => empty_trash(s),

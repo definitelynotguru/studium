@@ -9,3 +9,6 @@ rust-version.workspace = true
 sha2.workspace = true
 pdfium-render.workspace = true
 lopdf.workspace = true
+flate2 = "1.1"
+getrandom = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

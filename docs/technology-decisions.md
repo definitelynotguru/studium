@@ -96,6 +96,8 @@ Decision: use `pdfium-render` behind the narrow `studium-pdf` seam. The first im
 
 PDFium is a rendering and inspection engine in this architecture, not the writer used for document-structure edits. Page rotation therefore uses `lopdf` inside the same narrow `studium-pdf` seam: it edits only intrinsic page rotation entries, stages the rewritten bytes beside the original file and atomically replaces the user-visible path after flushing. PDFium remains the behavioral oracle for whether the edited document renders and measures correctly.
 
+PDF Tools extend the same write seam without adding a PDF writer or custom cryptography: page surgery, split/merge, watermark and signature overlays, image embedding and structural compression use `lopdf`; password protection builds `lopdf`'s standard security handler (AES-256/R6 or AES-128/R4) and verifies the encrypted copy by reopening it before writing. Compression uses the existing `flate2` crate, image decoding/encoding uses the already-vendored `image` crate with PNG/JPEG/GIF/WebP features, and `getrandom` supplies OS entropy for file IDs and encryption material. All three packages were already present in the workspace lockfile. PDF Tools always export new copies and never rewrite a source; see [pdf-tools.md](pdf-tools.md).
+
 ## Hayagriva
 
 Sources: [Hayagriva repository](https://github.com/typst/hayagriva), [format documentation](https://github.com/typst/hayagriva/blob/main/docs/file-format.md), and [crate documentation](https://docs.rs/hayagriva/latest/hayagriva/).
