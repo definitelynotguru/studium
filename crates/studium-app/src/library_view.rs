@@ -623,14 +623,11 @@ fn inspector_panel(
     inner: El,
     close: impl Fn(&mut State) + 'static,
 ) -> El {
-    let p = design.palette;
     col()
         .key("inspector-pane")
         .w(width)
         .h_full()
         .min_h(0.0)
-        .fill(p.quiet)
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.rule)
         .child(inner)
         .child(
             icon_button(design, "details-close", tr("Close details"), "close", false)
@@ -929,7 +926,6 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .px(16.0)
         .gap(8.0)
         .center_y()
-        .fill(p.ground)
         .border_sides([0.0, 0.0, 0.0, 1.0], p.rule);
     if let Some(nav_button) = nav_button {
         toolbar = toolbar.child(nav_button);
@@ -2259,8 +2255,7 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .grow(1.0)
         .shrink()
         .h_full()
-        .min_w(0.0)
-        .fill(p.ground);
+        .min_w(0.0);
     if s.advanced_builder_open {
         center = center.child(advanced_search_panel(s, &design));
     }
@@ -2451,7 +2446,6 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
-                    .fill(p.ground)
                     .child(band)
                     .child(workspace_el.w_full());
                 if s.nav_open {
@@ -2460,12 +2454,7 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 body
             }
             _ => {
-                let mut row_content = row()
-                    .key("library-content")
-                    .w_full()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .fill(p.ground);
+                let mut row_content = row().key("library-content").w_full().grow(1.0).min_h(0.0);
                 if inline_nav {
                     row_content = row_content.child(collections.clone()).child(resize_handle(
                         &design,
@@ -2484,12 +2473,7 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             }
         }
     } else if design.preset == LayoutPreset::Register {
-        let mut row_content = row()
-            .key("library-content")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .fill(p.ground);
+        let mut row_content = row().key("library-content").w_full().grow(1.0).min_h(0.0);
         if inline_nav {
             row_content = row_content.child(collections.clone()).child(resize_handle(
                 &design,
@@ -2529,7 +2513,6 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .fill(p.ground)
             .child(center.grow(1.0).min_h(0.0));
         if show_inspector {
             row_content = row_content
@@ -2554,12 +2537,7 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         }
         col_content
     } else {
-        let mut row_content = row()
-            .key("library-content")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .fill(p.ground);
+        let mut row_content = row().key("library-content").w_full().grow(1.0).min_h(0.0);
         if inline_nav {
             row_content = row_content.child(collections.clone()).child(resize_handle(
                 &design,
@@ -2642,7 +2620,6 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .key("library-root")
         .w_full()
         .h_full()
-        .fill(p.ground)
         .accepts_drag(|_: &State, paths| {
             paths.iter().any(|path| {
                 path.extension()

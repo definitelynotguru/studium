@@ -2451,7 +2451,6 @@ fn library_row_view(
         .pr(10.0)
         .gap(8.0)
         .center_y()
-        .fill(fill)
         .hover(p.quiet)
         .border_sides([0.0, 0.0, 1.0, 0.0], p.rule)
         .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -2520,6 +2519,9 @@ fn library_row_view(
             }
             Some(drag)
         });
+    if fill != p.ground {
+        row_content = row_content.fill(fill);
+    }
     if selected {
         row_content = row_content.child(
             el().key(format!("item-selection-mark-{item_index}"))
