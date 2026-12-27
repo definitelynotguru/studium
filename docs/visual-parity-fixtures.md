@@ -153,6 +153,34 @@ Behavioral fixtures extending this baseline:
 - `duplicate_merge_button_combines_selected_item_with_matching_candidate` verifies native duplicate merging and persistent removal
 - `duplicate_review_selects_primary_version_and_field_values` verifies primary-version selection and explicit differing-field choice
 
+## Layout presets and Appearance
+
+The M3-12 native overhaul adds three layout placements over the existing shell, selected through Settings → Appearance. Structural and behavioral fixtures live in `crates/studium-app/src/tests.rs`:
+
+- `appearance-open` opens the `appearance-dialog` sheet and `view-appearance` is the matching View-menu action; `appearance-layout-group` and `appearance-theme-group` are named radio groups with `layout-option-marginalia`, `layout-option-register`, `layout-option-fieldwork`, `layout-preview-*`, `appearance-done` and `appearance-save-error`.
+- `layout_preference_defaults_missing_unknown_and_does_not_overwrite` verifies missing, unknown and future `ui.layout` values fall back to Marginalia without rewriting stored state.
+- `layout_switches_persist_all_ordered_transitions_and_keep_state` records all six ordered switches and verifies the stored preference plus selection, query, tabs and theme-preference independence.
+- `layout_save_failure_keeps_session_choice_and_reports_it` verifies the active choice survives a failed save and the sheet reports the failure.
+- `layout_change_preserves_zoom_and_recomputes_fit_mode` verifies explicit zoom is preserved and fit geometry recalculates for the changed pane.
+- `appearance_sheet_live_choices_focus_and_escape_return` verifies live choice, radio focus movement, Escape dismissal and focus restoration.
+- `appearance_and_view_menu_agree_on_theme_and_system_follows_os` verifies View menu theme checks, persisted override agreement and System palette resolution.
+- `each_layout_mounts_only_its_own_placement` verifies `record-ledger`, `fieldwork-context` and Marginalia's `inspector-pane` mount only in their own preset.
+- `reader_presets_place_notes_in_margin_dock_and_fieldwork_context` verifies `reader-note-dock` (Register, wide with marks), `reader-rail` / `reader-rail-notes` adaptation (narrow window) and `fieldwork-reader-context` / `reader-queue-context` (Fieldwork).
+- `layout_switches_preserve_uncommitted_drafts_split_reader_and_workspace_history` verifies draft inputs, open split reader, workspace edits/history, undo and selection survive ordered layout changes without reloads or evidence writes.
+- `annotation_index_virtualizes_large_documents_without_losing_active_editor` verifies 150 marks mount bounded virtual rows while keeping the active comment editor.
+
+Visible placement keys used by the new layouts include `record-ledger` for Register's bottom ledger, `reader-note-dock` for its notes below the page, and `fieldwork-context`, `fieldwork-question`, `fieldwork-context-switcher`, `fieldwork-inline-brief-N`, `fieldwork-reader-context` and `reader-queue-context` for Fieldwork. Shared controls keep their existing semantic keys across presets. `reader-more` / `reader-overflow-menu` hold secondary reader actions without dropping the active text selection.
+
+### Deterministic review captures
+
+The overhaul was reviewed with native Rune captures from matched real builds on the same synthetic fixture copies, using `--snap --tree --fps 10` under Linux Xvfb with software Vulkan. For each scenario the review manifest records build, commit, renderer, OS, fixture hash, input trace, theme, locale, scale, viewport, tree and image hashes:
+
+- Matched before/after scenarios: library default light/dark, narrow 900×600, German locale, 150% text scale; reader with the fixture PDF; workspace at 1180×1200.
+- New-only scenarios: Settings → Appearance (light, German, narrow, 150% text); Register and Fieldwork library (light/dark, narrow, 150% text where listed); reader in Register and Fieldwork with seeded marks; workspace in Register and Fieldwork; adversarial library with long German, CJK, Arabic and combining-mark titles.
+- Recorded intentional differences: all application chrome, palette and typography changed; the Appearance sheet and alternate presets are new; special-size layouts adapt rather than clipping. The PDF page crop in `reader-light` is asserted byte-identical before and after, and the synthetic fixture's domain data, selected IDs, query and workspace evidence remain unchanged.
+
+The side-by-side real-paper recording uses both native desktop builds in equal logical windows over public arXiv papers (Attention Is All You Need, ResNet and BERT) with recorded attribution and checksums. It covers collection search, range selection, opening a paper, moving to a figure, zoom, text selection, highlight and comment, following evidence back to the passage, and restart persistence. The raw capture, edited compatibility video, manifest and diff images remain review artifacts and are not committed to the repository.
+
 ## Golden-image policy
 
 When added, golden images must record:

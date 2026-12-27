@@ -93,6 +93,9 @@ jobs:
           grep -qx './usr/bin/studium' "$work/data.txt"
           grep -qx './usr/bin/studium-app' "$work/data.txt"
           grep -qx './usr/lib/libpdfium.so' "$work/data.txt"
+          for notice in OFL-Newsreader.txt OFL-SourceSans3.txt OFL-IBMPlexSans.txt OFL-IBMPlexMono.txt OFL-Archivo.txt; do
+            grep -qx "./usr/share/doc/studium/$notice" "$work/data.txt"
+          done
           echo "deb layout ok"
           test "$(head -c 4 "$appimage")" = "$(printf '\x7fELF')"
           chmod +x "$appimage"
@@ -103,6 +106,9 @@ jobs:
           test -f squashfs-root/usr/lib/libpdfium.so
           test -f squashfs-root/studium.desktop
           test -f squashfs-root/studium.png
+          for notice in OFL-Newsreader.txt OFL-SourceSans3.txt OFL-IBMPlexSans.txt OFL-IBMPlexMono.txt OFL-Archivo.txt; do
+            test -f "squashfs-root/usr/share/doc/studium/$notice"
+          done
           echo "appimage contents ok"
           # AppRun routes arguments to the CLI and a bare launch to the app.
           ./squashfs-root/AppRun --version > version.txt

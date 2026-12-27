@@ -76,7 +76,7 @@ jobs:
           $setup = Start-Process target\installer\Studium-Setup.exe -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/LOG=$env:RUNNER_TEMP\setup.log"
           if ($setup.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log"; exit $setup.ExitCode }
           $app = "$env:LOCALAPPDATA\Programs\Studium"
-          foreach ($file in 'studium-app.exe', 'studium.exe', 'pdfium.dll', 'LICENSE', 'PDFIUM-LICENSE') {
+          foreach ($file in 'studium-app.exe', 'studium.exe', 'pdfium.dll', 'LICENSE', 'PDFIUM-LICENSE', 'OFL-Newsreader.txt', 'OFL-SourceSans3.txt', 'OFL-IBMPlexSans.txt', 'OFL-IBMPlexMono.txt', 'OFL-Archivo.txt') {
             if (-not (Test-Path "$app\$file")) { throw "installer did not place $file in $app" }
           }
           $dll = (Get-FileHash "$app\pdfium.dll" -Algorithm SHA256).Hash.ToLowerInvariant()

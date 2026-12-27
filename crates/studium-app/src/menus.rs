@@ -47,6 +47,7 @@ pub(crate) fn menu_definitions() -> [(
                 ("view-zoom-out", "Zoom Out"),
                 ("view-fit-width", "Fit Width"),
                 ("view-fit-page", "Fit Page"),
+                ("view-appearance", "Appearance…"),
                 ("view-theme-system", "Theme: System"),
                 ("view-theme-dark", "Theme: Dark"),
                 ("view-theme-light", "Theme: Light"),
@@ -240,22 +241,26 @@ pub(crate) fn run_menu_command(s: &mut State, tx: &mut Tx, command: &str) {
         "view-theme-system" => set_theme_override(s, None),
         "view-theme-dark" => set_theme_override(s, Some(true)),
         "view-theme-light" => set_theme_override(s, Some(false)),
+        "view-appearance" => {
+            s.settings_open = true;
+            s.toolbar_menu = None;
+        }
         "tools-sync" => request_sync(s),
         "tools-empty-trash" => empty_trash(s),
         _ => {}
     }
 }
 
-pub(crate) fn menu_bar(s: &State, dark: bool) -> El {
-    let t = tok::theme(dark);
+pub(crate) fn menu_bar(s: &State, design: &Design) -> El {
+    let p = design.palette;
     let mut bar = row()
         .key("menu-bar")
         .w_full()
         .h(28.0)
         .px(6.0)
         .center_y()
-        .fill(t.card)
-        .border(1.0, t.card_border);
+        .fill(p.quiet)
+        .border_sides([0.0, 0.0, 0.0, 1.0], p.rule);
     for (menu_index, (menu_key, label, _)) in menu_definitions().iter().enumerate() {
         let open = s.open_menu == Some(*menu_key);
         let key = *menu_key;
@@ -264,34 +269,50 @@ pub(crate) fn menu_bar(s: &State, dark: bool) -> El {
                 .key(format!("menu-trigger-{menu_index}"))
                 .role("button")
                 .label(format!("{} menu", tr(label)))
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
                 .w(64.0)
                 .h(22.0)
                 .center()
-                .radius(radius::SM)
-                .fill(if open {
-                    t.control_off
-                } else {
-                    Color::TRANSPARENT
-                })
+                .radius(3.0)
+                .fill(if open { p.selected } else { Color::TRANSPARENT })
+                .hover(p.inset)
                 .on_press(move |s: &mut State| {
                     s.open_menu = if s.open_menu == Some(key) {
                         None
                     } else {
                         Some(key)
                     };
+                    s.toolbar_menu = None;
                     s.context_menu = None;
                 })
-                .child(text(tr(label)).font(type_::LABEL).color(t.text)),
+                .child(text(tr(label)).font(design.label()).color(p.ink)),
         );
     }
-    bar
+    bar.child(el().grow(1.0)).child(
+        icon_button(
+            design,
+            "appearance-open",
+            tr("Appearance settings"),
+            "settings",
+            false,
+        )
+        .h(22.0)
+        .w(26.0)
+        .on_press(|s: &mut State| {
+            s.settings_open = true;
+            s.open_menu = None;
+            s.toolbar_menu = None;
+        }),
+    )
 }
 
-pub(crate) fn menu_bar_overlay(s: &State, dark: bool) -> El {
+pub(crate) fn menu_bar_overlay(s: &State, design: &Design) -> El {
     let Some(open_key) = s.open_menu else {
         return el();
     };
-    let t = tok::theme(dark);
+    let p = design.palette;
     let definitions = menu_definitions();
     let Some((menu_index, (_, _, entries))) = definitions
         .iter()
@@ -304,25 +325,46 @@ pub(crate) fn menu_bar_overlay(s: &State, dark: bool) -> El {
     for (command, label) in entries {
         let enabled = menu_command_enabled(s, command);
         let command = *command;
-        menu_entries.push(
-            row()
-                .key(format!("menu-entry-{command}"))
-                .role("button")
-                .label(tr(label))
-                .w_full()
-                .h(26.0)
-                .px(10.0)
-                .center_y()
-                .on_press(move |s: &mut State, tx: &mut Tx| {
+        let checked = match command {
+            "view-theme-system" => s.theme_override.is_none(),
+            "view-theme-dark" => s.theme_override == Some(true),
+            "view-theme-light" => s.theme_override == Some(false),
+            _ => false,
+        };
+        let color = if enabled { p.ink } else { p.muted };
+        let mut entry = row()
+            .key(format!("menu-entry-{command}"))
+            .role(if checked { "menuitemradio" } else { "button" })
+            .label(tr(label))
+            .focusable(enabled)
+            .checked(checked)
+            .w_full()
+            .h(28.0)
+            .px(10.0)
+            .center_y()
+            .gap(6.0)
+            .focus_ring(2.0, -2.0, p.focus);
+        if checked {
+            entry = entry.child(
+                row()
+                    .key(format!("menu-check-{command}"))
+                    .w(12.0)
+                    .h(12.0)
+                    .center()
+                    .child(icon("check", p.lead, 12.0)),
+            );
+        } else {
+            entry = entry.child(el().w(12.0).h(12.0));
+        }
+        entry = entry
+            .child(text(tr(label)).font(design.body()).color(color))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if menu_command_enabled(s, command) {
                     s.open_menu = None;
                     run_menu_command(s, tx, command);
-                })
-                .child(text(tr(label)).font(type_::LABEL).color(if enabled {
-                    t.text
-                } else {
-                    t.text_secondary.alpha(0.5)
-                })),
-        );
+                }
+            });
+        menu_entries.push(entry);
     }
     // anchor below the trigger: bar height 28 plus trigger offsets of 64px per menu
     let x = 6.0 + menu_index as f32 * 64.0;
@@ -336,12 +378,16 @@ pub(crate) fn menu_bar_overlay(s: &State, dark: bool) -> El {
         .child(
             col()
                 .key("menu-bar-dropdown")
+                .role("menu")
+                .label(tr("Application menu"))
                 .absolute(x, 28.0)
-                .w(190.0)
+                .w(204.0)
                 .py(4.0)
-                .radius(radius::SM)
-                .fill(t.card)
-                .border(1.0, t.card_border)
+                .gap(1.0)
+                .radius(5.0)
+                .fill(p.quiet)
+                .border(1.0, p.strong_rule)
+                .shadow(6.0, 16.0, p.shadow)
                 .children(menu_entries),
         )
 }

@@ -2,22 +2,29 @@
 use super::*;
 use crate::library::*;
 
-pub(crate) fn workspace_action_button(
+fn workspace_action(
+    design: &Design,
     key: String,
-    label: String,
-    text_color: Color,
-    secondary: Color,
+    label: impl Into<String>,
+    visible: impl Into<String>,
 ) -> El {
+    let p = design.palette;
+    let label = label.into();
+    let visible = visible.into();
     row()
         .key(key)
         .role("button")
-        .label(label.clone())
-        .h(23.0)
-        .px(6.0)
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 2.0, p.focus)
+        .h(24.0)
+        .px(7.0)
         .center()
-        .radius(radius::SM)
-        .fill(secondary.alpha(0.12))
-        .child(text(label).font(type_::LABEL).color(text_color))
+        .radius(3.0)
+        .fill(p.quiet)
+        .hover(p.inset)
+        .child(text(visible).font(design.caption()).color(p.ink))
 }
 
 pub(crate) fn workspace_question_editor(
@@ -26,23 +33,30 @@ pub(crate) fn workspace_question_editor(
     fallback: &str,
     edit: Option<&TextEdit>,
     workspace_index: usize,
-    text_color: Color,
-    secondary: Color,
-    border: Color,
+    design: &Design,
+    prominent: bool,
 ) -> El {
+    let p = design.palette;
+    let style = if prominent {
+        design.question()
+    } else {
+        design.body()
+    };
     if let Some(edit) = edit {
-        text_input(edit, type_::BODY)
+        text_input(edit, style)
             .key(format!("workspace-question-text-{question_index}"))
             .label(tr("Research question"))
-            .placeholder(tr("Research question"), secondary)
-            .color(text_color)
+            .placeholder(tr("Research question"), p.muted)
+            .color(p.ink)
             .w_full()
-            .h(28.0)
-            .px(6.0)
-            .radius(radius::SM)
-            .fill(Color::TRANSPARENT)
-            .border(1.0, border)
-            .single_line()
+            .min_h(if prominent { 64.0 } else { 44.0 })
+            .px(7.0)
+            .py(6.0)
+            .radius(3.0)
+            .fill(p.ground)
+            .border(1.0, p.rule)
+            .focus_border(p.action)
+            .return_inserts_newline(false)
             .on_edit(move |s: &mut State| {
                 s.question_editors
                     .entry((workspace_id, question_index))
@@ -52,9 +66,7 @@ pub(crate) fn workspace_question_editor(
                 persist_workspace_question_text(s, workspace_index, question_index)
             })
     } else {
-        text(fallback.to_owned())
-            .font(type_::BODY)
-            .color(text_color)
+        text(fallback.to_owned()).font(style).color(p.ink).wrap()
     }
 }
 
@@ -64,23 +76,23 @@ pub(crate) fn workspace_hypothesis_editor(
     fallback: &str,
     edit: Option<&TextEdit>,
     workspace_index: usize,
-    text_color: Color,
-    secondary: Color,
-    border: Color,
+    design: &Design,
 ) -> El {
+    let p = design.palette;
     if let Some(edit) = edit {
-        text_input(edit, type_::BODY)
+        text_input(edit, design.body())
             .key(format!("workspace-hypothesis-text-{hypothesis_index}"))
             .label(tr("Hypothesis"))
-            .placeholder(tr("Hypothesis"), secondary)
-            .color(text_color)
+            .placeholder(tr("Hypothesis"), p.muted)
+            .color(p.ink)
             .w_full()
-            .min_h(44.0)
-            .px(6.0)
-            .py(3.0)
-            .radius(radius::SM)
-            .fill(Color::TRANSPARENT)
-            .border(1.0, border)
+            .min_h(46.0)
+            .px(7.0)
+            .py(4.0)
+            .radius(3.0)
+            .fill(p.ground)
+            .border(1.0, p.rule)
+            .focus_border(p.action)
             .return_inserts_newline(true)
             .on_edit(move |s: &mut State| {
                 s.hypothesis_editors
@@ -92,149 +104,785 @@ pub(crate) fn workspace_hypothesis_editor(
             })
     } else {
         text(fallback.to_owned())
-            .font(type_::BODY)
-            .color(text_color)
+            .font(design.body())
+            .color(p.ink)
+            .wrap()
     }
 }
 
-pub(crate) fn workspace_pane(
+fn status_badge(design: &Design, label: &str, open: bool) -> El {
+    let p = design.palette;
+    let color = if open { p.success } else { p.muted };
+    row()
+        .h(20.0)
+        .px(6.0)
+        .center()
+        .radius(2.0)
+        .border(1.0, color.alpha(0.55))
+        .child(text(label).font(design.caption()).color(color))
+}
+
+fn workspace_add_row(
+    design: &Design,
+    key: &str,
+    input_key: &str,
+    input_label: &str,
+    placeholder: &str,
+    button_key: &str,
+    button_label: &str,
+    button_visible: &str,
+    edit: &TextEdit,
+    on_edit: fn(&mut State) -> &mut TextEdit,
+    on_submit: fn(&mut State, usize),
+    on_press: fn(&mut State, usize),
     workspace_index: usize,
-    state: &State,
-    text_color: Color,
-    secondary: Color,
-    card_color: Color,
-    border: Color,
 ) -> El {
-    let workspace = state.workspaces.get(workspace_index);
-    let items = &state.items;
-    let mut pane = col()
-        .key("workspace-details")
-        .w(300.0)
-        .h_full()
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .padding(14.0)
-        .gap(10.0)
-        .fill(card_color)
-        .border(1.0, border)
+    let p = design.palette;
+    row()
+        .key(key)
+        .w_full()
+        .gap(6.0)
+        .center_y()
         .child(
-            text(tr("Research workspace"))
-                .role("heading")
-                .level(2)
-                .font(type_::TITLE)
-                .color(text_color),
+            text_input(edit, design.body())
+                .key(input_key)
+                .label(input_label)
+                .placeholder(placeholder, p.muted)
+                .color(p.ink)
+                .w_full()
+                .h(design.control_height())
+                .px(8.0)
+                .radius(3.0)
+                .fill(p.ground)
+                .border(1.0, p.rule)
+                .focus_border(p.action)
+                .single_line()
+                .on_edit(on_edit)
+                .on_submit(move |s: &mut State, _| on_submit(s, workspace_index)),
+        )
+        .child(
+            action_button(design, button_key, button_label, button_visible, false)
+                .on_press(move |s: &mut State| on_press(s, workspace_index)),
+        )
+}
+
+fn workspace_question_card(
+    design: &Design,
+    state: &State,
+    workspace: &studium_core::Workspace,
+    workspace_index: usize,
+    question_index: usize,
+    prominent: bool,
+) -> El {
+    let p = design.palette;
+    let question = &workspace.questions[question_index];
+    let open = matches!(question.status, studium_core::ResearchQuestionStatus::Open);
+    let status = if open { "Open" } else { "Closed" };
+    let toggle_label = if open { "Close" } else { "Reopen" };
+    let mut card = col()
+        .key(format!("workspace-question-{question_index}"))
+        .w_full()
+        .gap(8.0)
+        .padding(if prominent { 16.0 } else { 12.0 })
+        .radius(4.0)
+        .fill(if prominent { p.quiet } else { p.quiet })
+        .border(1.0, if prominent { p.strong_rule } else { p.rule });
+    if prominent {
+        card = card.border_sides([0.0, 0.0, 0.0, 3.0], p.lead);
+    }
+    card = card
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(status_badge(design, status, open))
+                .child(
+                    text(format!(
+                        "P{} · {} linked",
+                        question.priority,
+                        question.item_ids.len()
+                    ))
+                    .font(design.caption())
+                    .color(p.muted)
+                    .grow(1.0),
+                )
+                .child(
+                    workspace_action(
+                        design,
+                        format!("question-link-{question_index}"),
+                        tr("Link selected item to this question"),
+                        "Link",
+                    )
+                    .on_press(move |s: &mut State| {
+                        link_selected_item_to_question(s, workspace_index, question_index)
+                    }),
+                )
+                .child(
+                    workspace_action(
+                        design,
+                        format!("question-toggle-{question_index}"),
+                        format!("{toggle_label} question"),
+                        toggle_label,
+                    )
+                    .on_press(move |s: &mut State| {
+                        toggle_workspace_question_status(s, workspace_index, question_index)
+                    }),
+                )
+                .child(
+                    workspace_action(
+                        design,
+                        format!("question-priority-up-{question_index}"),
+                        "Raise priority",
+                        "↑",
+                    )
+                    .on_press(move |s: &mut State| {
+                        adjust_workspace_question_priority(s, workspace_index, question_index, -1)
+                    }),
+                )
+                .child(
+                    workspace_action(
+                        design,
+                        format!("question-priority-down-{question_index}"),
+                        "Lower priority",
+                        "↓",
+                    )
+                    .on_press(move |s: &mut State| {
+                        adjust_workspace_question_priority(s, workspace_index, question_index, 1)
+                    }),
+                ),
+        )
+        .child(workspace_question_editor(
+            workspace.id,
+            question_index,
+            &question.text,
+            state.question_editors.get(&(workspace.id, question_index)),
+            workspace_index,
+            design,
+            prominent,
+        ));
+    card
+}
+
+fn workspace_hypothesis_card(
+    design: &Design,
+    state: &State,
+    workspace: &studium_core::Workspace,
+    workspace_index: usize,
+    hypothesis_index: usize,
+) -> El {
+    let p = design.palette;
+    let hypothesis = &workspace.hypotheses[hypothesis_index];
+    let confidence = hypothesis.confidence.min(100);
+    let support_count = workspace
+        .evidence_board
+        .iter()
+        .filter(|card| card.hypothesis_index == hypothesis_index)
+        .count();
+    let mut card = col()
+        .key(format!("workspace-hypothesis-{hypothesis_index}"))
+        .w_full()
+        .gap(8.0)
+        .padding(12.0)
+        .radius(4.0)
+        .fill(p.quiet)
+        .border(1.0, p.rule)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(format!("Hypothesis {}", hypothesis_index + 1))
+                        .font(design.section_label())
+                        .color(p.muted)
+                        .grow(1.0),
+                )
+                .child(
+                    col().w(72.0).h(4.0).radius(2.0).fill(p.inset).child(
+                        col()
+                            .w(72.0 * confidence as f32 / 100.0)
+                            .h(4.0)
+                            .radius(2.0)
+                            .fill(p.lead),
+                    ),
+                )
+                .child(
+                    text(format!("{confidence}% confidence"))
+                        .font(design.numeric())
+                        .color(p.ink),
+                )
+                .child(
+                    workspace_action(
+                        design,
+                        format!("hypothesis-confidence-down-{hypothesis_index}"),
+                        "Decrease confidence by 10 percent",
+                        "−10%",
+                    )
+                    .on_press(move |s: &mut State| {
+                        adjust_workspace_hypothesis_confidence(
+                            s,
+                            workspace_index,
+                            hypothesis_index,
+                            -10,
+                        )
+                    }),
+                )
+                .child(
+                    workspace_action(
+                        design,
+                        format!("hypothesis-confidence-up-{hypothesis_index}"),
+                        "Increase confidence by 10 percent",
+                        "+10%",
+                    )
+                    .on_press(move |s: &mut State| {
+                        adjust_workspace_hypothesis_confidence(
+                            s,
+                            workspace_index,
+                            hypothesis_index,
+                            10,
+                        )
+                    }),
+                ),
+        )
+        .child(workspace_hypothesis_editor(
+            workspace.id,
+            hypothesis_index,
+            &hypothesis.statement,
+            state
+                .hypothesis_editors
+                .get(&(workspace.id, hypothesis_index)),
+            workspace_index,
+            design,
+        ))
+        .child(
+            text(format!(
+                "{} linked evidence {}",
+                support_count,
+                if support_count == 1 { "card" } else { "cards" }
+            ))
+            .font(design.caption())
+            .color(p.muted),
         );
-    let Some(workspace) = workspace else {
-        return pane.child(
-            text(tr("Select a workspace to inspect its research state."))
-                .font(type_::BODY)
-                .color(secondary),
+    if !hypothesis.history.is_empty() {
+        let mut history = col()
+            .key(format!("workspace-hypothesis-history-{hypothesis_index}"))
+            .w_full()
+            .gap(3.0)
+            .padding(8.0)
+            .radius(3.0)
+            .fill(p.ground)
+            .child(section_heading(design, tr("Confidence history")));
+        for event in hypothesis.history.iter().rev().take(4).rev() {
+            history = history.child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .items_start()
+                    .child(text(event.at.clone()).font(design.numeric()).color(p.muted))
+                    .child(
+                        text(event.detail.clone())
+                            .font(design.caption())
+                            .color(p.supporting)
+                            .wrap()
+                            .grow(1.0),
+                    ),
+            );
+        }
+        card = card.child(history);
+    }
+    card
+}
+
+fn polarity_stance_label(polarity: studium_core::EvidencePolarity) -> &'static str {
+    match polarity {
+        studium_core::EvidencePolarity::Supports => "Supports",
+        studium_core::EvidencePolarity::Contradicts => "Contradicts",
+        studium_core::EvidencePolarity::Neutral => "Neutral",
+    }
+}
+
+fn polarity_color(design: &Design, polarity: studium_core::EvidencePolarity) -> Color {
+    let p = design.palette;
+    match polarity {
+        studium_core::EvidencePolarity::Supports => p.success,
+        studium_core::EvidencePolarity::Contradicts => p.error,
+        studium_core::EvidencePolarity::Neutral => p.muted,
+    }
+}
+
+fn workspace_evidence_card(
+    design: &Design,
+    state: &State,
+    items: &[Item],
+    workspace_index: usize,
+    card: &studium_core::EvidenceCard,
+    fieldwork: bool,
+) -> El {
+    let p = design.palette;
+    let evidence_id = card.id;
+    let source_item_id = card.source_item_id;
+    let source_title = items
+        .iter()
+        .find(|item| item.id == card.source_item_id)
+        .map(Item::title)
+        .unwrap_or_else(|| tr("Missing item").to_owned());
+    let source_icon = items
+        .iter()
+        .find(|item| item.id == card.source_item_id)
+        .map(|item| match item.kind {
+            ItemKind::Note | ItemKind::Annotation => "note",
+            _ => "article",
+        })
+        .unwrap_or("document");
+    let polarity = polarity_stance_label(card.polarity);
+    let polarity_label = polarity.to_lowercase();
+    let source_kind = match card.source_kind {
+        studium_core::EvidenceSourceKind::Item => "item",
+        studium_core::EvidenceSourceKind::Note => "note",
+        studium_core::EvidenceSourceKind::Annotation => "annotation",
+    };
+    let quote = if card.quote.trim().is_empty() {
+        source_title.clone()
+    } else {
+        card.quote.clone()
+    };
+    let stance_color = polarity_color(design, card.polarity);
+    let quote_field = evidence_quote_field(
+        evidence_id,
+        quote,
+        state.evidence_quotes.get(&card.id),
+        design,
+    );
+    let comment_field =
+        evidence_comment_field(evidence_id, state.evidence_comments.get(&card.id), design);
+    let comment_text = if state.evidence_comments.contains_key(&card.id) {
+        None
+    } else if card.comment.trim().is_empty() {
+        None
+    } else {
+        Some(card.comment.clone())
+    };
+    let mut evidence_col = col().grow(1.0).min_w(0.0).gap(6.0).child(quote_field);
+    if let Some(comment) = comment_text {
+        evidence_col = evidence_col.child(
+            text(comment)
+                .font(design.caption())
+                .color(p.supporting)
+                .wrap(),
+        );
+    }
+    evidence_col = evidence_col.child(comment_field).child(
+        row()
+            .w_full()
+            .gap(6.0)
+            .center_y()
+            .child(
+                text(format!(
+                    "{source_kind} · hypothesis {} · {}",
+                    card.hypothesis_index + 1,
+                    card.created_at
+                ))
+                .font(design.caption())
+                .color(p.muted)
+                .grow(1.0)
+                .truncate(),
+            )
+            .child(
+                row()
+                    .key(format!("evidence-polarity-{}", card.id))
+                    .role("button")
+                    .label(tr("Cycle evidence polarity"))
+                    .focusable(true)
+                    .press_on_return()
+                    .focus_ring(2.0, 2.0, p.focus)
+                    .h(24.0)
+                    .px(7.0)
+                    .center()
+                    .gap(4.0)
+                    .radius(3.0)
+                    .fill(stance_color.alpha(0.12))
+                    .hover(p.inset)
+                    .on_press(move |s: &mut State| cycle_evidence_polarity(s, evidence_id))
+                    .child(el().w(6.0).h(6.0).radius(3.0).fill(stance_color))
+                    .child(
+                        text(format!("{polarity} · cycle"))
+                            .font(design.caption())
+                            .color(stance_color),
+                    ),
+            )
+            .child(
+                workspace_action(
+                    design,
+                    format!("evidence-open-{}", card.id),
+                    tr("Open evidence source"),
+                    "Open",
+                )
+                .on_press(move |s: &mut State| open_workspace_evidence_item(s, source_item_id)),
+            )
+            .child(
+                workspace_action(
+                    design,
+                    format!("evidence-remove-{}", card.id),
+                    tr("Remove evidence card"),
+                    "Remove",
+                )
+                .on_press(move |s: &mut State| {
+                    remove_workspace_evidence(s, workspace_index, evidence_id)
+                }),
+            ),
+    );
+    if fieldwork {
+        evidence_col = evidence_col.child(
+            row()
+                .key(format!("evidence-source-{}", card.id))
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(icon(source_icon, p.muted, 14.0))
+                .child(
+                    text(format!("{source_title} · {polarity_label}"))
+                        .font(design.caption())
+                        .color(p.supporting)
+                        .truncate()
+                        .grow(1.0),
+                ),
+        );
+    }
+    if fieldwork {
+        row()
+            .key(format!("evidence-card-{}", card.id))
+            .w_full()
+            .items_start()
+            .fill(p.quiet)
+            .radius(4.0)
+            .border(1.0, p.rule)
+            .child(el().w(3.0).min_h(96.0).fill(stance_color))
+            .child(evidence_col.padding(10.0))
+            .child(
+                col()
+                    .w(214.0)
+                    .min_h(96.0)
+                    .padding(10.0)
+                    .gap(4.0)
+                    .fill(p.ground)
+                    .border_sides([0.0, 0.0, 0.0, 1.0], p.rule)
+                    .child(section_heading(design, tr("Source")))
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(6.0)
+                            .items_start()
+                            .child(icon(source_icon, p.lead, 15.0))
+                            .child(
+                                text(source_title.clone())
+                                    .font(design.row_title())
+                                    .color(p.ink)
+                                    .wrap()
+                                    .grow(1.0),
+                            ),
+                    )
+                    .child(
+                        text(format!(
+                            "{source_kind} · {} · hypothesis {}",
+                            polarity_label,
+                            card.hypothesis_index + 1
+                        ))
+                        .font(design.caption())
+                        .color(p.muted)
+                        .wrap(),
+                    ),
+            )
+    } else {
+        let mut card_el = row()
+            .key(format!("evidence-card-{}", card.id))
+            .w_full()
+            .items_start()
+            .fill(p.quiet)
+            .radius(4.0)
+            .border(1.0, p.rule)
+            .child(el().w(3.0).min_h(96.0).fill(stance_color))
+            .child(evidence_col.padding(10.0));
+        if design.preset == LayoutPreset::Marginalia {
+            card_el = card_el.child(
+                col()
+                    .w(168.0)
+                    .padding(10.0)
+                    .gap(4.0)
+                    .border_sides([0.0, 0.0, 0.0, 1.0], p.rule)
+                    .child(section_heading(design, tr("Source")))
+                    .child(
+                        text(source_title.clone())
+                            .font(design.row_title())
+                            .color(p.ink)
+                            .wrap(),
+                    )
+                    .child(
+                        text(format!("{source_kind} · {}", polarity_label))
+                            .font(design.caption())
+                            .color(p.muted)
+                            .wrap(),
+                    ),
+            );
+        }
+        card_el
+    }
+}
+
+fn workspace_queue_entry(
+    design: &Design,
+    workspace_index: usize,
+    entry_index: usize,
+    entry: &studium_core::ReadingQueueEntry,
+    items: &[Item],
+    compact: bool,
+) -> El {
+    let p = design.palette;
+    let item_id = entry.item_id;
+    let item = items.iter().find(|item| item.id == entry.item_id);
+    let title = item
+        .map(Item::title)
+        .unwrap_or_else(|| tr("Missing item").to_owned());
+    let status_label = match entry.status {
+        studium_core::ReadingStatus::Queued => "Queued",
+        studium_core::ReadingStatus::Reading => "Reading",
+        studium_core::ReadingStatus::Skimmed => "Skimmed",
+        studium_core::ReadingStatus::Read => "Read",
+        studium_core::ReadingStatus::Archived => "Archived",
+    };
+    let icon_name = item
+        .map(|item| match item.kind {
+            ItemKind::Attachment => "attachment",
+            ItemKind::Note | ItemKind::Annotation => "note",
+            _ => "article",
+        })
+        .unwrap_or("document");
+    let controls = row()
+        .gap(3.0)
+        .center_y()
+        .child(
+            workspace_action(
+                design,
+                format!("queue-up-{entry_index}"),
+                "Move queue entry up",
+                "↑",
+            )
+            .on_press(move |s: &mut State| move_queue_entry(s, workspace_index, entry_index, -1)),
+        )
+        .child(
+            workspace_action(
+                design,
+                format!("queue-down-{entry_index}"),
+                "Move queue entry down",
+                "↓",
+            )
+            .on_press(move |s: &mut State| move_queue_entry(s, workspace_index, entry_index, 1)),
+        )
+        .child(
+            workspace_action(
+                design,
+                format!("queue-status-{entry_index}"),
+                "Cycle reading status",
+                "Status",
+            )
+            .on_press(move |s: &mut State| {
+                cycle_queue_entry_status(s, workspace_index, entry_index)
+            }),
+        )
+        .child(
+            workspace_action(
+                design,
+                format!("queue-priority-{entry_index}"),
+                "Cycle queue priority",
+                "Priority",
+            )
+            .on_press(move |s: &mut State| {
+                cycle_queue_entry_priority(s, workspace_index, entry_index)
+            }),
+        )
+        .child(
+            workspace_action(
+                design,
+                format!("mark-read-{entry_index}"),
+                "Mark queue entry read",
+                "Mark read",
+            )
+            .on_press(move |s: &mut State| mark_queue_entry_read(s, workspace_index, item_id)),
+        );
+    if compact {
+        col()
+            .key(format!("queue-entry-{entry_index}"))
+            .w_full()
+            .gap(4.0)
+            .padding(8.0)
+            .radius(3.0)
+            .fill(p.quiet)
+            .border(1.0, p.rule)
+            .child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .center_y()
+                    .child(icon(icon_name, p.muted, 14.0))
+                    .child(
+                        text(title)
+                            .font(design.body())
+                            .color(p.ink)
+                            .grow(1.0)
+                            .truncate(),
+                    ),
+            )
+            .child(
+                text(format!("{status_label} · P{}", entry.priority))
+                    .font(design.caption())
+                    .color(p.muted),
+            )
+            .child(controls)
+    } else {
+        row()
+            .key(format!("queue-entry-{entry_index}"))
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .padding(8.0)
+            .radius(3.0)
+            .fill(p.quiet)
+            .border(1.0, p.rule)
+            .child(
+                text(format!("{}", entry_index + 1))
+                    .font(design.numeric())
+                    .color(p.muted)
+                    .w(18.0),
+            )
+            .child(icon(icon_name, p.muted, 14.0))
+            .child(
+                text(title)
+                    .font(design.body())
+                    .color(p.ink)
+                    .grow(1.0)
+                    .truncate(),
+            )
+            .child(
+                text(format!("{status_label} · P{}", entry.priority))
+                    .font(design.caption())
+                    .color(p.muted)
+                    .w(86.0),
+            )
+            .child(controls)
+    }
+}
+
+fn workspace_evidence_section(
+    design: &Design,
+    state: &State,
+    workspace: &studium_core::Workspace,
+    workspace_index: usize,
+    fieldwork: bool,
+) -> El {
+    let p = design.palette;
+    let mut section = col().key("workspace-evidence").w_full().gap(8.0);
+    section = section.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(
+                text(tr("Evidence board"))
+                    .font(design.heading())
+                    .color(p.ink)
+                    .grow(1.0),
+            )
+            .child(
+                text(format!("{}", workspace.evidence_board.len()))
+                    .font(design.numeric())
+                    .color(p.muted),
+            ),
+    );
+    if workspace.evidence_board.is_empty() {
+        return section.child(
+            col()
+                .key("workspace-evidence-empty")
+                .w_full()
+                .padding(14.0)
+                .radius(4.0)
+                .fill(p.quiet)
+                .border(1.0, p.rule)
+                .child(
+                    text(tr(
+                        "No evidence recorded yet. Select an item and add it as evidence.",
+                    ))
+                    .font(design.body())
+                    .color(p.supporting)
+                    .wrap(),
+                ),
+        );
+    }
+    for (stance, heading) in [
+        (studium_core::EvidencePolarity::Supports, "Supports"),
+        (studium_core::EvidencePolarity::Contradicts, "Contradicts"),
+        (studium_core::EvidencePolarity::Neutral, "Neutral"),
+    ] {
+        let cards: Vec<&studium_core::EvidenceCard> = workspace
+            .evidence_board
+            .iter()
+            .filter(|card| card.polarity == stance)
+            .collect();
+        if cards.is_empty() {
+            continue;
+        }
+        let color = polarity_color(design, stance);
+        let mut group = col()
+            .key(format!("evidence-group-{}", heading.to_lowercase()))
+            .w_full()
+            .gap(6.0)
+            .child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .center_y()
+                    .child(el().w(3.0).h(14.0).radius(1.0).fill(color))
+                    .child(
+                        text(format!("{heading} · {}", cards.len()))
+                            .font(design.section_label())
+                            .color(color),
+                    )
+                    .child(el().grow(1.0).h(1.0).fill(color.alpha(0.25))),
+            );
+        for card in cards {
+            group = group.child(workspace_evidence_card(
+                design,
+                state,
+                &state.items,
+                workspace_index,
+                card,
+                fieldwork,
+            ));
+        }
+        section = section.child(group);
+    }
+    section
+}
+
+pub(crate) fn workspace_pane(workspace_index: usize, state: &State, design: &Design) -> El {
+    let p = design.palette;
+    let mut root = col()
+        .key("workspace-details")
+        .grow(1.0)
+        .h_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .fill(p.ground);
+    let Some(workspace) = state.workspaces.get(workspace_index) else {
+        return root.child(
+            col().w_full().grow(1.0).center().child(
+                text(tr("Select a workspace to inspect its research state."))
+                    .font(design.body())
+                    .color(p.supporting),
+            ),
         );
     };
-    pane = pane.child(
-        text(workspace.name.clone())
-            .font(type_::TITLE)
-            .color(text_color),
-    );
-    pane = pane
-        .child(
-            row()
-                .key("workspace-question-add-row")
-                .w_full()
-                .gap(4.0)
-                .center_y()
-                .child(
-                    text_input(&state.workspace_question, type_::BODY)
-                        .key("workspace-new-question")
-                        .label(tr("New research question"))
-                        .placeholder(tr("Research question"), secondary)
-                        .color(text_color)
-                        .w(190.0)
-                        .h(28.0)
-                        .px(6.0)
-                        .radius(radius::SM)
-                        .fill(Color::TRANSPARENT)
-                        .border(1.0, border)
-                        .single_line()
-                        .on_edit(|s: &mut State| &mut s.workspace_question)
-                        .on_submit(move |s: &mut State, _| {
-                            add_workspace_question(s, workspace_index)
-                        }),
-                )
-                .child(
-                    row()
-                        .key("workspace-add-question")
-                        .role("button")
-                        .label(tr("Add research question"))
-                        .h(26.0)
-                        .px(7.0)
-                        .center()
-                        .radius(radius::SM)
-                        .fill(secondary.alpha(0.12))
-                        .child(text(tr("Add")).font(type_::LABEL).color(text_color))
-                        .on_press(move |s: &mut State| add_workspace_question(s, workspace_index)),
-                ),
-        )
-        .child(
-            row()
-                .key("workspace-hypothesis-add-row")
-                .w_full()
-                .gap(4.0)
-                .center_y()
-                .child(
-                    text_input(&state.workspace_hypothesis, type_::BODY)
-                        .key("workspace-new-hypothesis")
-                        .label(tr("New hypothesis"))
-                        .placeholder(tr("Hypothesis"), secondary)
-                        .color(text_color)
-                        .w(190.0)
-                        .h(28.0)
-                        .px(6.0)
-                        .radius(radius::SM)
-                        .fill(Color::TRANSPARENT)
-                        .border(1.0, border)
-                        .single_line()
-                        .on_edit(|s: &mut State| &mut s.workspace_hypothesis)
-                        .on_submit(move |s: &mut State, _| {
-                            add_workspace_hypothesis(s, workspace_index)
-                        }),
-                )
-                .child(
-                    row()
-                        .key("workspace-add-hypothesis")
-                        .role("button")
-                        .label(tr("Add hypothesis"))
-                        .h(26.0)
-                        .px(7.0)
-                        .center()
-                        .radius(radius::SM)
-                        .fill(secondary.alpha(0.12))
-                        .child(text(tr("Add")).font(type_::LABEL).color(text_color))
-                        .on_press(move |s: &mut State| {
-                            add_workspace_hypothesis(s, workspace_index)
-                        }),
-                ),
-        )
-        .child(
-            row()
-                .key("workspace-enqueue-selected")
-                .role("button")
-                .label(tr("Add selected item to reading queue"))
-                .h(28.0)
-                .px(9.0)
-                .center()
-                .radius(radius::SM)
-                .fill(secondary.alpha(0.14))
-                .on_press(move |s: &mut State| {
-                    enqueue_selected_item_in_workspace(s, workspace_index)
-                })
-                .child(
-                    text(tr("Enqueue selected item"))
-                        .font(type_::LABEL)
-                        .color(text_color),
-                ),
-        );
+    let fieldwork = design.preset == LayoutPreset::Fieldwork;
+    let register = design.preset == LayoutPreset::Register;
     let read = workspace
         .reading_queue
         .iter()
@@ -245,442 +893,271 @@ pub(crate) fn workspace_pane(
             )
         })
         .count();
-    pane = pane.child(detail_section(
-        "Reading progress",
-        format!(
-            "{read} of {} queue entries skimmed or read",
-            workspace.reading_queue.len()
-        ),
-        text_color,
-        secondary,
-    ));
-    if !workspace.hypotheses.is_empty() {
-        pane = pane.child(
+
+    let mut header = row()
+        .key("workspace-header")
+        .w_full()
+        .px(20.0)
+        .py(12.0)
+        .gap(12.0)
+        .center_y()
+        .fill(p.quiet)
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.rule)
+        .child(
             row()
-                .key("workspace-add-evidence")
-                .role("button")
-                .label(tr("Add selected item as evidence"))
-                .h(28.0)
-                .px(9.0)
-                .center()
-                .radius(radius::SM)
-                .fill(secondary.alpha(0.14))
-                .on_press(move |s: &mut State| add_selected_item_evidence(s, workspace_index))
+                .gap(8.0)
+                .center_y()
+                .child(icon("workspace", p.lead, 18.0))
                 .child(
-                    text(tr("Add selected item as evidence"))
-                        .font(type_::LABEL)
-                        .color(text_color),
+                    text(tr("Research workspace"))
+                        .font(design.section_label())
+                        .color(p.muted),
                 ),
+        )
+        .child(
+            text(workspace.name.clone())
+                .font(design.heading())
+                .color(p.ink)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(
+            text(format!(
+                "{}q · {}h · {}e",
+                workspace.questions.len(),
+                workspace.hypotheses.len(),
+                workspace.evidence_board.len()
+            ))
+            .font(design.numeric())
+            .color(p.muted),
         );
-    }
-    if !workspace.questions.is_empty() {
-        pane = pane.child(
-            text(tr("Research questions"))
-                .font(type_::LABEL)
-                .color(secondary),
-        );
-        for (question_index, question) in workspace.questions.iter().enumerate() {
-            let status = match question.status {
-                studium_core::ResearchQuestionStatus::Open => "open",
-                studium_core::ResearchQuestionStatus::Closed => "closed",
-            };
-            let toggle_label = if status == "open" { "Close" } else { "Reopen" };
-            pane = pane.child(
-                col()
-                    .key(format!("workspace-question-{question_index}"))
-                    .w_full()
-                    .gap(4.0)
-                    .padding(6.0)
-                    .radius(radius::SM)
-                    .border(1.0, border)
-                    .child(workspace_question_editor(
-                        workspace.id,
-                        question_index,
-                        &question.text,
-                        state.question_editors.get(&(workspace.id, question_index)),
-                        workspace_index,
-                        text_color,
-                        secondary,
-                        border,
-                    ))
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(4.0)
-                            .center_y()
-                            .child(
-                                text(format!(
-                                    "P{} · {status} · {} linked",
-                                    question.priority,
-                                    question.item_ids.len()
-                                ))
-                                .font(type_::LABEL)
-                                .color(secondary)
-                                .grow(1.0),
-                            )
-                            .child(
-                                workspace_action_button(
-                                    format!("question-link-{question_index}"),
-                                    "Link".to_owned(),
-                                    text_color,
-                                    secondary,
-                                )
-                                .on_press(move |s: &mut State| {
-                                    link_selected_item_to_question(
-                                        s,
-                                        workspace_index,
-                                        question_index,
-                                    )
-                                }),
-                            )
-                            .child(
-                                workspace_action_button(
-                                    format!("question-toggle-{question_index}"),
-                                    toggle_label.to_owned(),
-                                    text_color,
-                                    secondary,
-                                )
-                                .on_press(move |s: &mut State| {
-                                    toggle_workspace_question_status(
-                                        s,
-                                        workspace_index,
-                                        question_index,
-                                    )
-                                }),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(4.0)
-                            .child(
-                                workspace_action_button(
-                                    format!("question-priority-up-{question_index}"),
-                                    "Raise priority".to_owned(),
-                                    text_color,
-                                    secondary,
-                                )
-                                .on_press(move |s: &mut State| {
-                                    adjust_workspace_question_priority(
-                                        s,
-                                        workspace_index,
-                                        question_index,
-                                        -1,
-                                    )
-                                }),
-                            )
-                            .child(
-                                workspace_action_button(
-                                    format!("question-priority-down-{question_index}"),
-                                    "Lower priority".to_owned(),
-                                    text_color,
-                                    secondary,
-                                )
-                                .on_press(move |s: &mut State| {
-                                    adjust_workspace_question_priority(
-                                        s,
-                                        workspace_index,
-                                        question_index,
-                                        1,
-                                    )
-                                }),
-                            ),
-                    ),
-            );
-        }
-    }
     if !workspace.hypotheses.is_empty() {
-        pane = pane.child(text(tr("Hypotheses")).font(type_::LABEL).color(secondary));
-        for (hypothesis_index, hypothesis) in workspace.hypotheses.iter().enumerate() {
-            pane = pane.child(
-                col()
-                    .key(format!("workspace-hypothesis-{hypothesis_index}"))
-                    .w_full()
-                    .gap(4.0)
-                    .padding(6.0)
-                    .radius(radius::SM)
-                    .border(1.0, border)
-                    .child(workspace_hypothesis_editor(
-                        workspace.id,
-                        hypothesis_index,
-                        &hypothesis.statement,
-                        state
-                            .hypothesis_editors
-                            .get(&(workspace.id, hypothesis_index)),
-                        workspace_index,
-                        text_color,
-                        secondary,
-                        border,
-                    ))
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(4.0)
-                            .center_y()
-                            .child(
-                                text(format!("{}% confidence", hypothesis.confidence))
-                                    .font(type_::LABEL)
-                                    .color(secondary)
-                                    .grow(1.0),
-                            )
-                            .child(
-                                workspace_action_button(
-                                    format!("hypothesis-confidence-down-{hypothesis_index}"),
-                                    "-10%".to_owned(),
-                                    text_color,
-                                    secondary,
-                                )
-                                .on_press(move |s: &mut State| {
-                                    adjust_workspace_hypothesis_confidence(
-                                        s,
-                                        workspace_index,
-                                        hypothesis_index,
-                                        -10,
-                                    )
-                                }),
-                            )
-                            .child(
-                                workspace_action_button(
-                                    format!("hypothesis-confidence-up-{hypothesis_index}"),
-                                    "+10%".to_owned(),
-                                    text_color,
-                                    secondary,
-                                )
-                                .on_press(move |s: &mut State| {
-                                    adjust_workspace_hypothesis_confidence(
-                                        s,
-                                        workspace_index,
-                                        hypothesis_index,
-                                        10,
-                                    )
-                                }),
-                            ),
-                    )
-                    .children(hypothesis.history.iter().rev().take(4).rev().map(|event| {
-                        text(format!("{} — {}", event.at, event.detail))
-                            .font(type_::LABEL)
-                            .color(secondary)
-                            .truncate()
-                            .w_full()
-                    })),
-            );
-        }
-    }
-    if !workspace.evidence_board.is_empty() {
-        pane = pane.child(
-            text(tr("Evidence board"))
-                .font(type_::LABEL)
-                .color(secondary),
+        header = header.child(
+            action_button(
+                design,
+                "workspace-add-evidence",
+                tr("Add selected item as evidence"),
+                tr("Add evidence"),
+                false,
+            )
+            .on_press(move |s: &mut State| add_selected_item_evidence(s, workspace_index)),
         );
-        for card in &workspace.evidence_board {
-            let evidence_id = card.id;
-            let source_item_id = card.source_item_id;
-            let source_title = items
-                .iter()
-                .find(|item| item.id == card.source_item_id)
-                .map(Item::title)
-                .unwrap_or_else(|| "Missing item".to_owned());
-            let polarity = match card.polarity {
-                studium_core::EvidencePolarity::Supports => "supports",
-                studium_core::EvidencePolarity::Contradicts => "contradicts",
-                studium_core::EvidencePolarity::Neutral => "neutral",
-            };
-            let source_kind = match card.source_kind {
-                studium_core::EvidenceSourceKind::Item => "item",
-                studium_core::EvidenceSourceKind::Note => "note",
-                studium_core::EvidenceSourceKind::Annotation => "annotation",
-            };
-            let quote = if card.quote.trim().is_empty() {
-                source_title.clone()
-            } else {
-                card.quote.clone()
-            };
-            pane = pane.child(
+    }
+    header = header.child(
+        action_button(
+            design,
+            "workspace-enqueue-selected",
+            tr("Add selected item to reading queue"),
+            tr("Enqueue"),
+            false,
+        )
+        .on_press(move |s: &mut State| enqueue_selected_item_in_workspace(s, workspace_index)),
+    );
+    root = root.child(header);
+
+    let add_question = workspace_add_row(
+        design,
+        "workspace-question-add-row",
+        "workspace-new-question",
+        tr("New research question"),
+        tr("Research question"),
+        "workspace-add-question",
+        tr("Add research question"),
+        tr("Add"),
+        &state.workspace_question,
+        |s: &mut State| &mut s.workspace_question,
+        |s: &mut State, workspace_index| add_workspace_question(s, workspace_index),
+        |s: &mut State, workspace_index| add_workspace_question(s, workspace_index),
+        workspace_index,
+    );
+    let add_hypothesis = workspace_add_row(
+        design,
+        "workspace-hypothesis-add-row",
+        "workspace-new-hypothesis",
+        tr("New hypothesis"),
+        tr("Hypothesis"),
+        "workspace-add-hypothesis",
+        tr("Add hypothesis"),
+        tr("Add"),
+        &state.workspace_hypothesis,
+        |s: &mut State| &mut s.workspace_hypothesis,
+        |s: &mut State, workspace_index| add_workspace_hypothesis(s, workspace_index),
+        |s: &mut State, workspace_index| add_workspace_hypothesis(s, workspace_index),
+        workspace_index,
+    );
+
+    let mut questions_col = col()
+        .key("workspace-questions")
+        .w_full()
+        .gap(8.0)
+        .child(
+            row().w_full().gap(8.0).center_y().child(
+                text(tr("Research questions"))
+                    .font(design.heading())
+                    .color(p.ink),
+            ),
+        )
+        .child(add_question);
+    for question_index in 0..workspace.questions.len() {
+        let prominent = fieldwork && question_index == 0;
+        questions_col = questions_col.child(workspace_question_card(
+            design,
+            state,
+            workspace,
+            workspace_index,
+            question_index,
+            prominent,
+        ));
+    }
+
+    let mut hypotheses_col = col()
+        .key("workspace-hypotheses")
+        .w_full()
+        .gap(8.0)
+        .child(text(tr("Hypotheses")).font(design.heading()).color(p.ink))
+        .child(add_hypothesis);
+    for hypothesis_index in 0..workspace.hypotheses.len() {
+        hypotheses_col = hypotheses_col.child(workspace_hypothesis_card(
+            design,
+            state,
+            workspace,
+            workspace_index,
+            hypothesis_index,
+        ));
+    }
+
+    let evidence = workspace_evidence_section(design, state, workspace, workspace_index, fieldwork);
+
+    let mut queue_section = col().key("workspace-queue").w_full().gap(6.0).child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(
+                text(tr("Reading queue"))
+                    .font(design.heading())
+                    .color(p.ink)
+                    .grow(1.0),
+            )
+            .child(
+                text(format!(
+                    "{read} of {} skimmed or read",
+                    workspace.reading_queue.len()
+                ))
+                .key("workspace-reading-progress")
+                .font(design.numeric())
+                .color(p.muted),
+            ),
+    );
+    if workspace.reading_queue.is_empty() {
+        queue_section = queue_section.child(
+            text(tr("No reading queue entries yet."))
+                .font(design.caption())
+                .color(p.muted),
+        );
+    }
+    for (entry_index, entry) in workspace.reading_queue.iter().enumerate() {
+        queue_section = queue_section.child(workspace_queue_entry(
+            design,
+            workspace_index,
+            entry_index,
+            entry,
+            &state.items,
+            design.preset != LayoutPreset::Register,
+        ));
+    }
+
+    let body = if fieldwork {
+        let top_row = row()
+            .key("workspace-top")
+            .w_full()
+            .gap(16.0)
+            .items_start()
+            .child(
+                col()
+                    .key("workspace-top-primary")
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(14.0)
+                    .child(questions_col)
+                    .child(hypotheses_col),
+            )
+            .child(
+                col()
+                    .key("workspace-top-queue")
+                    .w(308.0)
+                    .gap(12.0)
+                    .padding(10.0)
+                    .radius(4.0)
+                    .fill(p.quiet)
+                    .border(1.0, p.rule)
+                    .child(queue_section),
+            );
+        col()
+            .key("workspace-body")
+            .w_full()
+            .gap(16.0)
+            .padding(20.0)
+            .child(top_row)
+            .child(evidence)
+    } else if register {
+        col()
+            .key("workspace-body")
+            .w_full()
+            .gap(14.0)
+            .padding(18.0)
+            .child(
                 row()
-                    .key(format!("evidence-card-{}", card.id))
+                    .key("workspace-top")
                     .w_full()
-                    .gap(6.0)
-                    .center_y()
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(evidence_quote_field(
-                                card.id,
-                                quote,
-                                state.evidence_quotes.get(&card.id),
-                                text_color,
-                                secondary,
-                                border,
-                            ))
-                            .child(evidence_comment_field(
-                                card.id,
-                                state.evidence_comments.get(&card.id),
-                                text_color,
-                                secondary,
-                                border,
-                            ))
-                            .child(
-                                text(format!(
-                                    "{polarity} · {source_kind} · hypothesis {} · {source_title}",
-                                    card.hypothesis_index
-                                ))
-                                .font(type_::LABEL)
-                                .color(secondary)
-                                .truncate(),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .key(format!("evidence-polarity-{}", card.id))
-                            .role("button")
-                            .label(tr("Cycle evidence polarity"))
-                            .h(24.0)
-                            .px(7.0)
-                            .center()
-                            .radius(radius::SM)
-                            .fill(secondary.alpha(0.12))
-                            .child(text(polarity).font(type_::LABEL).color(text_color))
-                            .on_press(move |s: &mut State| cycle_evidence_polarity(s, evidence_id)),
-                    )
-                    .child(
-                        row()
-                            .key(format!("evidence-open-{}", card.id))
-                            .role("button")
-                            .label(tr("Open evidence source"))
-                            .h(24.0)
-                            .px(7.0)
-                            .center()
-                            .radius(radius::SM)
-                            .fill(secondary.alpha(0.12))
-                            .child(text(tr("Open")).font(type_::LABEL).color(text_color))
-                            .on_press(move |s: &mut State| {
-                                open_workspace_evidence_item(s, source_item_id)
-                            }),
-                    )
-                    .child(
-                        row()
-                            .key(format!("evidence-remove-{}", card.id))
-                            .role("button")
-                            .label(tr("Remove evidence card"))
-                            .h(24.0)
-                            .px(7.0)
-                            .center()
-                            .radius(radius::SM)
-                            .fill(secondary.alpha(0.12))
-                            .child(text(tr("Remove")).font(type_::LABEL).color(text_color))
-                            .on_press(move |s: &mut State| {
-                                remove_workspace_evidence(s, workspace_index, evidence_id)
-                            }),
-                    ),
-            );
-        }
-    }
-    if !workspace.reading_queue.is_empty() {
-        pane = pane.child(
-            text(tr("Reading queue"))
-                .font(type_::LABEL)
-                .color(secondary),
-        );
-        for (entry_index, entry) in workspace.reading_queue.iter().enumerate() {
-            let item_id = entry.item_id;
-            let title = items
-                .iter()
-                .find(|item| item.id == entry.item_id)
-                .map(Item::title)
-                .unwrap_or_else(|| "Missing item".to_owned());
-            pane = pane.child(
+                    .gap(16.0)
+                    .items_start()
+                    .child(questions_col.grow(1.1).min_w(0.0))
+                    .child(hypotheses_col.grow(1.0).min_w(0.0)),
+            )
+            .child(evidence)
+            .child(queue_section)
+    } else {
+        row()
+            .key("workspace-body")
+            .w_full()
+            .gap(18.0)
+            .items_start()
+            .padding(20.0)
+            .child(
                 col()
-                    .key(format!("queue-entry-{entry_index}"))
-                    .w_full()
-                    .gap(4.0)
-                    .padding(5.0)
-                    .radius(radius::SM)
-                    .border(1.0, border)
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(6.0)
-                            .center_y()
-                            .child(
-                                text(title)
-                                    .font(type_::BODY)
-                                    .color(text_color)
-                                    .grow(1.0)
-                                    .truncate(),
-                            )
-                            .child(
-                                text(format!("{:?} · P{}", entry.status, entry.priority))
-                                    .font(type_::LABEL)
-                                    .color(secondary),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(3.0)
-                            .center_y()
-                            .child(
-                                workspace_action_button(
-                                    format!("queue-up-{entry_index}"),
-                                    "Up".to_owned(),
-                                    text_color,
-                                    secondary,
-                                )
-                                .on_press(move |s: &mut State| {
-                                    move_queue_entry(s, workspace_index, entry_index, -1)
-                                }),
-                            )
-                            .child(
-                                workspace_action_button(
-                                    format!("queue-down-{entry_index}"),
-                                    "Down".to_owned(),
-                                    text_color,
-                                    secondary,
-                                )
-                                .on_press(move |s: &mut State| {
-                                    move_queue_entry(s, workspace_index, entry_index, 1)
-                                }),
-                            )
-                            .child(
-                                workspace_action_button(
-                                    format!("queue-status-{entry_index}"),
-                                    "Status".to_owned(),
-                                    text_color,
-                                    secondary,
-                                )
-                                .on_press(move |s: &mut State| {
-                                    cycle_queue_entry_status(s, workspace_index, entry_index)
-                                }),
-                            )
-                            .child(
-                                workspace_action_button(
-                                    format!("queue-priority-{entry_index}"),
-                                    "Priority".to_owned(),
-                                    text_color,
-                                    secondary,
-                                )
-                                .on_press(move |s: &mut State| {
-                                    cycle_queue_entry_priority(s, workspace_index, entry_index)
-                                }),
-                            )
-                            .child(
-                                workspace_action_button(
-                                    format!("mark-read-{entry_index}"),
-                                    "Mark read".to_owned(),
-                                    text_color,
-                                    secondary,
-                                )
-                                .on_press(move |s: &mut State| {
-                                    mark_queue_entry_read(s, workspace_index, item_id)
-                                }),
-                            ),
-                    ),
-            );
-        }
-    }
-    pane
+                    .key("workspace-main")
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(16.0)
+                    .child(questions_col)
+                    .child(hypotheses_col)
+                    .child(evidence),
+            )
+            .child(
+                col()
+                    .key("workspace-margin-queue")
+                    .w(276.0)
+                    .gap(12.0)
+                    .padding(12.0)
+                    .radius(4.0)
+                    .fill(p.quiet)
+                    .border(1.0, p.rule)
+                    .child(queue_section),
+            )
+    };
+    root = root.child(
+        col()
+            .key("workspace-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(body),
+    );
+    root
 }
 
 pub(crate) fn collect_external_work(s: &mut State, external_work_id: String) {
@@ -774,24 +1251,42 @@ pub(crate) fn citation_relation(
 }
 
 pub(crate) fn graph_relationship_row(
+    design: &Design,
     key: String,
     prefix: &'static str,
     other_item_id: ItemId,
     title: String,
     edge: &GraphEdge,
-    text_color: Color,
-    secondary: Color,
 ) -> El {
+    let p = design.palette;
+    let direction_word = match prefix {
+        "→" => "Outgoing citation",
+        "←" => "Incoming citation",
+        _ => "Related item",
+    };
+    let accessible = format!(
+        "{direction_word} {title} · {:?} · {:?} · {:.0}%",
+        edge.kind,
+        edge.provenance,
+        edge.confidence * 100.0
+    );
     row()
         .key(key)
         .role("button")
-        .label(format!("Open related item {title}"))
+        .label(accessible)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 2.0, p.focus)
         .w_full()
-        .h(24.0)
-        .px(5.0)
+        .min_h(28.0)
+        .px(6.0)
+        .py(3.0)
+        .gap(6.0)
         .center_y()
-        .radius(radius::SM)
-        .fill(secondary.alpha(0.07))
+        .radius(3.0)
+        .fill(p.ground)
+        .border(1.0, p.rule)
+        .hover(p.inset)
         .on_press(move |s: &mut State| {
             if let Some(index) = s.items.iter().position(|item| item.id == other_item_id) {
                 s.selected = index;
@@ -799,33 +1294,40 @@ pub(crate) fn graph_relationship_row(
                 s.refresh_graph_context();
             }
         })
+        .child(text(prefix).font(design.label()).color(p.lead))
         .child(
-            text(format!(
-                "{prefix} {title} · {:?} · {:?} · {:.0}%",
-                edge.kind,
-                edge.provenance,
-                edge.confidence * 100.0
-            ))
-            .font(type_::LABEL)
-            .color(text_color)
-            .truncate(),
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(text(title).font(design.caption()).color(p.ink).truncate())
+                .child(
+                    text(format!(
+                        "{direction_word} · {:?} · {:?} · {:.0}%",
+                        edge.kind,
+                        edge.provenance,
+                        edge.confidence * 100.0
+                    ))
+                    .font(design.caption())
+                    .color(p.muted)
+                    .truncate(),
+                ),
         )
 }
 
 pub(crate) fn graph_relationship_panel(
+    design: &Design,
     state: &State,
     center_item_id: ItemId,
-    text_color: Color,
-    secondary: Color,
-    border: Color,
 ) -> El {
+    let p = design.palette;
     let title_for = |item_id: ItemId| {
         state
             .items
             .iter()
             .find(|item| item.id == item_id)
             .map(Item::title)
-            .unwrap_or_else(|| "Missing item".to_owned())
+            .unwrap_or_else(|| tr("Missing item").to_owned())
     };
     let mut outgoing = Vec::new();
     let mut incoming = Vec::new();
@@ -847,109 +1349,141 @@ pub(crate) fn graph_relationship_panel(
             }
         }
     }
+    outgoing.sort_by_key(|(edge, id)| (title_for(*id).to_lowercase(), format!("{:?}", edge.kind)));
+    incoming.sort_by_key(|(edge, id)| (title_for(*id).to_lowercase(), format!("{:?}", edge.kind)));
+    other.sort_by_key(|(edge, id)| (title_for(*id).to_lowercase(), format!("{:?}", edge.kind)));
+    let hidden_nodes = state.graph_nodes.len().saturating_sub(7);
     let mut panel = col()
         .key("graph-relationships")
         .w_full()
-        .gap(4.0)
-        .padding(5.0)
-        .radius(radius::SM)
-        .border(1.0, border)
+        .gap(5.0)
+        .padding(8.0)
+        .radius(4.0)
+        .fill(p.ground)
+        .border(1.0, p.rule)
         .child(
-            text(tr("Local graph relationships"))
-                .font(type_::LABEL)
-                .color(secondary),
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text(tr("Local graph relationships"))
+                        .font(design.section_label())
+                        .color(p.muted)
+                        .grow(1.0),
+                )
+                .child(
+                    text(format!("{}", state.selected_graph_edges.len()))
+                        .font(design.numeric())
+                        .color(p.muted),
+                ),
         );
     if outgoing.is_empty() && incoming.is_empty() && other.is_empty() {
-        return panel.child(
+        panel = panel.child(
             text(tr("No local relationships are known yet."))
-                .font(type_::LABEL)
-                .color(secondary),
+                .font(design.caption())
+                .color(p.supporting),
         );
     }
     if !outgoing.is_empty() {
         panel = panel.child(
             text(tr("Outgoing references"))
-                .font(type_::LABEL)
-                .color(secondary),
+                .font(design.caption())
+                .color(p.supporting),
         );
         for (index, (edge, other_item_id)) in outgoing.into_iter().enumerate() {
             panel = panel.child(graph_relationship_row(
+                design,
                 format!("graph-outgoing-{index}"),
                 "→",
                 other_item_id,
                 title_for(other_item_id),
                 edge,
-                text_color,
-                secondary,
             ));
         }
     }
     if !incoming.is_empty() {
         panel = panel.child(
             text(tr("Incoming citations"))
-                .font(type_::LABEL)
-                .color(secondary),
+                .font(design.caption())
+                .color(p.supporting),
         );
         for (index, (edge, other_item_id)) in incoming.into_iter().enumerate() {
             panel = panel.child(graph_relationship_row(
+                design,
                 format!("graph-incoming-{index}"),
                 "←",
                 other_item_id,
                 title_for(other_item_id),
                 edge,
-                text_color,
-                secondary,
             ));
         }
     }
     if !other.is_empty() {
         panel = panel.child(
             text(tr("Other local links"))
-                .font(type_::LABEL)
-                .color(secondary),
+                .font(design.caption())
+                .color(p.supporting),
         );
         for (index, (edge, other_item_id)) in other.into_iter().enumerate() {
             panel = panel.child(graph_relationship_row(
+                design,
                 format!("graph-other-{index}"),
                 "•",
                 other_item_id,
                 title_for(other_item_id),
                 edge,
-                text_color,
-                secondary,
             ));
         }
+    }
+    if hidden_nodes > 0 {
+        panel = panel.child(
+            text(format!(
+                "+{hidden_nodes} more connected {} not shown in the compact map",
+                if hidden_nodes == 1 { "node" } else { "nodes" }
+            ))
+            .key("graph-hidden-count")
+            .font(design.caption())
+            .color(p.muted)
+            .wrap(),
+        );
     }
     panel
 }
 
-pub(crate) fn discovery_candidates_panel(
-    state: &State,
-    text_color: Color,
-    secondary: Color,
-    border: Color,
-) -> El {
-    let mut panel = col()
+pub(crate) fn discovery_candidates_panel(design: &Design, state: &State) -> El {
+    let p = design.palette;
+    let panel = col()
         .key("discovery-candidates")
         .w_full()
-        .gap(4.0)
-        .padding(5.0)
-        .radius(radius::SM)
-        .border(1.0, border)
+        .gap(5.0)
+        .padding(8.0)
+        .radius(4.0)
+        .fill(p.ground)
+        .border(1.0, p.rule)
         .child(
             text(tr("Ranked research gaps"))
-                .font(type_::LABEL)
-                .color(secondary),
+                .font(design.section_label())
+                .color(p.muted),
         );
     if state.discovery_candidates.is_empty() {
         return panel.child(
             text(tr(
                 "Discover related research to rank unread and missing work.",
             ))
-            .font(type_::LABEL)
-            .color(secondary),
+            .font(design.caption())
+            .color(p.supporting)
+            .wrap(),
         );
     }
+    let mut list = col()
+        .key("discovery-candidates-list")
+        .w_full()
+        .gap(4.0)
+        .max_h(190.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
     for (index, candidate) in state.discovery_candidates.iter().take(5).enumerate() {
         let external_work_id = candidate.work.id.clone();
         let relation = match candidate.relation {
@@ -961,163 +1495,239 @@ pub(crate) fn discovery_candidates_panel(
         } else {
             "not in library"
         };
-        panel = panel.child(
+        list = list.child(
             col()
                 .key(format!("discovery-candidate-{index}"))
                 .role("button")
                 .label(format!("Collect {}", candidate.work.title))
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
                 .w_full()
                 .gap(2.0)
-                .padding(4.0)
-                .radius(radius::SM)
-                .border(1.0, border.alpha(0.55))
+                .padding(5.0)
+                .radius(3.0)
+                .fill(p.quiet)
+                .border(1.0, p.rule)
+                .hover(p.inset)
                 .on_press(move |s: &mut State| collect_external_work(s, external_work_id.clone()))
                 .child(
                     text(candidate.work.title.clone())
-                        .font(type_::LABEL)
-                        .color(text_color)
-                        .truncate(),
+                        .font(design.caption())
+                        .color(p.ink)
+                        .wrap(),
                 )
                 .child(
                     text(format!(
                         "score {} · {} · {} · cited {}",
                         candidate.score, relation, availability, candidate.work.cited_by_count
                     ))
-                    .font(type_::LABEL)
-                    .color(secondary)
-                    .truncate(),
+                    .font(design.caption())
+                    .color(p.muted)
+                    .wrap(),
                 ),
         );
     }
-    panel
+    panel.child(list)
 }
 
 pub(crate) fn graph_map(
+    design: &Design,
+    center_item_id: ItemId,
     center_title: &str,
     nodes: &[GraphNodeView],
-    text_color: Color,
-    secondary: Color,
+    edges: &[GraphEdge],
 ) -> El {
+    let p = design.palette;
     const WIDTH: f32 = 272.0;
     const HEIGHT: f32 = 176.0;
-    const CENTER_X: f32 = WIDTH / 2.0;
-    const CENTER_Y: f32 = HEIGHT / 2.0;
+    let center_x = WIDTH / 2.0;
+    let center_y = HEIGHT / 2.0;
+    let count = nodes.len().min(7);
     let mut map = el()
         .key("knowledge-graph")
         .size(WIDTH, HEIGHT)
-        .radius(radius::SM)
-        .border(1.0, secondary.alpha(0.22))
+        .radius(4.0)
+        .fill(p.ground)
+        .border(1.0, p.rule)
         .clip_soft(0.0);
-    let count = nodes.len().min(7);
-    for index in 0..count {
+    let position = |index: usize| {
         let angle = -std::f32::consts::FRAC_PI_2
             + index as f32 * std::f32::consts::TAU / count.max(1) as f32;
-        let x = CENTER_X + angle.cos() * 98.0;
-        let y = CENTER_Y + angle.sin() * 62.0;
-        let dx = x - CENTER_X;
-        let dy = y - CENTER_Y;
+        (
+            center_x + angle.cos() * 94.0,
+            center_y + angle.sin() * 56.0,
+            angle,
+        )
+    };
+    for index in 0..count {
+        let (x, y, angle) = position(index);
+        let dx = x - center_x;
+        let dy = y - center_y;
         let length = (dx * dx + dy * dy).sqrt().max(1.0);
+        let edge = nodes[index].item_id.and_then(|item_id| {
+            edges.iter().find(|edge| {
+                (edge.source == center_item_id && edge.target == item_id)
+                    || (edge.source == item_id && edge.target == center_item_id)
+            })
+        });
+        let line_color = if edge.is_some() {
+            p.supporting.alpha(0.55)
+        } else {
+            p.muted.alpha(0.28)
+        };
         map = map.child(
             el().key(format!("graph-edge-{index}"))
-                .absolute(CENTER_X + dx / 2.0 - length / 2.0, CENTER_Y + dy / 2.0)
-                .size(length, 1.0)
+                .absolute(center_x + dx / 2.0 - length / 2.0, center_y + dy / 2.0)
+                .size(length, if edge.is_some() { 1.2 } else { 0.8 })
                 .origin(0.5, 0.5)
                 .rotate(angle)
-                .fill(secondary.alpha(0.35)),
+                .fill(line_color),
         );
+        if let Some(edge) = edge {
+            let outgoing = edge.source == center_item_id;
+            let t = if outgoing { 0.68 } else { 0.30 };
+            let ax = center_x + dx * t;
+            let ay = center_y + dy * t;
+            let rotation = if outgoing {
+                angle
+            } else {
+                angle + std::f32::consts::PI
+            };
+            let arrow = Shape::new()
+                .view_box(8.0, 8.0)
+                .fill_svg("M1 1 L7 4 L1 7 Z", p.supporting);
+            map = map.child(
+                canvas(arrow)
+                    .key(format!("graph-arrow-{index}"))
+                    .absolute(ax - 4.0, ay - 4.0)
+                    .size(8.0, 8.0)
+                    .origin(0.5, 0.5)
+                    .rotate(rotation),
+            );
+        }
     }
     map = map.child(graph_node(
+        design,
         "graph-center".to_owned(),
-        CENTER_X,
-        CENTER_Y,
+        center_x,
+        center_y,
         center_title.to_owned(),
         GraphNodeKind::LocalItem,
         true,
-        text_color,
-        secondary,
     ));
     for (index, node) in nodes.iter().take(7).enumerate() {
-        let angle = -std::f32::consts::FRAC_PI_2
-            + index as f32 * std::f32::consts::TAU / count.max(1) as f32;
-        let x = CENTER_X + angle.cos() * 98.0;
-        let y = CENTER_Y + angle.sin() * 62.0;
+        let (x, y, _) = position(index);
         let item_id = node.item_id;
         let external_work_id = node.external_work_id.clone();
         let mut element = graph_node(
+            design,
             format!("graph-node-{index}"),
             x,
             y,
             node.title.clone(),
             node.kind,
             false,
-            text_color,
-            secondary,
         );
         if let Some(item_id) = item_id {
-            element =
-                element
-                    .role("button")
-                    .label(node.title.clone())
-                    .on_press(move |s: &mut State| {
-                        if let Some(index) = s.items.iter().position(|item| item.id == item_id) {
-                            s.selected = index;
-                            s.selected_workspace = None;
-                            s.refresh_graph_context();
-                        }
-                    });
+            element = element
+                .role("button")
+                .label(format!("Open related item {}", node.title))
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
+                .on_press(move |s: &mut State| {
+                    if let Some(index) = s.items.iter().position(|item| item.id == item_id) {
+                        s.selected = index;
+                        s.selected_workspace = None;
+                        s.refresh_graph_context();
+                    }
+                });
         } else if let Some(external_work_id) = external_work_id {
             element = element
                 .role("button")
                 .label(format!("Collect discovered work {}", node.title))
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
                 .on_press(move |s: &mut State| collect_external_work(s, external_work_id.clone()));
         }
         map = map.child(element);
     }
-    map
+    let hidden = nodes.len().saturating_sub(7);
+    let mut wrap = col().key("graph-map-wrap").w_full().gap(4.0).child(map);
+    if hidden > 0 {
+        wrap = wrap.child(
+            text(format!("+{hidden} more nodes in the relationship list"))
+                .key("graph-map-hidden-count")
+                .font(design.caption())
+                .color(p.muted)
+                .wrap(),
+        );
+    }
+    wrap
 }
 
 pub(crate) fn graph_node(
+    design: &Design,
     key: String,
     x: f32,
     y: f32,
     title: String,
     kind: GraphNodeKind,
     center: bool,
-    text_color: Color,
-    secondary: Color,
 ) -> El {
-    let fill = if center {
-        secondary.alpha(0.34)
-    } else {
-        match kind {
-            GraphNodeKind::ExternalWork => Color::srgba(0x7c3aed33),
-            GraphNodeKind::Author => Color::srgba(0x05966926),
-            GraphNodeKind::Topic => Color::srgba(0xd9770626),
-            GraphNodeKind::LocalItem => Color::srgba(0x2563eb26),
-            GraphNodeKind::Note => Color::srgba(0x65a30d2e),
-            GraphNodeKind::Annotation => Color::srgba(0xdb27772e),
-        }
+    let p = design.palette;
+    let color = match kind {
+        GraphNodeKind::LocalItem | GraphNodeKind::Note => p.graph_source,
+        GraphNodeKind::Annotation => p.graph_topic,
+        GraphNodeKind::ExternalWork => p.graph_external,
+        GraphNodeKind::Author => p.graph_author,
+        GraphNodeKind::Topic => p.graph_topic,
     };
-    el().key(key)
+    let glyph = match kind {
+        GraphNodeKind::ExternalWork => "◇",
+        GraphNodeKind::Author => "●",
+        GraphNodeKind::Topic => "◆",
+        GraphNodeKind::LocalItem => "▤",
+        GraphNodeKind::Note => "✎",
+        GraphNodeKind::Annotation => "◆",
+    };
+    let radius_value = match kind {
+        GraphNodeKind::Author => 15.0,
+        _ => 3.0,
+    };
+    let mut node = el()
+        .key(key)
         .absolute((x - 39.0).max(2.0), (y - 15.0).max(2.0))
         .size(78.0, 30.0)
         .center()
-        .radius(radius::SM)
-        .fill(fill)
-        .border(1.0, secondary.alpha(if center { 0.5 } else { 0.22 }))
-        .child(
-            text(match kind {
-                GraphNodeKind::ExternalWork => format!("◇ {title}"),
-                GraphNodeKind::Author => format!("◦ {title}"),
-                GraphNodeKind::Topic => format!("△ {title}"),
-                GraphNodeKind::LocalItem => title,
-                GraphNodeKind::Note => format!("✎ {title}"),
-                GraphNodeKind::Annotation => format!("◆ {title}"),
-            })
-            .font(type_::LABEL)
-            .color(text_color)
-            .truncate(),
-        )
+        .radius(radius_value)
+        .fill(if center { p.quiet } else { color.alpha(0.13) })
+        .border(
+            1.0,
+            if center {
+                p.strong_rule
+            } else {
+                color.alpha(0.7)
+            },
+        );
+    if kind == GraphNodeKind::ExternalWork {
+        node = node.border_dash(4.0, 3.0);
+    }
+    node.child(
+        row()
+            .gap(3.0)
+            .center_y()
+            .child(text(glyph).font(design.caption()).color(color))
+            .child(
+                text(title)
+                    .font(design.caption())
+                    .color(p.ink)
+                    .truncate()
+                    .grow(1.0),
+            ),
+    )
 }
 
 pub(crate) fn creator_edit_for_key<'a>(
@@ -1136,27 +1746,27 @@ pub(crate) fn creator_edit_for_key<'a>(
 }
 
 pub(crate) fn creator_input(
+    design: &Design,
     index: usize,
     key: &'static str,
     placeholder: &'static str,
     edit: &TextEdit,
     width: f32,
-    text_color: Color,
-    secondary: Color,
-    border: Color,
 ) -> El {
-    text_input(edit, type_::BODY)
+    let p = design.palette;
+    text_input(edit, design.caption())
         .key(format!("creator-{index}-{key}"))
         .label(placeholder)
-        .placeholder(placeholder, secondary)
-        .color(text_color)
+        .placeholder(placeholder, p.muted)
+        .color(p.ink)
         .w(width)
-        .h(28.0)
+        .h(design.control_height())
         .px(6.0)
         .py(3.0)
-        .radius(radius::SM)
-        .fill(Color::TRANSPARENT)
-        .border(1.0, border)
+        .radius(3.0)
+        .fill(p.ground)
+        .border(1.0, p.rule)
+        .focus_border(p.action)
         .single_line()
         .on_edit(move |s: &mut State| creator_edit_for_key(s, index, key))
         .on_input_change(move |s: &mut State, _| persist_creator_rows(s))
@@ -1318,74 +1928,67 @@ pub(crate) fn toggle_creator_name_mode(s: &mut State, index: usize) {
     persist_creator_rows(s);
 }
 
-pub(crate) fn creator_editor_section(
-    state: &State,
-    text_color: Color,
-    secondary: Color,
-    border: Color,
-) -> El {
-    let mut section = col()
-        .key("detail-Creators")
-        .w_full()
-        .gap(4.0)
-        .child(text(tr("Creators")).font(type_::LABEL).color(secondary));
+pub(crate) fn creator_editor_section(design: &Design, state: &State) -> El {
+    let p = design.palette;
+    let mut section = col().key("detail-Creators").w_full().gap(5.0).child(
+        text(tr("Creators"))
+            .font(design.section_label())
+            .color(p.muted),
+    );
     for (index, row_state) in state.creator_editor.rows.iter().enumerate() {
         let mut name_row = row()
             .key(format!("creator-name-row-{index}"))
             .w_full()
-            .gap(4.0);
+            .gap(4.0)
+            .items_start();
         match row_state.mode {
             CreatorNameMode::Person => {
                 name_row = name_row
                     .child(creator_input(
+                        design,
                         index,
                         "first",
                         "First",
                         &row_state.first,
-                        88.0,
-                        text_color,
-                        secondary,
-                        border,
+                        76.0,
                     ))
                     .child(creator_input(
+                        design,
                         index,
                         "last",
                         "Last",
                         &row_state.last,
-                        88.0,
-                        text_color,
-                        secondary,
-                        border,
+                        76.0,
                     ));
             }
             CreatorNameMode::Organization => {
                 name_row = name_row.child(creator_input(
+                    design,
                     index,
                     "organization",
                     "Organization",
                     &row_state.organization,
-                    180.0,
-                    text_color,
-                    secondary,
-                    border,
+                    152.0,
                 ));
             }
         }
         name_row = name_row.child(creator_input(
+            design,
             index,
             "role",
             "Role",
             &row_state.role,
-            70.0,
-            text_color,
-            secondary,
-            border,
+            82.0,
         ));
         section = section.child(
             col()
                 .key(format!("creator-row-{index}"))
                 .w_full()
-                .gap(3.0)
+                .gap(4.0)
+                .padding(6.0)
+                .radius(3.0)
+                .fill(p.ground)
+                .border(1.0, p.rule)
                 .drag_payload(CreatorRowDrag(index))
                 .accepts_payload(move |_s: &State, payload| payload.is::<CreatorRowDrag>())
                 .on_payload_drop(move |s: &mut State, payload, _point, _| {
@@ -1398,95 +2001,67 @@ pub(crate) fn creator_editor_section(
                     row()
                         .key(format!("creator-controls-{index}"))
                         .w_full()
-                        .gap(4.0)
+                        .gap(3.0)
                         .center_y()
                         .child(
-                            row()
-                                .key(format!("creator-mode-{index}"))
-                                .role("button")
-                                .label(tr("Switch creator between person and organization"))
-                                .h(24.0)
-                                .px(7.0)
-                                .center()
-                                .radius(radius::SM)
-                                .fill(secondary.alpha(0.12))
-                                .child(
-                                    text(match row_state.mode {
-                                        CreatorNameMode::Person => "Person",
-                                        CreatorNameMode::Organization => "Organization",
-                                    })
-                                    .font(type_::LABEL)
-                                    .color(text_color),
-                                )
-                                .on_press(move |s: &mut State| toggle_creator_name_mode(s, index)),
+                            workspace_action(
+                                design,
+                                format!("creator-mode-{index}"),
+                                tr("Switch creator between person and organization"),
+                                match row_state.mode {
+                                    CreatorNameMode::Person => "Person",
+                                    CreatorNameMode::Organization => "Organization",
+                                },
+                            )
+                            .on_press(move |s: &mut State| toggle_creator_name_mode(s, index)),
                         )
                         .child(
-                            row()
-                                .key(format!("creator-role-cycle-{index}"))
-                                .role("button")
-                                .label(tr("Cycle creator role"))
-                                .h(24.0)
-                                .px(7.0)
-                                .center()
-                                .radius(radius::SM)
-                                .fill(secondary.alpha(0.12))
-                                .child(text("role ⟳").font(type_::LABEL).color(text_color))
-                                .on_press(move |s: &mut State| cycle_creator_role(s, index)),
+                            workspace_action(
+                                design,
+                                format!("creator-role-cycle-{index}"),
+                                tr("Cycle creator role"),
+                                "role ⟳",
+                            )
+                            .on_press(move |s: &mut State| cycle_creator_role(s, index)),
                         )
                         .child(
-                            row()
-                                .key(format!("creator-up-{index}"))
-                                .role("button")
-                                .label(tr("Move creator earlier"))
-                                .h(24.0)
-                                .px(7.0)
-                                .center()
-                                .radius(radius::SM)
-                                .fill(secondary.alpha(0.12))
-                                .child(text("↑").font(type_::LABEL).color(text_color))
-                                .on_press(move |s: &mut State| move_creator_row(s, index, -1)),
+                            workspace_action(
+                                design,
+                                format!("creator-up-{index}"),
+                                tr("Move creator earlier"),
+                                "↑",
+                            )
+                            .on_press(move |s: &mut State| move_creator_row(s, index, -1)),
                         )
                         .child(
-                            row()
-                                .key(format!("creator-down-{index}"))
-                                .role("button")
-                                .label(tr("Move creator later"))
-                                .h(24.0)
-                                .px(7.0)
-                                .center()
-                                .radius(radius::SM)
-                                .fill(secondary.alpha(0.12))
-                                .child(text("↓").font(type_::LABEL).color(text_color))
-                                .on_press(move |s: &mut State| move_creator_row(s, index, 1)),
+                            workspace_action(
+                                design,
+                                format!("creator-down-{index}"),
+                                tr("Move creator later"),
+                                "↓",
+                            )
+                            .on_press(move |s: &mut State| move_creator_row(s, index, 1)),
                         )
                         .child(
-                            row()
-                                .key(format!("creator-remove-{index}"))
-                                .role("button")
-                                .label(tr("Remove creator"))
-                                .h(24.0)
-                                .px(7.0)
-                                .center()
-                                .radius(radius::SM)
-                                .fill(secondary.alpha(0.12))
-                                .child(text(tr("Remove")).font(type_::LABEL).color(text_color))
-                                .on_press(move |s: &mut State| remove_creator_row(s, index)),
+                            workspace_action(
+                                design,
+                                format!("creator-remove-{index}"),
+                                tr("Remove creator"),
+                                tr("Remove"),
+                            )
+                            .on_press(move |s: &mut State| remove_creator_row(s, index)),
                         ),
                 ),
         );
     }
     section.child(
-        row()
-            .key("creator-add")
-            .role("button")
-            .label(tr("Add creator"))
-            .h(26.0)
-            .px(8.0)
-            .center()
-            .radius(radius::SM)
-            .fill(secondary.alpha(0.12))
-            .child(text(tr("Add creator")).font(type_::LABEL).color(text_color))
-            .on_press(|s: &mut State| add_creator_row(s)),
+        workspace_action(
+            design,
+            "creator-add".to_owned(),
+            tr("Add creator"),
+            tr("Add creator"),
+        )
+        .on_press(|s: &mut State| add_creator_row(s)),
     )
 }
 
@@ -1658,13 +2233,8 @@ pub(crate) fn note_backlinks(
         .collect()
 }
 
-pub(crate) fn backlinks_section(
-    state: &State,
-    item: &Item,
-    text_color: Color,
-    secondary: Color,
-    border: Color,
-) -> Option<El> {
+pub(crate) fn backlinks_section(design: &Design, state: &State, item: &Item) -> Option<El> {
+    let p = design.palette;
     let title = item.title();
     if title.is_empty() {
         return None;
@@ -1676,11 +2246,11 @@ pub(crate) fn backlinks_section(
     if backlinks.is_empty() {
         return None;
     }
-    let mut section = col()
-        .key("detail-backlinks")
-        .w_full()
-        .gap(4.0)
-        .child(text(tr("Linked From")).font(type_::LABEL).color(secondary));
+    let mut section = col().key("detail-backlinks").w_full().gap(5.0).child(
+        text(tr("Linked From"))
+            .font(design.section_label())
+            .color(p.muted),
+    );
     for note_item in backlinks {
         let label = state
             .items
@@ -1696,7 +2266,7 @@ pub(crate) fn backlinks_section(
                 if first_line.is_empty() {
                     note.title()
                 } else {
-                    first_line.chars().take(48).collect()
+                    first_line.chars().take(72).collect()
                 }
             })
             .unwrap_or_else(|| "Note".to_owned());
@@ -1705,17 +2275,21 @@ pub(crate) fn backlinks_section(
                 .key(format!("backlink-{note_item}"))
                 .role("button")
                 .label(format!("Open note {label}"))
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
                 .w_full()
-                .h(24.0)
-                .px(6.0)
+                .min_h(26.0)
+                .px(7.0)
                 .center_y()
-                .radius(radius::SM)
-                .fill(secondary.alpha(0.08))
-                .border(1.0, border.alpha(0.4))
+                .radius(3.0)
+                .fill(p.ground)
+                .border(1.0, p.rule)
+                .hover(p.inset)
                 .child(
                     text(label)
-                        .font(type_::BODY)
-                        .color(text_color)
+                        .font(design.caption())
+                        .color(p.ink)
                         .grow(1.0)
                         .truncate(),
                 )
@@ -1734,18 +2308,13 @@ pub(crate) fn backlinks_section(
     Some(section)
 }
 
-pub(crate) fn tag_editor_section(
-    state: &State,
-    item: &Item,
-    text_color: Color,
-    secondary: Color,
-    border: Color,
-) -> El {
+pub(crate) fn tag_editor_section(design: &Design, state: &State, item: &Item) -> El {
+    let p = design.palette;
     let mut section = col()
         .key("detail-Tags")
         .w_full()
-        .gap(4.0)
-        .child(text(tr("Tags")).font(type_::LABEL).color(secondary));
+        .gap(5.0)
+        .child(text(tr("Tags")).font(design.section_label()).color(p.muted));
     for tag in &item.tags {
         let tag_value = tag.clone();
         let item_id = item.id;
@@ -1753,30 +2322,30 @@ pub(crate) fn tag_editor_section(
             row()
                 .key(format!("tag-chip-{tag}"))
                 .w_full()
-                .h(24.0)
+                .min_h(26.0)
                 .gap(5.0)
                 .center_y()
+                .padding(4.0)
+                .radius(3.0)
+                .fill(p.ground)
+                .border(1.0, p.rule)
                 .child(
                     text(tag.clone())
-                        .font(type_::BODY)
-                        .color(text_color)
+                        .font(design.caption())
+                        .color(p.ink)
                         .grow(1.0)
                         .truncate(),
                 )
                 .child(
-                    row()
-                        .key(format!("tag-remove-{tag}"))
-                        .role("button")
-                        .label(format!("Remove tag {tag}"))
-                        .h(22.0)
-                        .px(6.0)
-                        .center()
-                        .radius(radius::SM)
-                        .fill(secondary.alpha(0.12))
-                        .child(text(tr("Remove")).font(type_::LABEL).color(text_color))
-                        .on_press(move |s: &mut State| {
-                            remove_tag_from_item(s, item_id, tag_value.clone())
-                        }),
+                    workspace_action(
+                        design,
+                        format!("tag-remove-{tag}"),
+                        format!("Remove tag {tag}"),
+                        tr("Remove"),
+                    )
+                    .on_press(move |s: &mut State| {
+                        remove_tag_from_item(s, item_id, tag_value.clone())
+                    }),
                 ),
         );
     }
@@ -1787,33 +2356,25 @@ pub(crate) fn tag_editor_section(
             .gap(5.0)
             .center_y()
             .child(
-                text_input(&state.tag_editor.new_tag, type_::BODY)
+                text_input(&state.tag_editor.new_tag, design.body())
                     .key("tag-new")
                     .label(tr("Add tag"))
-                    .placeholder(tr("Add tag"), secondary)
-                    .color(text_color)
-                    .w(190.0)
-                    .h(28.0)
-                    .px(6.0)
+                    .placeholder(tr("Add tag"), p.muted)
+                    .color(p.ink)
+                    .w_full()
+                    .h(design.control_height())
+                    .px(7.0)
                     .py(3.0)
-                    .radius(radius::SM)
-                    .fill(Color::TRANSPARENT)
-                    .border(1.0, border)
+                    .radius(3.0)
+                    .fill(p.ground)
+                    .border(1.0, p.rule)
+                    .focus_border(p.action)
                     .single_line()
                     .on_edit(|s: &mut State| &mut s.tag_editor.new_tag)
                     .on_submit(|s: &mut State, _| add_tag_to_selected(s)),
             )
             .child(
-                row()
-                    .key("tag-add")
-                    .role("button")
-                    .label(tr("Add tag"))
-                    .h(26.0)
-                    .px(8.0)
-                    .center()
-                    .radius(radius::SM)
-                    .fill(secondary.alpha(0.12))
-                    .child(text(tr("Add")).font(type_::LABEL).color(text_color))
+                quiet_button(design, "tag-add", tr("Add tag"), tr("Add"))
                     .on_press(|s: &mut State| add_tag_to_selected(s)),
             ),
     );
@@ -1846,19 +2407,15 @@ pub(crate) fn tag_editor_section(
             for (index, tag) in matches.into_iter().enumerate() {
                 let applied = tag.clone();
                 section = section.child(
-                    row()
-                        .key(format!("tag-suggestion-{index}"))
-                        .role("button")
-                        .label(format!("Apply tag suggestion {tag}"))
-                        .h(24.0)
-                        .px(8.0)
-                        .center()
-                        .radius(radius::SM)
-                        .fill(secondary.alpha(0.12))
-                        .child(text(tag).font(type_::LABEL).color(text_color))
-                        .on_press(move |s: &mut State| {
-                            add_tag_to_selected_with(s, Some(applied.clone()))
-                        }),
+                    workspace_action(
+                        design,
+                        format!("tag-suggestion-{index}"),
+                        format!("Apply tag suggestion {tag}"),
+                        tag,
+                    )
+                    .on_press(move |s: &mut State| {
+                        add_tag_to_selected_with(s, Some(applied.clone()))
+                    }),
                 );
             }
         }
@@ -2154,19 +2711,17 @@ pub(crate) fn change_selected_item_kind(s: &mut State, kind: ItemKind) {
     s.status = format!("Changed item type to {}", kind.as_str());
 }
 
-pub(crate) fn item_type_section(
-    open: bool,
-    item: &Item,
-    text_color: Color,
-    secondary: Color,
-    border: Color,
-    accent: Color,
-) -> El {
+pub(crate) fn item_type_section(design: &Design, open: bool, item: &Item) -> El {
+    let p = design.palette;
     let mut section = col()
         .key("item-type-editor")
         .w_full()
-        .gap(4.0)
-        .child(text(tr("Item Type")).font(type_::LABEL).color(secondary))
+        .gap(5.0)
+        .child(
+            text(tr("Item Type"))
+                .font(design.section_label())
+                .color(p.muted),
+        )
         .child(
             row()
                 .key("item-type-toggle")
@@ -2175,24 +2730,28 @@ pub(crate) fn item_type_section(
                     "Change item type (currently {})",
                     humanize_kind(&item.kind)
                 ))
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
                 .w_full()
-                .h(28.0)
-                .px(7.0)
+                .h(design.control_height())
+                .px(8.0)
                 .center_y()
-                .radius(radius::SM)
-                .fill(Color::TRANSPARENT)
-                .border(1.0, border)
+                .radius(3.0)
+                .fill(p.ground)
+                .border(1.0, p.rule)
+                .hover(p.inset)
                 .on_press(|s: &mut State| s.type_picker_open = !s.type_picker_open)
                 .child(
                     text(humanize_kind(&item.kind))
-                        .font(type_::BODY)
-                        .color(text_color)
+                        .font(design.body())
+                        .color(p.ink)
                         .grow(1.0),
                 )
                 .child(
                     text(if open { "▾" } else { "▸" })
-                        .font(type_::LABEL)
-                        .color(secondary),
+                        .font(design.caption())
+                        .color(p.supporting),
                 ),
         );
     if open {
@@ -2204,24 +2763,28 @@ pub(crate) fn item_type_section(
                     .key(format!("item-type-{}", kind.as_str()))
                     .role("button")
                     .label(format!("Change item type to {}", humanize_kind(&kind)))
+                    .focusable(true)
+                    .press_on_return()
+                    .focus_ring(2.0, 2.0, p.focus)
                     .w_full()
-                    .h(24.0)
+                    .h(26.0)
                     .px(7.0)
                     .center_y()
-                    .radius(radius::SM)
+                    .radius(3.0)
                     .fill(if selected {
-                        accent.alpha(0.18)
+                        p.selected
                     } else {
                         Color::TRANSPARENT
                     })
+                    .hover(p.inset)
                     .on_press(move |s: &mut State| {
                         change_selected_item_kind(s, kind);
                         s.type_picker_open = false;
                     })
                     .child(
                         text(humanize_kind(&kind))
-                            .font(type_::LABEL)
-                            .color(if selected { text_color } else { secondary }),
+                            .font(design.caption())
+                            .color(if selected { p.ink } else { p.supporting }),
                     ),
             );
         }
@@ -2231,24 +2794,18 @@ pub(crate) fn item_type_section(
                     stick_bottom: false,
                 })
                 .w_full()
-                .h(128.0)
+                .h(132.0)
                 .px(2.0)
                 .py(2.0)
-                .radius(radius::SM)
-                .border(1.0, border),
+                .radius(3.0)
+                .border(1.0, p.rule),
         );
     }
     section
 }
 
-pub(crate) fn duplicate_review_section(
-    state: &State,
-    item: &Item,
-    text_color: Color,
-    secondary: Color,
-    border: Color,
-    accent: Color,
-) -> Option<El> {
+pub(crate) fn duplicate_review_section(design: &Design, state: &State, item: &Item) -> Option<El> {
+    let p = design.palette;
     if state.special_view != Some(LibrarySpecialView::Duplicates) {
         return None;
     }
@@ -2258,7 +2815,7 @@ pub(crate) fn duplicate_review_section(
         .iter()
         .find(|candidate| candidate.id == duplicate_item_id)?;
     let group_indices = duplicate_group_indices(&state.items, item.id);
-    let mut versions = col().key("duplicate-version-options").w_full().gap(2.0);
+    let mut versions = col().key("duplicate-version-options").w_full().gap(3.0);
     for (position, item_index) in group_indices.iter().copied().enumerate() {
         let Some(candidate) = state.items.get(item_index) else {
             continue;
@@ -2273,37 +2830,41 @@ pub(crate) fn duplicate_review_section(
                     candidate.title(),
                     candidate.created_at
                 ))
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
                 .w_full()
-                .h(28.0)
-                .px(7.0)
+                .min_h(30.0)
+                .px(8.0)
+                .py(4.0)
                 .center_y()
-                .radius(radius::SM)
-                .fill(if selected {
-                    accent.alpha(0.18)
-                } else {
-                    Color::TRANSPARENT
-                })
-                .border(1.0, if selected { accent } else { border })
+                .radius(3.0)
+                .fill(if selected { p.selected } else { p.ground })
+                .border(1.0, if selected { p.lead } else { p.rule })
+                .hover(p.inset)
                 .on_press(move |s: &mut State| select_duplicate_primary(s, item_index))
+                .child(selection_mark(design, selected))
                 .child(
                     text(format!(
                         "{} · added {}",
                         candidate.title(),
                         candidate.created_at
                     ))
-                    .font(type_::LABEL)
-                    .color(if selected { text_color } else { secondary }),
+                    .font(design.caption())
+                    .color(if selected { p.ink } else { p.supporting })
+                    .wrap()
+                    .grow(1.0),
                 ),
         );
     }
 
-    let mut fields = col().key("duplicate-field-options").w_full().gap(4.0);
+    let mut fields = col().key("duplicate-field-options").w_full().gap(6.0);
     let differences = duplicate_field_differences(item, duplicate);
     if differences.is_empty() {
         fields = fields.child(
             text(tr("No differing metadata fields"))
-                .font(type_::LABEL)
-                .color(secondary),
+                .font(design.caption())
+                .color(p.muted),
         );
     }
     for (index, (field, primary_value, duplicate_value)) in differences.into_iter().enumerate() {
@@ -2323,7 +2884,7 @@ pub(crate) fn duplicate_review_section(
             if value.trim().is_empty() {
                 "(empty)".to_owned()
             } else {
-                value.chars().take(56).collect()
+                value.chars().take(72).collect()
             }
         };
         fields = fields.child(
@@ -2331,29 +2892,31 @@ pub(crate) fn duplicate_review_section(
                 .key(format!("duplicate-field-{index}"))
                 .w_full()
                 .gap(3.0)
-                .child(text(field).font(type_::LABEL).color(secondary))
+                .child(text(field).font(design.section_label()).color(p.muted))
                 .child(
                     row()
                         .key(format!("duplicate-field-values-{index}"))
                         .w_full()
-                        .gap(4.0)
+                        .gap(6.0)
+                        .items_start()
                         .child(
                             row()
                                 .key(format!("duplicate-field-primary-{index}"))
                                 .role("button")
                                 .label(tr("Use the primary item's value for this field"))
+                                .focusable(true)
+                                .press_on_return()
+                                .focus_ring(2.0, 2.0, p.focus)
                                 .grow(1.0)
                                 .min_w(0.0)
-                                .h(28.0)
-                                .px(6.0)
+                                .min_h(32.0)
+                                .px(7.0)
+                                .py(4.0)
                                 .center_y()
-                                .radius(radius::SM)
-                                .fill(if !use_duplicate {
-                                    accent.alpha(0.18)
-                                } else {
-                                    Color::TRANSPARENT
-                                })
-                                .border(1.0, if !use_duplicate { accent } else { border })
+                                .radius(3.0)
+                                .fill(if !use_duplicate { p.selected } else { p.ground })
+                                .border(1.0, if !use_duplicate { p.lead } else { p.rule })
+                                .hover(p.inset)
                                 .on_press(move |s: &mut State| {
                                     s.duplicate_field_choices.insert(
                                         (primary_id, duplicate_id, primary_field.clone()),
@@ -2362,8 +2925,10 @@ pub(crate) fn duplicate_review_section(
                                 })
                                 .child(
                                     text(preview(primary_value))
-                                        .font(type_::LABEL)
-                                        .color(text_color),
+                                        .font(design.caption())
+                                        .color(p.ink)
+                                        .wrap()
+                                        .grow(1.0),
                                 ),
                         )
                         .child(
@@ -2371,18 +2936,19 @@ pub(crate) fn duplicate_review_section(
                                 .key(format!("duplicate-field-duplicate-{index}"))
                                 .role("button")
                                 .label(tr("Use the duplicate item's value for this field"))
+                                .focusable(true)
+                                .press_on_return()
+                                .focus_ring(2.0, 2.0, p.focus)
                                 .grow(1.0)
                                 .min_w(0.0)
-                                .h(28.0)
-                                .px(6.0)
+                                .min_h(32.0)
+                                .px(7.0)
+                                .py(4.0)
                                 .center_y()
-                                .radius(radius::SM)
-                                .fill(if use_duplicate {
-                                    accent.alpha(0.18)
-                                } else {
-                                    Color::TRANSPARENT
-                                })
-                                .border(1.0, if use_duplicate { accent } else { border })
+                                .radius(3.0)
+                                .fill(if use_duplicate { p.selected } else { p.ground })
+                                .border(1.0, if use_duplicate { p.lead } else { p.rule })
+                                .hover(p.inset)
                                 .on_press(move |s: &mut State| {
                                     s.duplicate_field_choices.insert(
                                         (primary_id, duplicate_id, duplicate_field.clone()),
@@ -2391,8 +2957,10 @@ pub(crate) fn duplicate_review_section(
                                 })
                                 .child(
                                     text(preview(duplicate_value))
-                                        .font(type_::LABEL)
-                                        .color(text_color),
+                                        .font(design.caption())
+                                        .color(p.ink)
+                                        .wrap()
+                                        .grow(1.0),
                                 ),
                         ),
                 ),
@@ -2403,16 +2971,26 @@ pub(crate) fn duplicate_review_section(
         col()
             .key("duplicate-review")
             .w_full()
-            .gap(6.0)
+            .gap(8.0)
+            .padding(10.0)
+            .radius(4.0)
+            .fill(p.ground)
+            .border(1.0, p.rule)
             .child(
                 text(tr("Duplicate review"))
-                    .font(type_::LABEL)
-                    .color(secondary),
+                    .font(design.heading())
+                    .color(p.ink),
             )
             .child(
                 text(tr("Choose the primary version and each differing field"))
-                    .font(type_::LABEL)
-                    .color(secondary),
+                    .font(design.caption())
+                    .color(p.supporting)
+                    .wrap(),
+            )
+            .child(
+                text(tr("Primary version"))
+                    .font(design.section_label())
+                    .color(p.muted),
             )
             .child(versions)
             .child(fields),
@@ -2991,24 +3569,24 @@ pub(crate) fn evidence_quote_field(
     evidence_id: EvidenceId,
     quote: String,
     edit: Option<&TextEdit>,
-    text_color: Color,
-    secondary: Color,
-    border: Color,
+    design: &Design,
 ) -> El {
+    let p = design.palette;
     if let Some(edit) = edit {
-        text_input(edit, type_::BODY)
+        text_input(edit, design.body())
             .key(format!("evidence-quote-{evidence_id}"))
             .label(tr("Evidence excerpt"))
-            .placeholder(tr("Evidence excerpt"), secondary)
-            .color(text_color)
+            .placeholder(tr("Evidence excerpt"), p.muted)
+            .color(p.ink)
             .w_full()
-            .h(28.0)
-            .px(6.0)
-            .py(3.0)
-            .radius(radius::SM)
-            .fill(Color::TRANSPARENT)
-            .border(1.0, border)
-            .single_line()
+            .min_h(38.0)
+            .px(7.0)
+            .py(5.0)
+            .radius(3.0)
+            .fill(p.ground)
+            .border(1.0, p.rule)
+            .focus_border(p.action)
+            .return_inserts_newline(false)
             .on_edit(move |s: &mut State| {
                 s.evidence_quotes
                     .entry(evidence_id)
@@ -3018,30 +3596,30 @@ pub(crate) fn evidence_quote_field(
                 persist_evidence_field(s, evidence_id, "quote")
             })
     } else {
-        text(quote).font(type_::BODY).color(text_color).truncate()
+        text(quote).font(design.body()).color(p.ink).wrap()
     }
 }
 
 pub(crate) fn evidence_comment_field(
     evidence_id: EvidenceId,
     edit: Option<&TextEdit>,
-    text_color: Color,
-    secondary: Color,
-    border: Color,
+    design: &Design,
 ) -> El {
+    let p = design.palette;
     if let Some(edit) = edit {
-        text_input(edit, type_::BODY)
+        text_input(edit, design.caption())
             .key(format!("evidence-comment-{evidence_id}"))
             .label(tr("Evidence comment"))
-            .placeholder("Why does this matter?", secondary)
-            .color(text_color)
+            .placeholder(tr("Why does this matter?"), p.muted)
+            .color(p.supporting)
             .w_full()
-            .min_h(48.0)
-            .px(6.0)
+            .min_h(42.0)
+            .px(7.0)
             .py(4.0)
-            .radius(radius::SM)
-            .fill(Color::TRANSPARENT)
-            .border(1.0, border)
+            .radius(3.0)
+            .fill(p.ground)
+            .border(1.0, p.rule)
+            .focus_border(p.action)
             .return_inserts_newline(true)
             .on_edit(move |s: &mut State| {
                 s.evidence_comments

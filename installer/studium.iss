@@ -35,6 +35,7 @@ Source: "{#RepoRoot}\target\release\studium.exe"; DestDir: "{app}"; Flags: ignor
 Source: "{#RepoRoot}\vendor\pdfium\win-x64\bin\pdfium.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\vendor\pdfium\win-x64\PDFIUM-LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RepoRoot}\crates\studium-app\assets\fonts\OFL-*.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Studium"; Filename: "{app}\studium-app.exe"; WorkingDir: "{app}"

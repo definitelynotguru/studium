@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use rune::tok::{self, TextStyle, radius, type_};
+use rune::tok::{TextStyle, radius, type_};
 use rune::{
-    AppSpec, Color, Cursor, Cx, Drag, El, GrowthSpec, Key, KeyEvent, Latest, LineCap, Live, Phase,
-    Pixels, PositionedText, ScrollSpec, Shape, TextEdit, TextHighlight, Tx, canvas, col, el,
-    positioned_text, row, text, text_input,
+    Align, AppSpec, Color, Cursor, Cx, Drag, El, GrowthSpec, Key, KeyEvent, Latest, LineCap, Live,
+    Phase, Pixels, PositionedText, ScrollSpec, Shape, Side, TextEdit, TextHighlight, Transition,
+    Tx, canvas, col, el, positioned_text, row, text, text_input,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -214,6 +214,8 @@ struct EbookReaderState {
     selection: Option<EbookSelection>,
 }
 
+mod controls;
+mod design;
 mod duplicates;
 mod ebook;
 use duplicates::*;
@@ -225,7 +227,10 @@ mod library_view;
 mod menus;
 mod notes;
 mod reader;
+mod settings;
 mod workspace;
+use controls::*;
+use design::*;
 use details::*;
 use l10n::{negotiate_system_locale, tr};
 use library::*;
@@ -233,6 +238,7 @@ use library_view::*;
 use menus::*;
 use notes::*;
 use reader::*;
+use settings::*;
 use workspace::*;
 
 struct ReadAloudState {
@@ -319,6 +325,15 @@ struct State {
     column_picker_open: bool,
     /// None follows the system theme; Some(true) forces dark, Some(false) light.
     theme_override: Option<bool>,
+    layout: LayoutPreset,
+    settings_open: bool,
+    settings_save_error: Option<String>,
+    details_visible: bool,
+    details_peek: bool,
+    nav_open: bool,
+    toolbar_menu: Option<&'static str>,
+    reader_rail: u8,
+    reader_annotations_visible: bool,
     empty_trash_armed: bool,
     selection: BTreeSet<ItemId>,
     rubber_band: Option<[f32; 4]>,
@@ -511,9 +526,9 @@ enum AnnotationSidebarSort {
 impl AnnotationSidebarSort {
     fn label(self) -> &'static str {
         match self {
-            AnnotationSidebarSort::Page => "page",
-            AnnotationSidebarSort::Kind => "kind",
-            AnnotationSidebarSort::Color => "color",
+            AnnotationSidebarSort::Page => tr("Page"),
+            AnnotationSidebarSort::Kind => tr("Kind"),
+            AnnotationSidebarSort::Color => tr("Color"),
         }
     }
 
@@ -1007,6 +1022,19 @@ impl State {
                     "light" => Some(false),
                     _ => None,
                 }),
+            layout: Store::open(db)
+                .ok()
+                .and_then(|store| store.ui_state("ui.layout").ok().flatten())
+                .and_then(|value| LayoutPreset::from_pref(&value))
+                .unwrap_or_default(),
+            settings_open: false,
+            settings_save_error: None,
+            details_visible: true,
+            details_peek: false,
+            nav_open: false,
+            toolbar_menu: None,
+            reader_rail: 0,
+            reader_annotations_visible: true,
             empty_trash_armed: false,
             selection: BTreeSet::new(),
             rubber_band: None,
@@ -1354,9 +1382,8 @@ fn default_db_path() -> PathBuf {
     ))
 }
 
-fn tab_strip(s: &State, dark: bool) -> El {
-    let t = tok::theme(dark);
-    let accent = tok::accent(0, dark);
+fn tab_strip(s: &State, design: &Design) -> El {
+    let p = design.palette;
     let library_active = s.reader.is_none() && s.ebook.is_none();
     let mut strip = row()
         .key("tab-strip")
@@ -1365,27 +1392,38 @@ fn tab_strip(s: &State, dark: bool) -> El {
         .px(6.0)
         .gap(4.0)
         .center_y()
-        .fill(t.control_off);
-    let library_fill = if library_active { accent } else { t.card };
-    let library_color = if library_active { Color::WHITE } else { t.text };
+        .fill(p.quiet)
+        .border_sides([0.0, 0.0, 0.0, 1.0], p.rule)
+        .scroll_x();
     strip = strip.child(
         row()
             .key("tab-library")
             .role("button")
             .label(tr("My Library"))
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 2.0, p.focus)
             .h(28.0)
+            .w_fit()
             .px(12.0)
             .center()
-            .radius(radius::SM)
-            .fill(library_fill)
-            .child(
-                text(tr("My Library"))
-                    .font(type_::LABEL)
-                    .color(library_color),
+            .gap(6.0)
+            .radius(3.0)
+            .fill(if library_active {
+                p.selected
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover(p.inset)
+            .border_sides(
+                [0.0, 0.0, 0.0, if library_active { 2.0 } else { 0.0 }],
+                p.lead,
             )
             .on_press(|s: &mut State| {
                 park_active_reader(s);
-            }),
+            })
+            .child(icon("library", p.lead, 14.0))
+            .child(text(tr("My Library")).font(design.label()).color(p.ink)),
     );
     for (tab_index, attachment_id) in s.reader_tabs.iter().enumerate() {
         let active = s
@@ -1402,14 +1440,15 @@ fn tab_strip(s: &State, dark: bool) -> El {
             .map(|item| item.title())
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| "Document".to_owned());
-        let fill = if active { accent } else { t.card };
-        let color = if active { Color::WHITE } else { t.text };
         let id = *attachment_id;
         strip = strip.child(
             row()
                 .key(format!("tab-doc-{tab_index}"))
                 .role("button")
                 .label(title.clone())
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
                 .drag_payload(id)
                 .accepts_payload(move |_s: &State, payload| payload.is::<ItemId>())
                 .on_payload_drop(move |s: &mut State, payload, _point, _| {
@@ -1418,37 +1457,72 @@ fn tab_strip(s: &State, dark: bool) -> El {
                     }
                 })
                 .h(28.0)
-                .px(8.0)
+                .w_fit()
+                .pl(10.0)
+                .pr(4.0)
                 .gap(6.0)
                 .center_y()
-                .radius(radius::SM)
-                .fill(fill)
+                .radius(3.0)
+                .fill(if active {
+                    p.selected
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover(p.inset)
+                .border_sides([0.0, 0.0, 0.0, if active { 2.0 } else { 0.0 }], p.lead)
                 .child(
                     text(title)
-                        .font(type_::LABEL)
-                        .color(color)
-                        .w(160.0)
+                        .font(if active {
+                            design.label()
+                        } else {
+                            design.body()
+                        })
+                        .color(if active { p.ink } else { p.supporting })
+                        .w(140.0)
                         .truncate(),
                 )
                 .child(
-                    text("x")
-                        .font(type_::LABEL)
-                        .color(color)
+                    row()
                         .key(format!("tab-close-{tab_index}"))
                         .role("button")
                         .label(tr("Close tab"))
+                        .focusable(true)
+                        .focus_ring(2.0, 1.0, p.focus)
+                        .w(20.0)
+                        .h(20.0)
+                        .center()
+                        .radius(3.0)
+                        .hover(p.inset)
                         .on_press(move |s: &mut State| {
                             close_reader_tab(s, id);
-                        }),
+                        })
+                        .child(icon("close", p.muted, 11.0)),
                 )
                 .on_press(move |s: &mut State| {
                     activate_reader_tab(s, id);
                 }),
         );
     }
+    if s.reader_tabs.len() > 2 {
+        strip = strip.child(
+            quiet_button(
+                design,
+                "tabs-overflow",
+                tr("Open documents"),
+                tr("Documents"),
+            )
+            .h(28.0)
+            .on_press(|s: &mut State| {
+                s.toolbar_menu = if s.toolbar_menu == Some("tabs") {
+                    None
+                } else {
+                    Some("tabs")
+                };
+            }),
+        );
+    }
     strip
 }
-
 fn update_ebook_search(s: &mut State) {
     let Some(ebook) = s.ebook.as_mut() else {
         return;
@@ -1519,6 +1593,7 @@ fn navigate_ebook_section(s: &mut State, tx: &mut Tx, direction: i32) {
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     bench_stamp("first_view");
+    let design = design_for(s, cx);
     let content = if s.ebook.is_some() {
         ebook_view(s, cx)
     } else if s.reader.is_some() {
@@ -1530,9 +1605,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("app-shell")
         .w_full()
         .h_full()
-        .fill(tok::theme(effective_dark(s, cx)).bg)
-        .child(menu_bar(s, effective_dark(s, cx)))
-        .child(tab_strip(s, effective_dark(s, cx)))
+        .fill(design.palette.ground)
+        .child(menu_bar(s, &design))
+        .child(tab_strip(s, &design))
         .child(
             col()
                 .key("tab-content")
@@ -1541,7 +1616,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .min_h(0.0)
                 .child(content),
         )
-        .child(menu_bar_overlay(s, effective_dark(s, cx)))
+        .child(menu_bar_overlay(s, &design))
+        .child(settings_overlay(s, cx))
 }
 
 /// Application menu definitions: (menu key, trigger label, entries).
@@ -1736,6 +1812,50 @@ fn effective_dark(s: &State, cx: &Cx<State>) -> bool {
     s.theme_override.unwrap_or_else(|| cx.system_dark())
 }
 
+fn design_for(s: &State, cx: &Cx<State>) -> Design {
+    Design::resolve(s.layout, effective_dark(s, cx), cx.system_text_scale())
+}
+
+fn apply_layout_preset(s: &mut State, preset: LayoutPreset) {
+    if s.layout == preset {
+        return;
+    }
+    s.layout = preset;
+    s.open_menu = None;
+    s.toolbar_menu = None;
+    let saved = Store::open(s.db_path.clone())
+        .map_err(|error| error.to_string())
+        .and_then(|store| {
+            store
+                .set_ui_state("ui.layout", preset.as_pref())
+                .map_err(|error| error.to_string())
+        });
+    let fit = s
+        .reader
+        .as_ref()
+        .and_then(|reader| reader.active().fit_mode);
+    match saved {
+        Ok(()) => {
+            s.settings_save_error = None;
+            if let Some(fit_page) = fit {
+                apply_reader_fit(s, fit_page);
+            }
+            s.status = tr("Layout changed").to_owned() + ": " + preset.label();
+        }
+        Err(error) => {
+            if let Some(fit_page) = fit {
+                apply_reader_fit(s, fit_page);
+            }
+            let message = format!(
+                "{} ({error})",
+                tr("Layout changed for this session, but the preference could not be saved")
+            );
+            s.settings_save_error = Some(message.clone());
+            s.status = message;
+        }
+    }
+}
+
 fn set_theme_override(s: &mut State, theme: Option<bool>) {
     s.theme_override = theme;
     let value = match theme {
@@ -1743,8 +1863,23 @@ fn set_theme_override(s: &mut State, theme: Option<bool>) {
         Some(false) => "light",
         None => "system",
     };
-    if let Ok(store) = Store::open(s.db_path.clone()) {
-        let _ = store.set_ui_state("ui.theme", value);
+    let saved = Store::open(s.db_path.clone())
+        .map_err(|error| error.to_string())
+        .and_then(|store| {
+            store
+                .set_ui_state("ui.theme", value)
+                .map_err(|error| error.to_string())
+        });
+    match saved {
+        Ok(()) => s.settings_save_error = None,
+        Err(error) => {
+            let message = format!(
+                "{} ({error})",
+                tr("Appearance changed for this session, but the preference could not be saved")
+            );
+            s.settings_save_error = Some(message.clone());
+            s.status = message;
+        }
     }
 }
 
@@ -1895,11 +2030,13 @@ fn drag_out_file_for_item(s: &State, item_id: ItemId) -> Option<std::path::PathB
 
 fn library_row_view(
     s: &State,
-    library_row: LibraryRow,
+    library_row: &LibraryRow,
     row_index: usize,
-    t: tok::Theme,
-    accent: Color,
+    design: &Design,
+    columns: &[LibrarySortColumn],
+    row_height: f32,
 ) -> El {
+    let p = design.palette;
     let item_index = library_row.item_index;
     let Some(item) = s.items.get(item_index) else {
         return el();
@@ -1928,11 +2065,11 @@ fn library_row_view(
         .map(|value| value.as_text())
         .unwrap_or_default();
     let fill = if selected {
-        accent.alpha(0.22)
-    } else if row_index % 2 == 0 {
-        t.card
+        p.selected
+    } else if design.preset == LayoutPreset::Register && row_index % 2 == 1 {
+        p.quiet
     } else {
-        t.bg
+        p.ground
     };
     let expanded = s.expanded_items.contains(&item.id);
     let item_id = item.id;
@@ -1940,14 +2077,20 @@ fn library_row_view(
     let mut row_content = row()
         .key(format!("item-{item_index}"))
         .role("row")
-        .label(item.title())
+        .label(format!(
+            "{}{}",
+            title,
+            if selected { ", selected" } else { "" }
+        ))
         .w_full()
-        .h(30.0)
-        .pl(12.0 + library_row.depth as f32 * 18.0)
-        .pr(12.0)
+        .h(row_height)
+        .pl(10.0 + library_row.depth as f32 * 16.0)
+        .pr(10.0)
         .gap(8.0)
         .center_y()
         .fill(fill)
+        .hover(p.quiet)
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.rule)
         .on_press(move |s: &mut State, tx: &mut Tx| {
             handle_item_row_press(s, item_index, tx.mods());
         })
@@ -2014,26 +2157,43 @@ fn library_row_view(
             }
             Some(drag)
         });
+    if selected {
+        row_content = row_content.child(
+            el().key(format!("item-selection-mark-{item_index}"))
+                .absolute(0.0, 0.0)
+                .w(2.0)
+                .h_full()
+                .fill(p.lead),
+        );
+    }
     if library_row.has_children {
         row_content = row_content.child(
             row()
                 .key(format!("item-toggle-{item_index}"))
                 .role("button")
                 .label(tr("Toggle child rows"))
+                .focusable(true)
+                .focus_ring(2.0, 2.0, p.focus)
                 .w(18.0)
                 .h(20.0)
                 .center()
+                .radius(2.0)
+                .hover(p.inset)
                 .on_press(move |s: &mut State| {
                     if !s.expanded_items.remove(&item_id) {
                         s.expanded_items.insert(item_id);
                     }
                     persist_expanded_items(s);
                 })
-                .child(
-                    text(if expanded { "▾" } else { "▸" })
-                        .font(type_::LABEL)
-                        .color(t.text_secondary),
-                ),
+                .child(icon(
+                    if expanded {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    p.muted,
+                    12.0,
+                )),
         );
     } else {
         row_content = row_content.child(
@@ -2042,17 +2202,18 @@ fn library_row_view(
                 .h(20.0),
         );
     }
-    let (badge_color_hex, badge_letter) = kind_badge(&item.kind);
-    let badge_color = parse_hex_color(badge_color_hex).unwrap_or(t.text_secondary);
-    let mut row_content = row_content.child(
+    row_content = row_content.child(
         row()
             .key(format!("item-kind-badge-{item_index}"))
+            .role("img")
+            .label(humanize_kind(&item.kind))
             .w(16.0)
             .h(16.0)
             .center()
-            .radius(radius::SM)
-            .fill(badge_color.alpha(0.85))
-            .child(text(badge_letter).font(type_::LABEL).color(Color::WHITE)),
+            .child(kind_icon(
+                &item.kind,
+                if selected { p.lead } else { p.muted },
+            )),
     );
     let field_text = |field: &str, width: f32| {
         let value = item
@@ -2061,53 +2222,60 @@ fn library_row_view(
             .map(|value| value.as_text().chars().take(40).collect::<String>())
             .unwrap_or_default();
         text(value)
-            .font(type_::BODY)
-            .color(t.text_secondary)
+            .font(design.body())
+            .color(p.supporting)
             .w(width)
             .truncate()
     };
-    for column in visible_column_order(s) {
+    for column in columns {
         row_content = match column {
             LibrarySortColumn::Title => row_content.child(
                 text(title.clone())
-                    .font(type_::BODY)
-                    .color(t.text)
+                    .font(design.row_title())
+                    .color(p.ink)
                     .grow(1.0)
+                    .min_w(0.0)
                     .truncate(),
             ),
             LibrarySortColumn::Creator => row_content.child(
                 text(creators.clone())
-                    .font(type_::BODY)
-                    .color(t.text_secondary)
-                    .w(180.0)
+                    .font(design.body())
+                    .color(p.supporting)
+                    .w(table_column_width(*column, design).unwrap_or(150.0))
                     .truncate(),
             ),
             LibrarySortColumn::Date => row_content.child(
                 text(date.clone())
-                    .font(type_::BODY)
-                    .color(t.text_secondary)
-                    .w(72.0),
+                    .font(design.numeric())
+                    .color(p.supporting)
+                    .w(table_column_width(*column, design).unwrap_or(82.0)),
             ),
             LibrarySortColumn::Publication => row_content.child(
                 text(publication.clone())
-                    .font(type_::BODY)
-                    .color(t.text_secondary)
-                    .w(160.0)
+                    .font(design.body())
+                    .color(p.supporting)
+                    .w(table_column_width(*column, design).unwrap_or(154.0))
                     .truncate(),
             ),
-            LibrarySortColumn::Doi => row_content.child(field_text("doi", 120.0)),
-            LibrarySortColumn::Url => row_content.child(field_text("url", 150.0)),
+            LibrarySortColumn::Doi => row_content.child(field_text(
+                "doi",
+                table_column_width(*column, design).unwrap_or(112.0),
+            )),
+            LibrarySortColumn::Url => row_content.child(field_text(
+                "url",
+                table_column_width(*column, design).unwrap_or(130.0),
+            )),
             LibrarySortColumn::Added => row_content.child(
                 text(item.created_at.chars().take(10).collect::<String>())
-                    .font(type_::BODY)
-                    .color(t.text_secondary)
-                    .w(96.0),
+                    .font(design.numeric())
+                    .color(p.supporting)
+                    .w(table_column_width(*column, design).unwrap_or(88.0)),
             ),
             LibrarySortColumn::Modified => row_content.child(
                 text(item.modified_at.chars().take(10).collect::<String>())
-                    .font(type_::BODY)
-                    .color(t.text_secondary)
-                    .w(96.0),
+                    .font(design.numeric())
+                    .color(p.supporting)
+                    .w(table_column_width(*column, design).unwrap_or(88.0)),
             ),
         };
     }
@@ -2161,11 +2329,11 @@ fn duplicate_selected_item(s: &mut State) {
     s.status = format!("Duplicated '{title}'");
 }
 
-fn column_picker_overlay(s: &State, dark: bool) -> El {
+fn column_picker_overlay(s: &State, design: &Design) -> El {
     if !s.column_picker_open {
         return el();
     }
-    let t = tok::theme(dark);
+    let p = design.palette;
     let choices: [(LibrarySortColumn, &str); 4] = [
         (LibrarySortColumn::Doi, "DOI"),
         (LibrarySortColumn::Url, "URL"),
@@ -2187,10 +2355,10 @@ fn column_picker_overlay(s: &State, dark: bool) -> El {
                 .on_press(move |s: &mut State| toggle_extra_column(s, column))
                 .child(
                     text(if checked { "✓ " } else { "   " })
-                        .font(type_::LABEL)
-                        .color(t.text),
+                        .font(design.caption())
+                        .color(p.ink),
                 )
-                .child(text(label).font(type_::LABEL).color(t.text)),
+                .child(text(label).font(design.caption()).color(p.ink)),
         );
     }
     el().key("column-picker-layer")
@@ -2207,17 +2375,17 @@ fn column_picker_overlay(s: &State, dark: bool) -> El {
                 .w(170.0)
                 .py(4.0)
                 .radius(radius::SM)
-                .fill(t.card)
-                .border(1.0, t.card_border)
+                .fill(p.quiet)
+                .border(1.0, p.rule)
                 .children(entries),
         )
 }
 
-fn collection_context_menu_overlay(s: &State, dark: bool) -> El {
+fn collection_context_menu_overlay(s: &State, design: &Design) -> El {
     let Some(menu) = s.collection_menu else {
         return el();
     };
-    let t = tok::theme(dark);
+    let p = design.palette;
     let entry = |key: &'static str, label: &'static str| {
         row()
             .key(key)
@@ -2227,7 +2395,7 @@ fn collection_context_menu_overlay(s: &State, dark: bool) -> El {
             .h(28.0)
             .px(10.0)
             .center_y()
-            .child(text(label).font(type_::LABEL).color(t.text))
+            .child(text(label).font(design.caption()).color(p.ink))
     };
     let entries: Vec<El> = vec![
         entry("collection-context-new", "New subcollection").on_press(
@@ -2267,8 +2435,8 @@ fn collection_context_menu_overlay(s: &State, dark: bool) -> El {
                 .w(190.0)
                 .py(4.0)
                 .radius(radius::SM)
-                .fill(t.card)
-                .border(1.0, t.card_border)
+                .fill(p.quiet)
+                .border(1.0, p.rule)
                 .children(entries),
         )
 }
@@ -2406,11 +2574,11 @@ fn run_item_plugin(s: &mut State, plugin_index: usize) {
     }
 }
 
-fn tag_context_menu_overlay(s: &State, dark: bool) -> El {
+fn tag_context_menu_overlay(s: &State, design: &Design) -> El {
     let Some(menu) = s.tag_menu.as_ref() else {
         return el();
     };
-    let t = tok::theme(dark);
+    let p = design.palette;
     let entry = |key: &'static str, label: &'static str| {
         row()
             .key(key)
@@ -2420,7 +2588,7 @@ fn tag_context_menu_overlay(s: &State, dark: bool) -> El {
             .h(28.0)
             .px(10.0)
             .center_y()
-            .child(text(label).font(type_::LABEL).color(t.text))
+            .child(text(label).font(design.caption()).color(p.ink))
     };
     let rename_tag = menu.tag.clone();
     let delete_tag = menu.tag.clone();
@@ -2449,20 +2617,20 @@ fn tag_context_menu_overlay(s: &State, dark: bool) -> El {
                 .w(170.0)
                 .py(4.0)
                 .radius(radius::SM)
-                .fill(t.card)
-                .border(1.0, t.card_border)
+                .fill(p.quiet)
+                .border(1.0, p.rule)
                 .children(entries),
         )
 }
 
-fn item_context_menu_overlay(s: &State, dark: bool) -> El {
+fn item_context_menu_overlay(s: &State, design: &Design) -> El {
     let Some(menu) = s.context_menu else {
         return el();
     };
     let Some(item) = s.items.get(menu.item_index) else {
         return el();
     };
-    let t = tok::theme(dark);
+    let p = design.palette;
     let in_trash = s.special_view == Some(LibrarySpecialView::Trash);
     let is_attachment = item.kind == ItemKind::Attachment;
     let bibliographic = !matches!(
@@ -2479,7 +2647,7 @@ fn item_context_menu_overlay(s: &State, dark: bool) -> El {
             .h(28.0)
             .px(10.0)
             .center_y()
-            .child(text(label).font(type_::LABEL).color(t.text))
+            .child(text(label).font(design.caption()).color(p.ink))
     };
     let mut entries: Vec<El> = Vec::new();
     let openable = Store::open(s.db_path.clone()).ok().and_then(|store| {
@@ -2630,86 +2798,83 @@ fn item_context_menu_overlay(s: &State, dark: bool) -> El {
                 .w(200.0)
                 .py(4.0)
                 .radius(radius::SM)
-                .fill(t.card)
-                .border(1.0, t.card_border)
+                .fill(p.quiet)
+                .border(1.0, p.rule)
                 .children(entries),
         )
 }
 
-fn feed_entry_detail_pane(s: &State, t: tok::Theme, accent: Color) -> El {
+fn feed_entry_detail_pane(s: &State, design: &Design) -> El {
+    let p = design.palette;
     let mut pane = col()
         .key("details")
-        .w(300.0)
+        .w_full()
         .h_full()
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
         .padding(14.0)
         .gap(10.0)
-        .fill(t.card)
-        .border(1.0, t.card_border);
+        .fill(p.quiet)
+        .border(1.0, p.rule);
     let Some(entry) = s
         .selected_feed_entry
         .and_then(|index| s.feed_entries.get(index))
     else {
         return pane.child(
             text(tr("Select a feed entry"))
-                .font(type_::BODY)
-                .color(t.text_secondary),
+                .font(design.body())
+                .color(p.supporting),
         );
     };
     let converted = entry.item_id.is_some();
     let entry_index = s.selected_feed_entry.unwrap_or(0);
     pane = pane
-        .child(text(entry.title.clone()).font(type_::TITLE).color(t.text))
+        .child(
+            text(entry.title.clone())
+                .font(design.selected_title())
+                .color(p.ink)
+                .wrap(),
+        )
         .child(
             text(entry.published.clone().unwrap_or_default())
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+                .font(design.numeric())
+                .color(p.muted),
         );
     if let Some(url) = &entry.url {
         pane = pane.child(
             text(url.clone())
-                .font(type_::LABEL)
-                .color(accent)
+                .font(design.caption())
+                .color(p.action)
                 .truncate(),
         );
     }
     if !entry.summary.is_empty() {
         pane = pane.child(
             text(entry.summary.clone())
-                .font(type_::BODY)
-                .color(t.text_secondary),
+                .font(design.body())
+                .color(p.supporting)
+                .wrap(),
         );
     }
     pane.child(
-        row()
-            .key("feed-entry-convert")
-            .role("button")
-            .label(tr("Convert entry to library item"))
-            .h(28.0)
-            .px(10.0)
-            .center()
-            .radius(radius::SM)
-            .fill(if converted { t.control_off } else { accent })
-            .child(
-                text(if converted {
-                    "In library"
-                } else {
-                    "Convert to item"
-                })
-                .font(type_::LABEL)
-                .color(if converted {
-                    t.text_secondary
-                } else {
-                    Color::WHITE
-                }),
-            )
-            .on_press(move |s: &mut State| convert_feed_entry(s, entry_index)),
+        action_button(
+            design,
+            "feed-entry-convert",
+            tr("Convert entry to library item"),
+            if converted {
+                "In library"
+            } else {
+                "Convert to item"
+            },
+            !converted,
+        )
+        .on_press(move |s: &mut State| convert_feed_entry(s, entry_index)),
     )
 }
 
-fn feed_entries_pane(s: &State, feed_index: usize, t: tok::Theme, accent: Color) -> El {
+fn feed_entries_pane(s: &State, feed_index: usize, design: &Design) -> El {
+    let p = design.palette;
     let feed_title = s
         .feeds
         .get(feed_index)
@@ -2733,32 +2898,38 @@ fn feed_entries_pane(s: &State, feed_index: usize, t: tok::Theme, accent: Color)
                 .key(format!("feed-entry-{entry_index}"))
                 .role("button")
                 .label(title.clone())
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
                 .w_full()
-                .h(30.0)
+                .min_h(36.0)
                 .px(10.0)
                 .gap(8.0)
                 .center_y()
                 .fill(if selected {
-                    accent.alpha(0.18)
+                    p.selected
                 } else {
                     Color::TRANSPARENT
                 })
+                .border_sides([0.0, 0.0, 1.0, 0.0], p.rule)
+                .hover(p.quiet)
                 .on_press(move |s: &mut State| {
                     s.selected_feed_entry = Some(entry_index);
                     mark_feed_entry_read(s, entry_index);
                 })
+                .child(selection_mark(design, selected))
                 .child(
                     text(title)
                         .font(if entry.read {
-                            type_::BODY
+                            design.body()
                         } else {
-                            type_::TITLE
+                            design.label()
                         })
-                        .color(if entry.read { t.text_secondary } else { t.text })
+                        .color(if entry.read { p.supporting } else { p.ink })
                         .grow(1.0)
                         .truncate(),
                 )
-                .child(text(date).font(type_::LABEL).color(t.text_secondary)),
+                .child(text(date).font(design.numeric()).color(p.muted)),
         );
     }
     if entry_count == 0 {
@@ -2769,8 +2940,8 @@ fn feed_entries_pane(s: &State, feed_index: usize, t: tok::Theme, accent: Color)
                 .center()
                 .child(
                     text(tr("No entries; right-click the feed to refresh"))
-                        .font(type_::BODY)
-                        .color(t.text_secondary),
+                        .font(design.body())
+                        .color(p.muted),
                 ),
         );
     }
@@ -2779,63 +2950,44 @@ fn feed_entries_pane(s: &State, feed_index: usize, t: tok::Theme, accent: Color)
         .grow(1.0)
         .shrink()
         .h_full()
-        .fill(t.bg)
+        .fill(p.ground)
         .child(
             row()
                 .key("feed-pane-header")
                 .w_full()
-                .h(36.0)
-                .px(10.0)
+                .min_h(40.0)
+                .px(12.0)
                 .center_y()
-                .gap(8.0)
+                .gap(6.0)
+                .fill(p.quiet)
+                .border_sides([0.0, 0.0, 1.0, 0.0], p.rule)
                 .child(
                     text(feed_title)
-                        .font(type_::TITLE)
-                        .color(t.text)
+                        .font(design.heading())
+                        .color(p.ink)
                         .grow(1.0)
                         .truncate(),
                 )
                 .child(
-                    row()
-                        .key("feed-enrich-toggle")
-                        .role("button")
-                        .label(tr("Toggle feed metadata enrichment"))
-                        .h(24.0)
-                        .px(8.0)
-                        .center()
-                        .radius(radius::SM)
-                        .fill(if feed_enrichment_enabled(s) {
-                            accent.alpha(0.25)
-                        } else {
-                            t.control_off
-                        })
-                        .child(text(tr("Enrich")).font(type_::LABEL).color(t.text))
-                        .on_press(move |s: &mut State| toggle_feed_enrichment(s)),
+                    quiet_button(
+                        design,
+                        "feed-enrich-toggle",
+                        tr("Toggle feed metadata enrichment"),
+                        tr("Enrich"),
+                    )
+                    .on_press(move |s: &mut State| toggle_feed_enrichment(s)),
                 )
                 .child(
-                    row()
-                        .key("feed-mark-read")
-                        .role("button")
-                        .label(tr("Mark all entries read"))
-                        .h(24.0)
-                        .px(8.0)
-                        .center()
-                        .radius(radius::SM)
-                        .fill(t.control_off)
-                        .child(text(tr("Mark read")).font(type_::LABEL).color(t.text))
-                        .on_press(move |s: &mut State| mark_all_feed_entries_read(s, feed_index)),
+                    quiet_button(
+                        design,
+                        "feed-mark-read",
+                        tr("Mark all entries read"),
+                        tr("Mark read"),
+                    )
+                    .on_press(move |s: &mut State| mark_all_feed_entries_read(s, feed_index)),
                 )
                 .child(
-                    row()
-                        .key("feed-refresh")
-                        .role("button")
-                        .label(tr("Refresh feed"))
-                        .h(24.0)
-                        .px(8.0)
-                        .center()
-                        .radius(radius::SM)
-                        .fill(t.control_off)
-                        .child(text(tr("Refresh")).font(type_::LABEL).color(t.text))
+                    quiet_button(design, "feed-refresh", tr("Refresh feed"), tr("Refresh"))
                         .on_press(move |s: &mut State| refresh_feed(s, feed_index)),
                 ),
         )
@@ -7057,7 +7209,7 @@ fn apply_feed_result(
 ) -> bool {
     match result {
         Ok((url, parsed)) => {
-            let Some(mut store) = open_store(s) else {
+            let Some(store) = open_store(s) else {
                 s.status = "Could not open the library database".to_owned();
                 return true;
             };
@@ -8159,11 +8311,21 @@ fn main() {
         .map(|(width, height, _)| (width, height))
         .unwrap_or((1180.0, 760.0));
     let maximized = restored.map(|(_, _, maximized)| maximized).unwrap_or(false);
+    const FONTS: &[&[u8]] = &[
+        include_bytes!("../assets/fonts/SourceSans3-Variable.ttf"),
+        include_bytes!("../assets/fonts/Newsreader-Variable.ttf"),
+        include_bytes!("../assets/fonts/IBMPlexSans-Variable.ttf"),
+        include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"),
+        include_bytes!("../assets/fonts/IBMPlexMono-Medium.ttf"),
+        include_bytes!("../assets/fonts/Archivo-Variable.ttf"),
+    ];
     let mut app = rune::App::new(AppSpec::<State> {
         scenes: &[("default", |_| {})],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
+        fonts: FONTS,
+        families: ("Source Sans 3", "IBM Plex Mono"),
         ..AppSpec::new("Studium", size, State::default, view)
     })
     .on_window_geometry(on_window_geometry);

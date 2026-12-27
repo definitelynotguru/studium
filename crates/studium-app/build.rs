@@ -3,9 +3,21 @@ fn main() {
     // Compile-time enforcement: every `tr("…")` literal in the sources must
     // exist in the source-locale catalog, so an extraction miss fails the
     // build instead of panicking at runtime.
-    let source = std::fs::read_to_string("src/main.rs").expect("read main.rs");
+    let mut source = String::new();
+    let mut entries: Vec<_> = std::fs::read_dir("src")
+        .expect("read src")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+        .collect();
+    entries.sort();
+    for path in entries {
+        println!("cargo:rerun-if-changed={}", path.display());
+        source.push_str(&std::fs::read_to_string(&path).expect("read source"));
+        source.push('\n');
+    }
+    println!("cargo:rerun-if-changed=src");
     let catalog_json = std::fs::read_to_string(dir.join("app/en.json")).expect("read en.json");
-    println!("cargo:rerun-if-changed=src/main.rs");
+    println!("cargo:rerun-if-changed=i18n/app/en.json");
     let mut missing = Vec::new();
     let bytes = source.as_bytes();
     let mut offset = 0usize;

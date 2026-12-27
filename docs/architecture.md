@@ -119,7 +119,19 @@ The Rune shell is intentionally thin:
 
 Rune is pre-release and pinned to revision `86ede81f47904d784d743574784e0f03643577d1`. Every Rune limitation encountered during implementation goes into [the gap log](rune-gap-log.md) with impact, repro and upstream status.
 
+## Native design and appearance
+
+The native shell exposes one shared control vocabulary and three layout presets rather than three live trees. `design.rs` owns `LayoutPreset` (`Marginalia`, `Register`, `Fieldwork`), resolved light/dark palettes, bundled font families and scale-aware metrics. `controls.rs` owns shared native action, input, heading and icon builders. `main.rs` owns the active preset and theme override, while `settings.rs` presents the Appearance sheet and emits choices without touching storage directly.
+
+Only the selected placement mounts for Library, Reader, Workspace and secondary workflows. Pane order and margins are chosen before the active tree is built. Changing presets preserves selection, query, open tabs, split panes, zoom/fit state, unsaved drafts, workspace history and undo; it does not reload documents, start fetches, create evidence links or rewrite research data. Narrow windows adapt within the active preset, for example moving reader annotations into a Notes tab and keeping active editors reachable by scrolling.
+
+The sole durable addition is `ui.layout` in the existing `ui_state` store (`marginalia`, `register`, `fieldwork`). Missing, unknown and future values fall back to Marginalia without overwriting stored data; a failed save keeps the session choice and surfaces an error. System, Light and Dark remain independent of layout and the View menu theme actions agree with the sheet. Annotation colors and PDF page pixels remain document data and are never themed. Bundled typefaces carry OFL notices under `crates/studium-app/assets/fonts`; there are no runtime downloads. See [DESIGN.md](../DESIGN.md).
+
 ## Module seams
+
+### Rune shell seams
+
+The shell stays split by ownership rather than by visual component library: `design.rs` is pure tokens and metrics, `settings.rs` is pure Appearance presentation, `controls.rs` builds shared Rune elements, and existing `library*.rs`, `reader.rs`, `workspace.rs`, `details.rs`, `notes.rs` and `ebook.rs` owners keep command execution and specialized geometry. No Rune type crosses into domain or storage crates, and no new crate was added for the layout work.
 
 ### Core command seam
 

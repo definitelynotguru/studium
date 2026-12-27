@@ -1,67 +1,629 @@
 // Module extracted from main.rs during modularization.
 use super::*;
-use crate::library::*;
+
+fn reader_menu_item(
+    design: &Design,
+    key: &'static str,
+    label: &'static str,
+    visible: &str,
+    icon_name: &str,
+    active: bool,
+) -> El {
+    let p = design.palette;
+    let icon_color = if active { p.lead } else { p.supporting };
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 2.0, p.focus)
+        .w_full()
+        .h(design.control_height())
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(3.0)
+        .fill(if active {
+            p.selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(p.inset)
+        .child(icon(icon_name, icon_color, 15.0))
+        .child(text(visible).font(design.body()).color(p.ink))
+}
+
+pub(crate) fn reader_overflow_panel(s: &State, design: &Design) -> El {
+    let p = design.palette;
+    let Some(reader) = s.reader.as_ref() else {
+        return el();
+    };
+    let split = reader.secondary.is_some();
+    let read_aloud_pdf = s
+        .read_aloud
+        .as_ref()
+        .map(|state| state.pdf)
+        .unwrap_or(false);
+    let mut panel = col()
+        .key("reader-overflow-menu")
+        .role("menu")
+        .label(tr("Reader tools"))
+        .keeps_text_selection()
+        .w(272.0)
+        .padding(8.0)
+        .gap(2.0)
+        .radius(5.0)
+        .fill(p.quiet)
+        .border(1.0, p.strong_rule)
+        .shadow(8.0, 18.0, p.shadow)
+        .transition(Transition::none())
+        .anchored_fit("reader-more", Side::Bottom, Align::End, 4.0)
+        .child(section_heading(design, tr("Layout")))
+        .child(
+            reader_menu_item(
+                design,
+                "reader-split",
+                if split { "Join panes" } else { "Split view" },
+                if split { "Join panes" } else { "Split view" },
+                "split",
+                split,
+            )
+            .on_press(|s: &mut State| {
+                s.toolbar_menu = None;
+                let mut request_secondary = false;
+                if let Some(reader) = s.reader.as_mut() {
+                    if reader.secondary.is_some() {
+                        reader.secondary = None;
+                        activate_reader_pane(reader, ReaderPane::Primary);
+                        s.secondary_pdf_results.cancel();
+                    } else {
+                        let mut secondary = PdfPaneState::default();
+                        secondary.page = if reader.primary.page_count > 1 {
+                            (reader.primary.page + 1).min(reader.primary.page_count - 1)
+                        } else {
+                            reader.primary.page
+                        };
+                        secondary.page_count = reader.primary.page_count;
+                        reader.secondary = Some(Box::new(secondary));
+                        activate_reader_pane(reader, ReaderPane::Secondary);
+                        request_secondary = true;
+                    }
+                }
+                if request_secondary {
+                    request_pdf_page(s, ReaderPane::Secondary);
+                }
+            }),
+        )
+        .child(
+            reader_menu_item(
+                design,
+                "reader-rotate-left",
+                "Rotate left",
+                "Rotate left",
+                "rotate",
+                false,
+            )
+            .on_press(|s: &mut State| {
+                s.toolbar_menu = None;
+                request_pdf_rotation(s, 270);
+            }),
+        )
+        .child(
+            reader_menu_item(
+                design,
+                "reader-rotate-right",
+                "Rotate right",
+                "Rotate right",
+                "rotate",
+                false,
+            )
+            .on_press(|s: &mut State| {
+                s.toolbar_menu = None;
+                request_pdf_rotation(s, 90);
+            }),
+        )
+        .child(el().w_full().h(1.0).fill(p.rule))
+        .child(section_heading(design, tr("Tools")))
+        .child(
+            reader_menu_item(
+                design,
+                "reader-highlight",
+                "Highlight",
+                "Highlight",
+                "highlight",
+                false,
+            )
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.toolbar_menu = None;
+                create_annotation(s, AnnotationKind::Highlight);
+                tx.clear_text_selection();
+            }),
+        )
+        .child(
+            reader_menu_item(
+                design,
+                "reader-underline",
+                "Underline",
+                "Underline",
+                "underline",
+                false,
+            )
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.toolbar_menu = None;
+                create_annotation(s, AnnotationKind::Underline);
+                tx.clear_text_selection();
+            }),
+        )
+        .child(
+            reader_menu_item(
+                design,
+                "reader-text-note",
+                "Text note",
+                "Text note",
+                "note",
+                reader.placing_text_annotation,
+            )
+            .on_press(|s: &mut State| {
+                s.toolbar_menu = None;
+                if let Some(reader) = s.reader.as_mut() {
+                    reader.placing_text_annotation = !reader.placing_text_annotation;
+                    if reader.placing_text_annotation {
+                        reader.ink_tool_active = false;
+                        reader.active_ink = None;
+                        reader.image_tool_active = false;
+                        reader.active_image = None;
+                        reader.eraser_tool_active = false;
+                        reader.eraser_drag_active = false;
+                    }
+                }
+            }),
+        )
+        .child(
+            reader_menu_item(
+                design,
+                "reader-ink",
+                "Ink",
+                if reader.ink_tool_active {
+                    "Ink on"
+                } else {
+                    "Ink"
+                },
+                "highlight",
+                reader.ink_tool_active,
+            )
+            .on_press(|s: &mut State| {
+                s.toolbar_menu = None;
+                if let Some(reader) = s.reader.as_mut() {
+                    reader.ink_tool_active = !reader.ink_tool_active;
+                    if reader.ink_tool_active {
+                        reader.placing_text_annotation = false;
+                        reader.image_tool_active = false;
+                        reader.active_image = None;
+                        reader.eraser_tool_active = false;
+                        reader.eraser_drag_active = false;
+                    } else {
+                        reader.active_ink = None;
+                    }
+                }
+            }),
+        )
+        .child(
+            reader_menu_item(
+                design,
+                "reader-image",
+                "Image region",
+                if reader.image_tool_active {
+                    "Image on"
+                } else {
+                    "Image region"
+                },
+                "details",
+                reader.image_tool_active,
+            )
+            .on_press(|s: &mut State| {
+                s.toolbar_menu = None;
+                if let Some(reader) = s.reader.as_mut() {
+                    reader.image_tool_active = !reader.image_tool_active;
+                    if reader.image_tool_active {
+                        reader.placing_text_annotation = false;
+                        reader.ink_tool_active = false;
+                        reader.active_ink = None;
+                        reader.eraser_tool_active = false;
+                        reader.eraser_drag_active = false;
+                    } else {
+                        reader.active_image = None;
+                    }
+                }
+            }),
+        )
+        .child(
+            reader_menu_item(
+                design,
+                "reader-eraser",
+                "Eraser",
+                if reader.eraser_tool_active {
+                    "Eraser on"
+                } else {
+                    "Eraser"
+                },
+                "close",
+                reader.eraser_tool_active,
+            )
+            .on_press(|s: &mut State| {
+                s.toolbar_menu = None;
+                if let Some(reader) = s.reader.as_mut() {
+                    reader.eraser_tool_active = !reader.eraser_tool_active;
+                    if reader.eraser_tool_active {
+                        reader.placing_text_annotation = false;
+                        reader.ink_tool_active = false;
+                        reader.active_ink = None;
+                        reader.image_tool_active = false;
+                        reader.active_image = None;
+                    } else {
+                        reader.eraser_drag_active = false;
+                    }
+                }
+            }),
+        );
+    if !read_aloud_pdf {
+        panel = panel.child(
+            reader_menu_item(
+                design,
+                "reader-read-aloud",
+                "Read aloud",
+                "Read aloud",
+                "speech",
+                false,
+            )
+            .on_press(|s: &mut State| {
+                s.toolbar_menu = None;
+                if s.read_aloud
+                    .as_ref()
+                    .map(|state| state.pdf)
+                    .unwrap_or(false)
+                {
+                    toggle_read_aloud_pause(s);
+                } else {
+                    start_pdf_read_aloud(s);
+                }
+            }),
+        );
+    }
+    panel
+}
+
+fn reader_fieldwork_workspace(s: &State) -> Option<usize> {
+    s.selected_workspace
+        .filter(|index| *index < s.workspaces.len())
+        .or_else(|| {
+            s.workspaces
+                .iter()
+                .position(|workspace| {
+                    !workspace.reading_queue.is_empty() && !workspace.questions.is_empty()
+                })
+                .or_else(|| {
+                    s.workspaces
+                        .iter()
+                        .position(|workspace| !workspace.questions.is_empty())
+                })
+                .or_else(|| (!s.workspaces.is_empty()).then_some(0))
+        })
+}
+
+fn fieldwork_reader_context(s: &State, design: &Design, workspace_index: usize) -> El {
+    let p = design.palette;
+    let Some(workspace) = s.workspaces.get(workspace_index) else {
+        return el();
+    };
+    let read = workspace
+        .reading_queue
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry.status,
+                studium_core::ReadingStatus::Read | studium_core::ReadingStatus::Skimmed
+            )
+        })
+        .count();
+    let question = workspace
+        .questions
+        .iter()
+        .find(|question| matches!(question.status, studium_core::ResearchQuestionStatus::Open))
+        .or_else(|| workspace.questions.first())
+        .map(|question| question.text.clone())
+        .filter(|text| !text.trim().is_empty());
+    let mut band = row()
+        .key("fieldwork-reader-context")
+        .w_full()
+        .min_h(36.0)
+        .px(14.0)
+        .py(5.0)
+        .gap(10.0)
+        .center_y()
+        .fill(p.quiet)
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.rule)
+        .child(icon("workspace", p.lead, 15.0))
+        .child(
+            text(tr("Research question"))
+                .font(design.caption())
+                .color(p.muted),
+        )
+        .child(
+            text(question.unwrap_or_else(|| tr("No open research question").to_owned()))
+                .key("fieldwork-reader-question")
+                .font(design.label())
+                .color(p.ink)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(
+            text(format!(
+                "{} · {} / {} read",
+                tr("Reading queue"),
+                read,
+                workspace.reading_queue.len()
+            ))
+            .font(design.numeric())
+            .color(p.supporting),
+        );
+    if let Some(subject) = workspace.questions.first() {
+        band = band.label(format!("{}: {}", workspace.name, subject.text));
+    }
+    band
+}
+
+fn reader_queue_context(s: &State, design: &Design, workspace_index: usize, item_id: ItemId) -> El {
+    let p = design.palette;
+    let Some(workspace) = s.workspaces.get(workspace_index) else {
+        return el();
+    };
+    let read = workspace
+        .reading_queue
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry.status,
+                studium_core::ReadingStatus::Read | studium_core::ReadingStatus::Skimmed
+            )
+        })
+        .count();
+    let mut list = col()
+        .key("reader-queue-context")
+        .w_full()
+        .gap(4.0)
+        .padding(10.0)
+        .border_sides([0.0, 1.0, 0.0, 0.0], p.rule)
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text(tr("Reading queue"))
+                        .font(design.section_label())
+                        .color(p.muted)
+                        .grow(1.0),
+                )
+                .child(
+                    text(format!("{read} / {}", workspace.reading_queue.len()))
+                        .font(design.numeric())
+                        .color(p.muted),
+                ),
+        );
+    let mut entries = col()
+        .key("reader-queue-list")
+        .w_full()
+        .gap(2.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .max_h(104.0);
+    if workspace.reading_queue.is_empty() {
+        entries = entries.child(
+            text(tr("No reading queue entries yet."))
+                .font(design.caption())
+                .color(p.muted),
+        );
+    }
+    for (index, entry) in workspace.reading_queue.iter().enumerate() {
+        let status = match entry.status {
+            studium_core::ReadingStatus::Queued => "Queued",
+            studium_core::ReadingStatus::Reading => "Reading",
+            studium_core::ReadingStatus::Skimmed => "Skimmed",
+            studium_core::ReadingStatus::Read => "Read",
+            studium_core::ReadingStatus::Archived => "Archived",
+        };
+        let title = s
+            .items
+            .iter()
+            .find(|item| item.id == entry.item_id)
+            .map(Item::title)
+            .unwrap_or_else(|| tr("Missing item").to_owned());
+        let current = entry.item_id == item_id;
+        entries = entries.child(
+            row()
+                .key(format!("reader-queue-entry-{index}"))
+                .w_full()
+                .h(22.0)
+                .gap(5.0)
+                .center_y()
+                .child(
+                    el().w(2.0)
+                        .h(14.0)
+                        .fill(if current { p.lead } else { Color::TRANSPARENT }),
+                )
+                .child(
+                    text(title)
+                        .font(design.caption())
+                        .color(if current { p.ink } else { p.supporting })
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(
+                    text(format!("{status} · P{}", entry.priority))
+                        .font(design.caption())
+                        .color(p.muted),
+                ),
+        );
+    }
+    list = list.child(entries);
+    list
+}
 
 pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
-    let dark = effective_dark(s, cx);
-    let t = tok::theme(dark);
-    let accent = tok::accent(0, dark);
+    let design = design_for(s, cx);
+    let p = design.palette;
+    let accent = p.action;
+    let (viewport_w, _viewport_h) = cx.window_size();
     let Some(reader) = s.reader.as_ref() else {
         return el().w_full().h_full();
     };
     let active = reader.active();
     let split = reader.secondary.is_some();
 
-    let back =
-        reader_button("reader-back", "Library", accent, Color::WHITE).on_press(|s: &mut State| {
-            park_active_reader(s);
-        });
-    let previous = reader_button("reader-previous", "Previous", t.control_off, t.text)
-        .on_press(|s: &mut State| change_reader_page(s, -1));
-    let next = reader_button("reader-next", "Next", t.control_off, t.text)
-        .on_press(|s: &mut State| change_reader_page(s, 1));
-    let split_button = reader_button(
-        "reader-split",
-        if split { "Join" } else { "Split" },
-        t.control_off,
-        t.text,
+    let back = icon_text_button(
+        &design,
+        "reader-back",
+        tr("Back to library"),
+        "page-prev",
+        tr("Library"),
+        false,
     )
     .on_press(|s: &mut State| {
-        let mut request_secondary = false;
-        if let Some(reader) = s.reader.as_mut() {
-            if reader.secondary.is_some() {
-                reader.secondary = None;
-                activate_reader_pane(reader, ReaderPane::Primary);
-                s.secondary_pdf_results.cancel();
-            } else {
-                let mut secondary = PdfPaneState::default();
-                secondary.page = if reader.primary.page_count > 1 {
-                    (reader.primary.page + 1).min(reader.primary.page_count - 1)
-                } else {
-                    reader.primary.page
-                };
-                secondary.page_count = reader.primary.page_count;
-                reader.secondary = Some(Box::new(secondary));
-                activate_reader_pane(reader, ReaderPane::Secondary);
-                request_secondary = true;
-            }
+        park_active_reader(s);
+    });
+    let previous = icon_button(
+        &design,
+        "reader-previous",
+        tr("Previous page"),
+        "page-prev",
+        false,
+    )
+    .on_press(|s: &mut State| change_reader_page(s, -1));
+    let next = icon_button(&design, "reader-next", tr("Next page"), "page-next", false)
+        .on_press(|s: &mut State| change_reader_page(s, 1));
+    let zoom_out = icon_button(
+        &design,
+        "reader-zoom-out",
+        tr("Zoom out"),
+        "zoom-out",
+        false,
+    )
+    .on_press(|s: &mut State, _: &mut Tx| {
+        let zoom = s
+            .reader
+            .as_ref()
+            .map(|reader| reader.active().zoom.get() - 0.25)
+            .unwrap_or(1.0);
+        set_active_reader_zoom(s, zoom);
+    });
+    let zoom_in = icon_button(&design, "reader-zoom-in", tr("Zoom in"), "zoom-in", false).on_press(
+        |s: &mut State, _: &mut Tx| {
+            let zoom = s
+                .reader
+                .as_ref()
+                .map(|reader| reader.active().zoom.get() + 0.25)
+                .unwrap_or(1.0);
+            set_active_reader_zoom(s, zoom);
+        },
+    );
+    let fit_width = if viewport_w >= 1040.0 {
+        quiet_button(&design, "reader-fit-width", "Fit width", "Fit width")
+            .on_press(|s: &mut State, _: &mut Tx| apply_reader_fit(s, false))
+    } else {
+        icon_button(&design, "reader-fit-width", "Fit width", "fit", false)
+            .on_press(|s: &mut State, _: &mut Tx| apply_reader_fit(s, false))
+    };
+    let fit_page = if viewport_w >= 1040.0 {
+        quiet_button(&design, "reader-fit-page", "Fit page", "Fit page")
+            .on_press(|s: &mut State, _: &mut Tx| apply_reader_fit(s, true))
+    } else {
+        icon_button(&design, "reader-fit-page", "Fit page", "fit", false)
+            .on_press(|s: &mut State, _: &mut Tx| apply_reader_fit(s, true))
+    };
+    let title = s
+        .items
+        .iter()
+        .find(|item| item.id == reader.item_id)
+        .map(Item::title)
+        .unwrap_or_else(|| "PDF reader".to_owned());
+    let page_label = if active.page_count == 0 {
+        "…".to_owned()
+    } else {
+        format!("{} / {}", active.page + 1, active.page_count)
+    };
+    let search_field = text_input(&reader.search, design.body())
+        .key("reader-search")
+        .label(tr("Find in document"))
+        .placeholder(tr("Find in document"), p.muted)
+        .single_line()
+        .color(p.ink)
+        .w(if viewport_w < 1040.0 { 112.0 } else { 148.0 })
+        .h(design.control_height())
+        .px(8.0)
+        .radius(3.0)
+        .fill(p.ground)
+        .border(1.0, p.rule)
+        .focus_border(p.action)
+        .on_submit(|s: &mut State, _| request_pdf_document_search(s))
+        .on_edit(|s: &mut State| {
+            let reader = s
+                .reader
+                .as_mut()
+                .expect("reader search input only exists while a reader is open");
+            &mut reader.search
+        });
+    let search_go = icon_button(
+        &design,
+        "reader-search-go",
+        "Find in document",
+        "search",
+        false,
+    )
+    .on_press(|s: &mut State| request_pdf_document_search(s));
+
+    let annotation_count = reader.document_annotations.len();
+    let annotations_button = icon_text_button(
+        &design,
+        "reader-annotations-toggle",
+        tr("Annotations"),
+        "note",
+        if annotation_count > 0 {
+            format!("Marks {annotation_count}")
+        } else {
+            "Marks".to_owned()
+        },
+        !reader.document_annotations.is_empty()
+            && s.reader_annotations_visible
+            && !(viewport_w < 1040.0 || split),
+    )
+    .on_press(move |s: &mut State| {
+        let count = s
+            .reader
+            .as_ref()
+            .map(|reader| reader.document_annotations.len())
+            .unwrap_or(0);
+        if count == 0 {
+            s.status = tr("No annotations in this document").to_owned();
+            return;
         }
-        if request_secondary {
-            request_pdf_page(s, ReaderPane::Secondary);
+        let narrow_or_split = viewport_w < 1040.0
+            || s.reader
+                .as_ref()
+                .is_some_and(|reader| reader.secondary.is_some());
+        if narrow_or_split {
+            if s.reader_rail == 2 && s.reader_annotations_visible {
+                s.reader_rail = 0;
+            } else {
+                s.reader_rail = 2;
+                s.reader_annotations_visible = true;
+            }
+        } else {
+            s.reader_annotations_visible = !s.reader_annotations_visible;
         }
     });
-    let highlight = reader_button("reader-highlight", "Highlight", t.control_off, t.text).on_press(
-        |s: &mut State, tx: &mut Tx| {
-            create_annotation(s, AnnotationKind::Highlight);
-            tx.clear_text_selection();
-        },
-    );
-    let underline = reader_button("reader-underline", "Underline", t.control_off, t.text).on_press(
-        |s: &mut State, tx: &mut Tx| {
-            create_annotation(s, AnnotationKind::Underline);
-            tx.clear_text_selection();
-        },
-    );
+
     let read_aloud_pdf = s
         .read_aloud
         .as_ref()
@@ -81,302 +643,187 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         "Read aloud"
     };
-    let read_aloud = reader_button("reader-read-aloud", read_aloud_label, t.control_off, t.text)
-        .on_press(|s: &mut State| {
-            if s.read_aloud
-                .as_ref()
-                .map(|state| state.pdf)
-                .unwrap_or(false)
-            {
-                toggle_read_aloud_pause(s);
-            } else {
-                start_pdf_read_aloud(s);
-            }
-        });
-    let stop_reading = reader_button("reader-stop-reading", "Stop reading", t.control_off, t.text)
-        .on_press(|s: &mut State| stop_read_aloud(s));
-    let text_note = reader_button("reader-text-note", "Text note", t.control_off, t.text).on_press(
-        |s: &mut State| {
-            if let Some(reader) = s.reader.as_mut() {
-                reader.placing_text_annotation = !reader.placing_text_annotation;
-                if reader.placing_text_annotation {
-                    reader.ink_tool_active = false;
-                    reader.active_ink = None;
-                    reader.image_tool_active = false;
-                    reader.active_image = None;
-                    reader.eraser_tool_active = false;
-                    reader.eraser_drag_active = false;
-                }
-            }
-        },
-    );
-    let ink = reader_button(
-        "reader-ink",
-        if reader.ink_tool_active {
-            "Ink on"
-        } else {
-            "Ink"
-        },
-        if reader.ink_tool_active {
-            accent
-        } else {
-            t.control_off
-        },
-        if reader.ink_tool_active {
-            Color::WHITE
-        } else {
-            t.text
-        },
+    let read_aloud = icon_text_button(
+        &design,
+        "reader-read-aloud",
+        read_aloud_label,
+        "speech",
+        read_aloud_label,
+        false,
     )
     .on_press(|s: &mut State| {
-        if let Some(reader) = s.reader.as_mut() {
-            reader.ink_tool_active = !reader.ink_tool_active;
-            if reader.ink_tool_active {
-                reader.placing_text_annotation = false;
-                reader.image_tool_active = false;
-                reader.active_image = None;
-                reader.eraser_tool_active = false;
-                reader.eraser_drag_active = false;
-            } else {
-                reader.active_ink = None;
-            }
+        if s.read_aloud
+            .as_ref()
+            .map(|state| state.pdf)
+            .unwrap_or(false)
+        {
+            toggle_read_aloud_pause(s);
+        } else {
+            start_pdf_read_aloud(s);
         }
     });
-    let image = reader_button(
-        "reader-image",
-        if reader.image_tool_active {
-            "Image on"
-        } else {
-            "Image"
-        },
-        if reader.image_tool_active {
-            accent
-        } else {
-            t.control_off
-        },
-        if reader.image_tool_active {
-            Color::WHITE
-        } else {
-            t.text
-        },
+    let stop_reading = icon_text_button(
+        &design,
+        "reader-stop-reading",
+        "Stop reading",
+        "close",
+        "Stop",
+        false,
     )
-    .on_press(|s: &mut State| {
-        if let Some(reader) = s.reader.as_mut() {
-            reader.image_tool_active = !reader.image_tool_active;
-            if reader.image_tool_active {
-                reader.placing_text_annotation = false;
-                reader.ink_tool_active = false;
-                reader.active_ink = None;
-                reader.eraser_tool_active = false;
-                reader.eraser_drag_active = false;
-            } else {
-                reader.active_image = None;
-            }
-        }
-    });
-    let eraser = reader_button(
-        "reader-eraser",
-        if reader.eraser_tool_active {
-            "Eraser on"
-        } else {
-            "Eraser"
-        },
-        if reader.eraser_tool_active {
-            accent
-        } else {
-            t.control_off
-        },
-        if reader.eraser_tool_active {
-            Color::WHITE
-        } else {
-            t.text
-        },
-    )
-    .on_press(|s: &mut State| {
-        if let Some(reader) = s.reader.as_mut() {
-            reader.eraser_tool_active = !reader.eraser_tool_active;
-            if reader.eraser_tool_active {
-                reader.placing_text_annotation = false;
-                reader.ink_tool_active = false;
-                reader.active_ink = None;
-                reader.image_tool_active = false;
-                reader.active_image = None;
-            } else {
-                reader.eraser_drag_active = false;
-            }
-        }
-    });
-    let zoom_out = reader_button("reader-zoom-out", "−", t.control_off, t.text).on_press(
-        |s: &mut State, _: &mut Tx| {
-            let zoom = s
-                .reader
-                .as_ref()
-                .map(|reader| reader.active().zoom.get() - 0.25)
-                .unwrap_or(1.0);
-            set_active_reader_zoom(s, zoom);
-        },
-    );
-    let zoom_in = reader_button("reader-zoom-in", "+", t.control_off, t.text).on_press(
-        |s: &mut State, _: &mut Tx| {
-            let zoom = s
-                .reader
-                .as_ref()
-                .map(|reader| reader.active().zoom.get() + 0.25)
-                .unwrap_or(1.0);
-            set_active_reader_zoom(s, zoom);
-        },
-    );
-    let fit_width = reader_button("reader-fit-width", "Fit width", t.control_off, t.text)
-        .on_press(|s: &mut State, _: &mut Tx| apply_reader_fit(s, false));
-    let fit_page = reader_button("reader-fit-page", "Fit page", t.control_off, t.text)
-        .on_press(|s: &mut State, _: &mut Tx| apply_reader_fit(s, true));
-    let title = s
-        .items
-        .iter()
-        .find(|item| item.id == reader.item_id)
-        .map(Item::title)
-        .unwrap_or_else(|| "PDF reader".to_owned());
-    let page_label = if active.page_count == 0 {
-        "Page …".to_owned()
-    } else {
-        format!("Page {} of {}", active.page + 1, active.page_count)
-    };
+    .on_press(|s: &mut State| stop_read_aloud(s));
 
-    let search_field = text_input(&reader.search, type_::BODY)
-        .key("reader-search")
-        .label(tr("Search visible PDF page"))
-        .placeholder("Search page", t.text_secondary)
-        .single_line()
-        .color(t.text)
-        .w(150.0)
-        .h(30.0)
-        .px(8.0)
-        .radius(radius::SM)
-        .fill(t.bg)
-        .border(1.0, t.card_border)
-        .focus_border(accent)
-        .on_submit(|s: &mut State, _| request_pdf_document_search(s))
-        .on_edit(|s: &mut State| {
-            let reader = s
-                .reader
-                .as_mut()
-                .expect("reader search input only exists while a reader is open");
-            &mut reader.search
-        });
+    let tool_active = reader.placing_text_annotation
+        || reader.ink_tool_active
+        || reader.image_tool_active
+        || reader.eraser_tool_active;
+    let more_button = tool_toggle_button(
+        &design,
+        "reader-more",
+        tr("More reader tools"),
+        "more",
+        s.toolbar_menu == Some("reader") || tool_active,
+    )
+    .on_press(|s: &mut State| {
+        s.toolbar_menu = if s.toolbar_menu == Some("reader") {
+            None
+        } else {
+            Some("reader")
+        };
+        s.open_menu = None;
+    });
 
     let mut toolbar = row()
         .key("reader-toolbar")
+        .keeps_text_selection()
         .w_full()
-        .h(52.0)
+        .h(design.control_height() + 24.0)
         .px(12.0)
-        .gap(8.0)
+        .gap(6.0)
         .center_y()
-        .fill(t.card)
-        .scroll_xy()
+        .fill(p.quiet)
+        .border_sides([0.0, 0.0, 0.0, 1.0], p.rule)
         .child(back)
         .child(
             text(title)
-                .font(type_::TITLE)
-                .color(t.text)
+                .key("reader-title")
+                .role("heading")
+                .level(1)
+                .font(design.row_title())
+                .color(p.ink)
                 .grow(1.0)
+                .min_w(0.0)
                 .truncate(),
-        )
-        .child(split_button);
+        );
     if split {
         toolbar = toolbar
             .child(
-                reader_button("reader-focus-primary", "Left", t.control_off, t.text).on_press(
-                    |s: &mut State| {
-                        if let Some(reader) = s.reader.as_mut() {
-                            activate_reader_pane(reader, ReaderPane::Primary);
-                        }
-                    },
-                ),
+                tool_toggle_button(
+                    &design,
+                    "reader-focus-primary",
+                    tr("Focus left pane"),
+                    "page-prev",
+                    reader.active_pane == ReaderPane::Primary,
+                )
+                .w(38.0)
+                .child(text("L").font(design.numeric()).color(p.supporting).ml(2.0))
+                .on_press(|s: &mut State| {
+                    if let Some(reader) = s.reader.as_mut() {
+                        activate_reader_pane(reader, ReaderPane::Primary);
+                    }
+                }),
             )
             .child(
-                reader_button("reader-focus-secondary", "Right", t.control_off, t.text).on_press(
-                    |s: &mut State| {
-                        if let Some(reader) = s.reader.as_mut() {
-                            activate_reader_pane(reader, ReaderPane::Secondary);
-                        }
-                    },
-                ),
+                tool_toggle_button(
+                    &design,
+                    "reader-focus-secondary",
+                    tr("Focus right pane"),
+                    "page-next",
+                    reader.active_pane == ReaderPane::Secondary,
+                )
+                .w(38.0)
+                .child(text("R").font(design.numeric()).color(p.supporting).ml(2.0))
+                .on_press(|s: &mut State| {
+                    if let Some(reader) = s.reader.as_mut() {
+                        activate_reader_pane(reader, ReaderPane::Secondary);
+                    }
+                }),
             );
     }
     toolbar = toolbar
-        .child(
-            reader_button(
-                "reader-scroll-mode",
-                if reader.scroll_mode == ReaderScrollMode::Continuous {
-                    "Continuous"
-                } else {
-                    "Single page"
-                },
-                t.control_off,
-                t.text,
-            )
-            .on_press(|s: &mut State| toggle_reader_scroll_mode(s)),
-        )
-        .child(
-            reader_button("reader-rotate-left", "⟲ Rotate", t.control_off, t.text)
-                .on_press(|s: &mut State| request_pdf_rotation(s, 270)),
-        )
-        .child(
-            reader_button("reader-rotate-right", "Rotate ⟳", t.control_off, t.text)
-                .on_press(|s: &mut State| request_pdf_rotation(s, 90)),
-        )
-        .child(search_field)
-        .child(
-            reader_button("reader-search-go", "Search", t.control_off, t.text)
-                .on_press(|s: &mut State| request_pdf_document_search(s)),
-        )
-        .child(
-            if reader.searching_document || !reader.document_matches.is_empty() {
-                row()
-                    .key("reader-hit-nav")
-                    .gap(4.0)
-                    .center_y()
-                    .child(
-                        reader_button(
-                            "reader-search-previous",
-                            "Previous hit",
-                            t.control_off,
-                            t.text,
-                        )
-                        .on_press(|s: &mut State| go_to_previous_search_match(s)),
-                    )
-                    .child(
-                        reader_button("reader-search-next", "Next hit", t.control_off, t.text)
-                            .on_press(|s: &mut State| go_to_next_search_match(s)),
-                    )
-            } else {
-                el().key("reader-hit-nav-hidden").w(0.0).h(0.0)
-            },
-        )
         .child(previous)
-        .child(text(page_label).font(type_::LABEL).color(t.text_secondary))
+        .child(
+            text(page_label.clone())
+                .key("reader-page-position")
+                .role("status")
+                .label(if active.page_count == 0 {
+                    "Page position pending".to_owned()
+                } else {
+                    format!("Page {} of {}", active.page + 1, active.page_count)
+                })
+                .font(design.numeric())
+                .color(p.supporting),
+        )
         .child(next)
-        .child(highlight)
-        .child(underline)
-        .child(read_aloud)
-        .child(if read_aloud_pdf {
-            stop_reading
-        } else {
-            el().key("reader-stop-hidden").w(0.0).h(0.0)
-        })
-        .child(text_note)
-        .child(ink)
-        .child(image)
-        .child(eraser)
+        .child(el().w(1.0).h(18.0).fill(p.rule))
         .child(zoom_out)
         .child(
             text(format!("{:.0}%", active.zoom.get() * 100.0))
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+                .key("reader-zoom-value")
+                .font(design.numeric())
+                .color(p.supporting),
         )
         .child(zoom_in)
         .child(fit_width)
-        .child(fit_page);
+        .child(fit_page)
+        .child(el().w(1.0).h(18.0).fill(p.rule))
+        .child(search_field)
+        .child(search_go)
+        .child(
+            quiet_button(
+                &design,
+                "reader-scroll-mode",
+                tr("Toggle scroll mode"),
+                if reader.scroll_mode == ReaderScrollMode::Continuous {
+                    tr("Continuous")
+                } else {
+                    tr("Single page")
+                },
+            )
+            .on_press(|s: &mut State| toggle_reader_scroll_mode(s)),
+        );
+    if reader.searching_document || !reader.document_matches.is_empty() {
+        toolbar = toolbar.child(
+            row()
+                .key("reader-hit-nav")
+                .gap(2.0)
+                .center_y()
+                .child(
+                    icon_button(
+                        &design,
+                        "reader-search-previous",
+                        "Previous match",
+                        "page-prev",
+                        false,
+                    )
+                    .on_press(|s: &mut State| go_to_previous_search_match(s)),
+                )
+                .child(
+                    icon_button(
+                        &design,
+                        "reader-search-next",
+                        "Next match",
+                        "page-next",
+                        false,
+                    )
+                    .on_press(|s: &mut State| go_to_next_search_match(s)),
+                ),
+        );
+    }
+    toolbar = toolbar.child(annotations_button);
+    if read_aloud_pdf {
+        toolbar = toolbar.child(read_aloud).child(stop_reading);
+    }
+    toolbar = toolbar.child(more_button);
 
     let search_match_count = pdf_search_ranges(&active.page_text, &reader.search.text).len();
     let trimmed_query = reader.search.text.trim();
@@ -416,115 +863,116 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         )
     };
 
-    let width = if split { 510.0 } else { PDF_DISPLAY_WIDTH };
-    let primary_width = width * reader.primary.zoom.get();
+    let narrow_reader = viewport_w < 1040.0 || split;
+    let annotations_present = !reader.document_annotations.is_empty();
+    let annotations_visible = s.reader_annotations_visible && annotations_present;
+    let rail_has_pages = active.page_count > 1;
+    let rail_has_outline = !reader.outline.is_empty();
+    let rail_has_annotations = narrow_reader && annotations_present;
+    let rail_needed = !split && (rail_has_pages || rail_has_outline || rail_has_annotations);
+    let rail_width = design
+        .reader_rail_width()
+        .min((viewport_w * 0.27).max(188.0));
+    let rail_tab = if s.reader_rail == 1 && rail_has_outline {
+        1
+    } else if s.reader_rail == 2 && rail_has_annotations {
+        2
+    } else {
+        0
+    };
+    let split_annotations = split && s.reader_rail == 2 && annotations_visible;
+    let register_dock =
+        design.preset == LayoutPreset::Register && !narrow_reader && annotations_visible;
+    let show_ann_margin = if design.preset == LayoutPreset::Register {
+        split_annotations
+    } else {
+        (annotations_visible && !narrow_reader) || split_annotations
+    };
+    let ann_margin_w = if show_ann_margin { 276.0 } else { 0.0 };
+    let fieldwork_workspace = if design.preset == LayoutPreset::Fieldwork && !split {
+        reader_fieldwork_workspace(s)
+    } else {
+        None
+    };
+
+    let base_width = PDF_DISPLAY_WIDTH;
+    let primary_width = base_width * reader.primary.zoom.get();
     let secondary_width = reader
         .secondary
         .as_ref()
-        .map(|pane| width * pane.zoom.get());
+        .map(|pane| base_width * pane.zoom.get());
     let mut content_width = primary_width + secondary_width.unwrap_or(0.0);
-    let mut panel_count = 1usize + usize::from(secondary_width.is_some());
-    if active.page_count > 1 {
-        content_width += 112.0;
-        panel_count += 1;
+    if secondary_width.is_some() {
+        content_width += 12.0;
     }
-    if !reader.outline.is_empty() {
-        content_width += 190.0;
-        panel_count += 1;
-    }
-    content_width += 16.0 * panel_count.saturating_sub(1) as f32;
-    let mut pages = row()
-        .key("reader-pages")
-        .w(content_width)
-        .gap(16.0)
-        .justify_center()
-        .items_start();
-    if active.page_count > 1 {
-        pages = pages.child(thumbnail_sidebar(
-            reader,
-            t.text,
-            t.text_secondary,
-            t.card,
-            t.card_border,
-            accent,
-        ));
-    }
-    if !reader.outline.is_empty() {
-        pages = pages.child(outline_sidebar(
-            reader,
-            t.text,
-            t.text_secondary,
-            t.card,
-            t.card_border,
-            accent,
-        ));
-    }
-    if active.error.is_some() && studium_pdf::pdf_needs_password(&reader.path) {
-        pages = pages.child(
-            col()
-                .key("pdf-password-prompt")
-                .w(320.0)
-                .gap(8.0)
-                .padding(14.0)
-                .radius(radius::SM)
-                .fill(t.card)
-                .border(1.0, t.card_border)
-                .child(
-                    text(tr("This PDF is password protected"))
-                        .font(type_::TITLE)
-                        .color(t.text),
-                )
-                .child(
-                    text_input(&s.pdf_password_input, type_::BODY)
-                        .key("pdf-password-input")
-                        .label(tr("PDF password"))
-                        .placeholder(tr("Password"), t.text_secondary)
-                        .secure()
-                        .single_line()
-                        .color(t.text)
-                        .w_full()
-                        .h(30.0)
-                        .px(8.0)
-                        .radius(radius::SM)
-                        .border(1.0, t.card_border)
-                        .on_edit(|s: &mut State| &mut s.pdf_password_input)
-                        .on_submit(|s: &mut State, _| unlock_active_pdf(s)),
-                )
-                .child(
-                    row()
-                        .key("pdf-unlock")
-                        .role("button")
-                        .label(tr("Unlock PDF"))
-                        .h(28.0)
-                        .px(10.0)
-                        .center()
-                        .radius(radius::SM)
-                        .fill(accent.alpha(0.2))
-                        .child(text(tr("Unlock")).font(type_::LABEL).color(t.text))
-                        .on_press(|s: &mut State| unlock_active_pdf(s)),
-                ),
-        );
-    }
-    pages = pages.child(pdf_pane_view(
-        reader,
-        ReaderPane::Primary,
-        width,
-        accent,
-        t.text,
-        t.text_secondary,
-        t.card_border,
-    ));
-    if reader.secondary.is_some() {
+    let pages = {
+        let mut pages = row()
+            .key("reader-pages")
+            .w_full()
+            .min_w(content_width.max(1.0))
+            .gap(12.0)
+            .justify_center()
+            .items_start();
+        if active.error.is_some() && studium_pdf::pdf_needs_password(&reader.path) {
+            pages = pages.child(
+                col()
+                    .key("pdf-password-prompt")
+                    .w(320.0)
+                    .gap(8.0)
+                    .padding(14.0)
+                    .radius(6.0)
+                    .fill(p.quiet)
+                    .border(1.0, p.rule)
+                    .child(
+                        text(tr("This PDF is password protected"))
+                            .font(design.heading())
+                            .color(p.ink),
+                    )
+                    .child(
+                        text_input(&s.pdf_password_input, design.body())
+                            .key("pdf-password-input")
+                            .label(tr("PDF password"))
+                            .placeholder(tr("Password"), p.muted)
+                            .secure()
+                            .single_line()
+                            .color(p.ink)
+                            .w_full()
+                            .h(design.control_height())
+                            .px(8.0)
+                            .radius(3.0)
+                            .fill(p.ground)
+                            .border(1.0, p.rule)
+                            .on_edit(|s: &mut State| &mut s.pdf_password_input)
+                            .on_submit(|s: &mut State, _| unlock_active_pdf(s)),
+                    )
+                    .child(
+                        action_button(&design, "pdf-unlock", tr("Unlock PDF"), tr("Unlock"), true)
+                            .on_press(|s: &mut State| unlock_active_pdf(s)),
+                    ),
+            );
+        }
         pages = pages.child(pdf_pane_view(
             reader,
-            ReaderPane::Secondary,
-            width,
+            ReaderPane::Primary,
+            base_width,
             accent,
-            t.text,
-            t.text_secondary,
-            t.card_border,
+            p.ink,
+            p.supporting,
+            p.rule,
         ));
-    }
+        if reader.secondary.is_some() {
+            pages = pages.child(pdf_pane_view(
+                reader,
+                ReaderPane::Secondary,
+                base_width,
+                accent,
+                p.ink,
+                p.supporting,
+                p.rule,
+            ));
+        }
+        pages
+    };
 
     let continuous_scroll_offset = reader.continuous_scroll_offset.clone();
     let continuous_scroll_source = reader.continuous_scroll_source.clone();
@@ -535,7 +983,8 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .grow(1.0)
         .h_full()
         .min_h(0.0)
-        .padding(18.0)
+        .fill(p.desk)
+        .padding(16.0)
         .on_layout(move |s: &mut State, rect: [f32; 4]| {
             if let Some(reader) = s.reader.as_ref() {
                 let size = [rect[2], rect[3]];
@@ -570,10 +1019,82 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         })
         .child(pages);
 
-    col()
+    let mut body = row()
+        .key("reader-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .items_stretch();
+    if rail_needed {
+        body = body.child(reader_rail_panel(
+            s,
+            reader,
+            &design,
+            rail_width,
+            rail_tab,
+            rail_has_pages,
+            rail_has_outline,
+            rail_has_annotations,
+        ));
+    }
+    body = body.child(viewport);
+    if show_ann_margin {
+        let mut margin = col()
+            .key("reader-annotations-margin")
+            .w(ann_margin_w)
+            .h_full()
+            .min_h(0.0)
+            .fill(p.quiet)
+            .border_sides([1.0, 0.0, 0.0, 0.0], p.rule);
+        if design.preset == LayoutPreset::Fieldwork && !split {
+            if let Some(workspace_index) = reader_fieldwork_workspace(s) {
+                margin = margin
+                    .child(reader_queue_context(
+                        s,
+                        &design,
+                        workspace_index,
+                        reader.item_id,
+                    ))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_h(0.0)
+                            .child(annotation_sidebar(s, reader, &design)),
+                    );
+            } else {
+                margin = margin.child(annotation_sidebar(s, reader, &design));
+            }
+        } else {
+            margin = margin.child(annotation_sidebar(s, reader, &design));
+        }
+        body = body.child(margin);
+    }
+
+    let status_row = row()
+        .key("reader-status")
+        .w_full()
+        .h(28.0)
+        .px(16.0)
+        .gap(12.0)
+        .center_y()
+        .fill(p.quiet)
+        .border_sides([0.0, 1.0, 0.0, 0.0], p.rule)
+        .child(
+            text(status)
+                .key("reader-status-text")
+                .font(design.caption())
+                .color(p.supporting)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(text(page_label).font(design.numeric()).color(p.muted));
+
+    let menu_open = s.toolbar_menu == Some("reader");
+    let mut root = col()
+        .key("reader-root")
         .w_full()
         .h_full()
-        .fill(t.bg)
+        .fill(p.ground)
         .selection_group(true)
         .caret_browsing(true)
         .on_selection_change(|s: &mut State, change, _| {
@@ -593,39 +1114,26 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                 apply_pdf_selection(reader, selected_pdf);
             }
         })
-        .child(toolbar)
-        .child(
-            row()
-                .key("reader-body")
+        .child(toolbar);
+    if let Some(workspace_index) = fieldwork_workspace {
+        root = root.child(fieldwork_reader_context(s, &design, workspace_index));
+    }
+    root = root.child(body);
+    if register_dock {
+        root = root.child(annotation_dock(s, reader, &design));
+    }
+    root = root.child(status_row);
+    if menu_open {
+        root = root.child(
+            el().key("reader-menu-scrim")
                 .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .items_start()
-                .child(viewport)
-                .child(if !reader.document_annotations.is_empty() {
-                    annotation_sidebar(
-                        s,
-                        reader,
-                        t.text,
-                        t.text_secondary,
-                        t.card,
-                        t.card_border,
-                        accent,
-                    )
-                } else {
-                    el().key("reader-annotations-hidden").w(0.0).h(0.0)
-                }),
-        )
-        .child(
-            row()
-                .key("reader-status")
-                .w_full()
-                .h(28.0)
-                .px(12.0)
-                .center_y()
-                .fill(t.card)
-                .child(text(status).font(type_::LABEL).color(t.text_secondary)),
-        )
+                .h_full()
+                .absolute(0.0, 0.0)
+                .on_press(|s: &mut State| s.toolbar_menu = None),
+        );
+    }
+    root = root.child(reader_overflow_panel(s, &design).hidden(!menu_open));
+    root
 }
 
 pub(crate) fn continuous_pdf_page_view(
@@ -1031,12 +1539,13 @@ pub(crate) fn continuous_pdf_pane_view(
             },
         );
 
-    col()
+    let mut view = col()
         .key(format!("pdf-pane-{suffix}"))
         .w(width)
         .shrink_by(0.0)
-        .gap(6.0)
-        .child(
+        .gap(6.0);
+    if reader.secondary.is_some() {
+        view = view.child(
             row()
                 .key(format!("pdf-pane-activate-{suffix}"))
                 .role("button")
@@ -1064,8 +1573,9 @@ pub(crate) fn continuous_pdf_pane_view(
                     .font(type_::LABEL)
                     .color(if active { text_color } else { secondary }),
                 ),
-        )
-        .child(continuous)
+        );
+    }
+    view.child(continuous)
 }
 
 pub(crate) fn pdf_pane_view(
@@ -1372,12 +1882,13 @@ pub(crate) fn pdf_pane_view(
         );
     }
 
-    col()
+    let mut view = col()
         .key(format!("pdf-pane-{suffix}"))
         .w(width)
         .shrink_by(0.0)
-        .gap(6.0)
-        .child(
+        .gap(6.0);
+    if reader.secondary.is_some() {
+        view = view.child(
             row()
                 .key(format!("pdf-pane-activate-{suffix}"))
                 .role("button")
@@ -1405,18 +1916,19 @@ pub(crate) fn pdf_pane_view(
                     .font(type_::LABEL)
                     .color(if active { text_color } else { secondary }),
                 ),
-        )
-        .child(
-            el().key(format!("pdf-page-frame-{suffix}"))
-                .size(width, height)
-                .clip_soft(0.0)
-                .radius(radius::SM)
-                .border(
-                    if active { 2.0 } else { 1.0 },
-                    if active { accent } else { border },
-                )
-                .child(page),
-        )
+        );
+    }
+    view.child(
+        el().key(format!("pdf-page-frame-{suffix}"))
+            .size(width, height)
+            .clip_soft(0.0)
+            .radius(radius::SM)
+            .border(
+                if active { 2.0 } else { 1.0 },
+                if active { accent } else { border },
+            )
+            .child(page),
+    )
 }
 
 pub(crate) const THUMBNAIL_CACHE_MARGIN: usize = 24;
@@ -1428,35 +1940,140 @@ pub(crate) fn thumbnail_keep_window(first: usize, end: usize, page_count: usize)
     )
 }
 
+pub(crate) fn reader_rail_panel(
+    s: &State,
+    reader: &ReaderState,
+    design: &Design,
+    width: f32,
+    active_tab: u8,
+    has_pages: bool,
+    has_outline: bool,
+    has_annotations: bool,
+) -> El {
+    let p = design.palette;
+    let tabs = [
+        (0u8, "reader-rail-pages", tr("Pages"), "document", has_pages),
+        (
+            1u8,
+            "reader-rail-outline",
+            tr("Outline"),
+            "queue",
+            has_outline,
+        ),
+        (
+            2u8,
+            "reader-rail-notes",
+            tr("Notes"),
+            "note",
+            has_annotations,
+        ),
+    ];
+    let mut tab_row = row()
+        .key("reader-rail-tabs")
+        .role("tablist")
+        .w_full()
+        .h(34.0)
+        .gap(2.0)
+        .center_y()
+        .padding(4.0)
+        .fill(p.quiet)
+        .border_sides([0.0, 0.0, 0.0, 1.0], p.rule);
+    for (tab, key, label, icon_name, visible) in tabs {
+        if !visible {
+            continue;
+        }
+        let selected = active_tab == tab;
+        tab_row = tab_row.child(
+            row()
+                .key(key)
+                .role("tab")
+                .label(label)
+                .checked(selected)
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
+                .grow(1.0)
+                .h(26.0)
+                .px(6.0)
+                .center()
+                .gap(4.0)
+                .radius(3.0)
+                .fill(if selected {
+                    p.ground
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border_sides([0.0, 0.0, 0.0, if selected { 2.0 } else { 0.0 }], p.lead)
+                .hover(p.inset)
+                .on_press(move |s: &mut State| {
+                    s.reader_rail = tab;
+                    if tab == 2 {
+                        s.reader_annotations_visible = true;
+                    }
+                })
+                .child(icon(
+                    icon_name,
+                    if selected { p.lead } else { p.supporting },
+                    14.0,
+                ))
+                .child(
+                    text(label)
+                        .font(design.caption())
+                        .color(if selected { p.ink } else { p.supporting })
+                        .truncate(),
+                ),
+        );
+    }
+    let content = match active_tab {
+        1 => outline_sidebar(reader, design),
+        2 if has_annotations => annotation_sidebar(s, reader, design),
+        _ => thumbnail_sidebar(reader, design, width),
+    };
+    col()
+        .key("reader-rail")
+        .w(width)
+        .h_full()
+        .min_h(0.0)
+        .fill(p.quiet)
+        .border_sides([0.0, 0.0, 0.0, 1.0], p.rule)
+        .child(tab_row)
+        .child(
+            col()
+                .key("reader-rail-content")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(content),
+        )
+}
+
 pub(crate) fn thumbnail_row(
     s: &State,
     page: u32,
     bitmap_width: f32,
     bitmap_height: f32,
-    text_color: Color,
-    secondary: Color,
-    border: Color,
-    accent: Color,
+    design: &Design,
 ) -> El {
     let Some(reader) = s.reader.as_ref() else {
         return el();
     };
+    let p = design.palette;
     let selected = page == reader.active().page;
     let mut image = el()
         .size(bitmap_width, bitmap_height)
         .fill(Color::WHITE)
-        .border(1.0, if selected { accent } else { border });
+        .border(1.0, if selected { p.lead } else { p.rule });
     if let Some(pixels) = reader.thumbnails.get(&page) {
         image = image.pixels(pixels);
     }
     col()
         .w_full()
-        .padding(4.0)
+        .padding(5.0)
         .gap(3.0)
         .center()
-        .radius(radius::SM)
+        .radius(3.0)
         .fill(if selected {
-            accent.alpha(0.16)
+            p.selected
         } else {
             Color::TRANSPARENT
         })
@@ -1466,8 +2083,8 @@ pub(crate) fn thumbnail_row(
         .child(image)
         .child(
             text(format!("{}", page + 1))
-                .font(type_::LABEL)
-                .color(if selected { text_color } else { secondary }),
+                .font(design.numeric())
+                .color(if selected { p.lead } else { p.muted }),
         )
 }
 
@@ -1490,14 +2107,8 @@ pub(crate) fn thumbnail_visible_range_changed(s: &mut State, range: Range<usize>
     request_pdf_thumbnails_range(s, first as u32, end.saturating_sub(1) as u32);
 }
 
-pub(crate) fn thumbnail_sidebar(
-    reader: &ReaderState,
-    text_color: Color,
-    secondary: Color,
-    card: Color,
-    border: Color,
-    accent: Color,
-) -> El {
+pub(crate) fn thumbnail_sidebar(reader: &ReaderState, design: &Design, width: f32) -> El {
+    let p = design.palette;
     let active = reader.active();
     let page_count = active.page_count as usize;
     let ratio = if active.page_height > 0.0 {
@@ -1505,29 +2116,22 @@ pub(crate) fn thumbnail_sidebar(
     } else {
         612.0 / 792.0
     };
-    let bitmap_width = 78.0;
+    let bitmap_width = (width - 38.0).clamp(64.0, 118.0);
     let bitmap_height = bitmap_width / ratio.max(0.1);
-    let row_height = bitmap_height + 30.0;
+    let row_height = bitmap_height + 34.0;
+    let design = *design;
     let mut panel = col()
         .key("reader-thumbnails")
-        .w(112.0)
-        .h(620.0)
+        .w_full()
+        .h_full()
+        .min_h(0.0)
         .padding(8.0)
-        .gap(8.0)
-        .fill(card)
-        .border(1.0, border)
-        .child(
-            text(tr("Pages"))
-                .role("heading")
-                .level(2)
-                .font(type_::TITLE)
-                .color(text_color),
-        );
+        .gap(6.0);
     if page_count == 0 {
         return panel.child(
             text(tr("Rendering thumbnails…"))
-                .font(type_::LABEL)
-                .color(secondary),
+                .font(design.caption())
+                .color(p.muted),
         );
     }
     let rows = col()
@@ -1540,16 +2144,7 @@ pub(crate) fn thumbnail_sidebar(
             row_height,
             move |_: &State, page| format!("reader-thumbnail-{page}").into(),
             move |s: &State, page| {
-                thumbnail_row(
-                    s,
-                    page as u32,
-                    bitmap_width,
-                    bitmap_height,
-                    text_color,
-                    secondary,
-                    border,
-                    accent,
-                )
+                thumbnail_row(s, page as u32, bitmap_width, bitmap_height, &design)
             },
         )
         .on_visible_rows(|s: &mut State, range| {
@@ -1569,55 +2164,59 @@ pub(crate) fn thumbnail_sidebar(
     panel
 }
 
-pub(crate) fn outline_sidebar(
-    reader: &ReaderState,
-    text_color: Color,
-    secondary: Color,
-    card: Color,
-    border: Color,
-    accent: Color,
-) -> El {
+pub(crate) fn outline_sidebar(reader: &ReaderState, design: &Design) -> El {
+    let p = design.palette;
     let mut panel = col()
         .key("reader-outline")
-        .w(190.0)
-        .h(620.0)
-        .padding(10.0)
-        .gap(4.0)
-        .fill(card)
-        .border(1.0, border)
-        .child(
-            text(tr("Outline"))
-                .role("heading")
-                .level(2)
-                .font(type_::TITLE)
-                .color(text_color),
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .padding(8.0)
+        .gap(2.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    if reader.outline.is_empty() {
+        return panel.child(
+            text(tr("No outline in this document"))
+                .font(design.caption())
+                .color(p.muted)
+                .padding(4.0),
         );
+    }
     for (index, entry) in reader.outline.iter().enumerate() {
         let page = entry.page;
         let selected = page == Some(reader.active().page);
         let mut entry_row = row()
             .key(format!("reader-outline-entry-{index}"))
             .w_full()
-            .min_h(25.0)
-            .pl((6.0 + entry.depth as f32 * 12.0).min(54.0))
-            .pr(5.0)
+            .min_h(28.0)
+            .pl((8.0 + entry.depth as f32 * 12.0).min(64.0))
+            .pr(6.0)
+            .gap(4.0)
             .center_y()
-            .radius(radius::SM)
+            .radius(3.0)
             .fill(if selected {
-                accent.alpha(0.16)
+                p.selected
             } else {
                 Color::TRANSPARENT
             })
+            .child(selection_mark(design, selected))
             .child(
                 text(entry.title.clone())
-                    .font(type_::LABEL)
-                    .color(if selected { text_color } else { secondary })
-                    .truncate(),
+                    .font(design.caption())
+                    .color(if selected { p.ink } else { p.supporting })
+                    .truncate()
+                    .grow(1.0),
             );
         if let Some(page) = page {
             entry_row = entry_row
                 .role("button")
                 .label(format!("Go to {} on page {}", entry.title, page + 1))
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
+                .hover(p.inset)
                 .on_press(move |s: &mut State| go_to_reader_page(s, page));
         }
         panel = panel.child(entry_row);
@@ -1676,100 +2275,7 @@ pub(crate) fn open_reader_annotation(s: &mut State, annotation_id: ItemId) {
     go_to_reader_page(s, page);
 }
 
-pub(crate) fn annotation_sidebar(
-    state: &State,
-    reader: &ReaderState,
-    text_color: Color,
-    secondary: Color,
-    card: Color,
-    border: Color,
-    accent: Color,
-) -> El {
-    let active = reader.active();
-    let mut panel = col()
-        .key("reader-annotations")
-        .w(240.0)
-        .h_full()
-        .padding(10.0)
-        .gap(10.0)
-        .fill(card)
-        .border(1.0, border)
-        .child(
-            text(tr("Annotations"))
-                .role("heading")
-                .level(2)
-                .font(type_::TITLE)
-                .color(text_color),
-        )
-        .child(
-            text(format!(
-                "{} document annotations",
-                reader.document_annotations.len()
-            ))
-            .font(type_::LABEL)
-            .color(secondary),
-        )
-        .child(
-            row()
-                .key("annotations-to-note")
-                .role("button")
-                .label(tr("Create note from annotations"))
-                .h(26.0)
-                .px(8.0)
-                .center()
-                .radius(radius::SM)
-                .fill(secondary.alpha(0.12))
-                .on_press(|s: &mut State| create_note_from_annotations(s))
-                .child(
-                    text(tr("Note from annotations"))
-                        .font(type_::LABEL)
-                        .color(text_color),
-                ),
-        )
-        .child(
-            text_input(&reader.annotation_filter, type_::BODY)
-                .key("reader-annotation-filter")
-                .label(tr("Filter annotations"))
-                .placeholder(tr("Filter annotations"), secondary)
-                .single_line()
-                .color(text_color)
-                .w_full()
-                .h(28.0)
-                .px(7.0)
-                .radius(radius::SM)
-                .fill(Color::TRANSPARENT)
-                .border(1.0, border)
-                .on_edit(|s: &mut State| {
-                    let reader = s
-                        .reader
-                        .as_mut()
-                        .expect("annotation filter only exists while a reader is open");
-                    &mut reader.annotation_filter
-                }),
-        )
-        .child(
-            row()
-                .key("annotation-sort-cycle")
-                .role("button")
-                .label(tr("Cycle annotation sort order"))
-                .h(24.0)
-                .px(8.0)
-                .center()
-                .radius(radius::SM)
-                .fill(secondary.alpha(0.12))
-                .on_press(|s: &mut State| {
-                    let reader = s
-                        .reader
-                        .as_mut()
-                        .expect("sort control only exists while a reader is open");
-                    reader.annotation_sort = reader.annotation_sort.next();
-                })
-                .child(
-                    text(format!("Sort: {}", reader.annotation_sort.label()))
-                        .font(type_::LABEL)
-                        .color(text_color),
-                ),
-        );
+fn annotation_sorted_filtered(reader: &ReaderState) -> Vec<Annotation> {
     let filter_query = reader.annotation_filter.text.clone();
     let mut sorted_annotations = reader.document_annotations.clone();
     match reader.annotation_sort {
@@ -1785,250 +2291,634 @@ pub(crate) fn annotation_sidebar(
                 .then_with(|| a.sort_index.cmp(&b.sort_index))
         }),
     }
-    for (index, annotation) in sorted_annotations
+    sorted_annotations
+        .into_iter()
+        .filter(|annotation| annotation_matches_filter(annotation, &filter_query))
+        .collect()
+}
+
+fn annotation_active_index(state: &State, filtered: &[Annotation]) -> Option<usize> {
+    filtered
         .iter()
-        .enumerate()
-        .filter(|(_, annotation)| annotation_matches_filter(annotation, &filter_query))
-    {
-        let annotation_id = annotation.id;
-        let excerpt = annotation
-            .text
-            .clone()
-            .unwrap_or_else(|| "Annotation".to_owned());
-        let excerpt = excerpt.chars().take(120).collect::<String>();
-        let selected = state.annotation_selection.contains(&annotation_id);
-        let mut card = col()
-            .key(format!("annotation-{index}"))
-            .w_full()
-            .gap(5.0)
-            .padding(8.0)
-            .radius(radius::SM)
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                if tx.mods().cmd {
-                    if !s.annotation_selection.remove(&annotation_id) {
-                        s.annotation_selection.insert(annotation_id);
-                    }
-                } else {
-                    s.annotation_selection.clear();
+        .position(|annotation| state.annotation_selection.contains(&annotation.id))
+        .or_else(|| if filtered.is_empty() { None } else { Some(0) })
+}
+
+fn annotation_header(design: &Design, reader: &ReaderState) -> El {
+    let p = design.palette;
+    let mut header = row()
+        .key("reader-annotations-header")
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(
+            text(tr("Annotations"))
+                .role("heading")
+                .level(2)
+                .font(design.row_title())
+                .color(p.ink)
+                .grow(1.0),
+        )
+        .child(
+            text(format!("{}", reader.document_annotations.len()))
+                .font(design.numeric())
+                .color(p.muted),
+        );
+    if !reader.document_annotations.is_empty() {
+        header = header.child(
+            row()
+                .key("annotations-to-note")
+                .role("button")
+                .label(tr("Create note from annotations"))
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
+                .h(24.0)
+                .px(6.0)
+                .center()
+                .gap(3.0)
+                .radius(3.0)
+                .fill(p.quiet)
+                .hover(p.inset)
+                .on_press(|s: &mut State| create_note_from_annotations(s))
+                .child(icon("note", p.supporting, 13.0))
+                .child(text(tr("Note")).font(design.caption()).color(p.ink)),
+        );
+    }
+    header
+}
+
+fn annotation_controls(design: &Design, reader: &ReaderState) -> El {
+    let p = design.palette;
+    row()
+        .key("reader-annotations-controls")
+        .w_full()
+        .gap(4.0)
+        .center_y()
+        .child(
+            text_input(&reader.annotation_filter, design.body())
+                .key("reader-annotation-filter")
+                .label(tr("Filter annotations"))
+                .placeholder(tr("Filter annotations"), p.muted)
+                .single_line()
+                .color(p.ink)
+                .w_full()
+                .h(design.control_height())
+                .px(7.0)
+                .radius(3.0)
+                .fill(p.ground)
+                .border(1.0, p.rule)
+                .focus_border(p.action)
+                .on_edit(|s: &mut State| {
+                    let reader = s
+                        .reader
+                        .as_mut()
+                        .expect("annotation filter only exists while a reader is open");
+                    &mut reader.annotation_filter
+                }),
+        )
+        .child(
+            row()
+                .key("annotation-sort-cycle")
+                .role("button")
+                .label(tr("Cycle annotation sort order"))
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
+                .h(design.control_height())
+                .w(design.control_height())
+                .center()
+                .radius(3.0)
+                .fill(p.quiet)
+                .hover(p.inset)
+                .on_press(|s: &mut State| {
+                    let reader = s
+                        .reader
+                        .as_mut()
+                        .expect("sort control only exists while a reader is open");
+                    reader.annotation_sort = reader.annotation_sort.next();
+                })
+                .child(icon("sort", p.supporting, 14.0)),
+        )
+}
+
+fn annotation_empty_state(design: &Design, reader: &ReaderState) -> El {
+    let p = design.palette;
+    col()
+        .key("annotation-empty")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .center()
+        .gap(4.0)
+        .child(
+            text(if reader.document_annotations.is_empty() {
+                tr("No annotations in this document")
+            } else {
+                tr("No annotations match this filter")
+            })
+            .font(design.body())
+            .color(p.supporting),
+        )
+}
+
+fn annotation_index_scroll(
+    design: &Design,
+    filtered: &[Annotation],
+    active_page: u32,
+    fixed_height: Option<f32>,
+) -> El {
+    let row_height = 46.0;
+    let row_annotations = filtered.to_vec();
+    let design = *design;
+    let rows = col()
+        .key("annotation-index-rows")
+        .w_full()
+        .gap(2.0)
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            filtered.len(),
+            row_height,
+            move |_: &State, index| format!("annotation-{index}").into(),
+            move |s: &State, index| {
+                let Some(annotation) = row_annotations.get(index) else {
+                    return el();
+                };
+                annotation_index_row(s, annotation, index, active_page, &design)
+            },
+        );
+    let mut scroll = col()
+        .key("annotation-index-scroll")
+        .w_full()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(rows);
+    if let Some(height) = fixed_height {
+        scroll = scroll.h(height);
+    } else {
+        scroll = scroll.grow(1.0).min_h(0.0);
+    }
+    scroll
+}
+
+fn annotation_sort_line(design: &Design, reader: &ReaderState, filtered_len: usize) -> El {
+    text(format!(
+        "{} · {} of {}",
+        reader.annotation_sort.label(),
+        filtered_len,
+        reader.document_annotations.len()
+    ))
+    .key("annotation-sort-label")
+    .font(design.caption())
+    .color(design.palette.muted)
+}
+
+pub(crate) fn annotation_sidebar(state: &State, reader: &ReaderState, design: &Design) -> El {
+    let active = reader.active();
+    let filtered = annotation_sorted_filtered(reader);
+    let active_index = annotation_active_index(state, &filtered);
+    let mut panel = col()
+        .key("reader-annotations")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .padding(10.0)
+        .gap(8.0)
+        .child(annotation_header(design, reader))
+        .child(annotation_controls(design, reader))
+        .child(annotation_sort_line(design, reader, filtered.len()));
+    if filtered.is_empty() {
+        return panel.child(annotation_empty_state(design, reader));
+    }
+    let index_height = (filtered.len() as f32 * 46.0).clamp(46.0, 160.0);
+    panel = panel.child(annotation_index_scroll(
+        design,
+        &filtered,
+        active.page,
+        Some(index_height),
+    ));
+    if let Some(index) = active_index {
+        if let Some(annotation) = filtered.get(index) {
+            panel = panel.child(annotation_editor_card(
+                state, reader, annotation, index, design,
+            ));
+        }
+    }
+    panel
+}
+
+pub(crate) fn annotation_dock(state: &State, reader: &ReaderState, design: &Design) -> El {
+    let p = design.palette;
+    let active = reader.active();
+    let filtered = annotation_sorted_filtered(reader);
+    let active_index = annotation_active_index(state, &filtered);
+    let mut editor_pane = col()
+        .key("reader-annotation-editor-pane")
+        .w(408.0)
+        .h_full()
+        .min_h(0.0)
+        .padding(10.0)
+        .gap(6.0)
+        .child(annotation_header(design, reader))
+        .child(annotation_controls(design, reader));
+    if filtered.is_empty() {
+        editor_pane = editor_pane.child(annotation_empty_state(design, reader));
+    } else if let Some(index) = active_index {
+        if let Some(annotation) = filtered.get(index) {
+            editor_pane = editor_pane.child(annotation_editor_card(
+                state, reader, annotation, index, design,
+            ));
+        }
+    }
+    let mut index_pane = col()
+        .key("reader-annotation-index-pane")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .padding(10.0)
+        .gap(6.0)
+        .border_sides([0.0, 0.0, 0.0, 1.0], p.rule)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    text(tr("Marks & notes"))
+                        .font(design.section_label())
+                        .color(p.muted)
+                        .grow(1.0),
+                )
+                .child(annotation_sort_line(design, reader, filtered.len())),
+        );
+    if filtered.is_empty() {
+        index_pane = index_pane.child(annotation_empty_state(design, reader));
+    } else {
+        index_pane = index_pane.child(annotation_index_scroll(
+            design,
+            &filtered,
+            active.page,
+            None,
+        ));
+    }
+    col()
+        .key("reader-note-dock")
+        .w_full()
+        .h(design.reader_dock_height())
+        .min_h(0.0)
+        .fill(p.quiet)
+        .border_sides([1.0, 0.0, 0.0, 0.0], p.strong_rule)
+        .child(
+            row()
+                .key("reader-annotations")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .items_stretch()
+                .child(editor_pane)
+                .child(index_pane),
+        )
+}
+
+fn annotation_index_row(
+    state: &State,
+    annotation: &Annotation,
+    index: usize,
+    active_page: u32,
+    design: &Design,
+) -> El {
+    let p = design.palette;
+    let annotation_id = annotation.id;
+    let selected = state.annotation_selection.contains(&annotation_id);
+    let on_active_page = annotation.page_label == (active_page + 1).to_string();
+    let excerpt = annotation
+        .text
+        .clone()
+        .unwrap_or_else(|| tr("Annotation").to_owned());
+    let excerpt: String = excerpt.chars().take(96).collect();
+    let kind_label = format!("{:?}", annotation.kind);
+    row()
+        .w_full()
+        .h(44.0)
+        .gap(6.0)
+        .center_y()
+        .padding(4.0)
+        .radius(3.0)
+        .fill(if selected { p.selected } else { p.quiet })
+        .border(
+            1.0,
+            if on_active_page {
+                p.rule
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .role("button")
+        .label(format!("{kind_label} on page {}", annotation.page_label))
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 2.0, p.focus)
+        .hover(p.inset)
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            if tx.mods().cmd {
+                if !s.annotation_selection.remove(&annotation_id) {
                     s.annotation_selection.insert(annotation_id);
                 }
-            })
-            .border(
-                if selected || annotation.page_label == (active.page + 1).to_string() {
-                    2.0
-                } else {
-                    1.0
-                },
-                if selected {
-                    accent
-                } else if annotation.page_label == (active.page + 1).to_string() {
-                    accent
-                } else {
-                    border
-                },
-            )
-            .child(
-                text(format!(
-                    "{:?} · page {}",
-                    annotation.kind, annotation.page_label
-                ))
-                .font(type_::LABEL)
-                .color(secondary),
-            )
-            .child(text(excerpt).font(type_::BODY).color(text_color));
-        if annotation.kind == AnnotationKind::Image {
-            if let Some((crop_width, crop_height, pixels)) =
-                reader.image_previews.get(&annotation_id)
-            {
-                let preview_width = 200.0f32;
-                let preview_height =
-                    preview_width * (*crop_height as f32) / (*crop_width as f32).max(1.0);
-                card = card.child(
-                    el().key(format!("annotation-image-preview-{index}"))
-                        .size(preview_width, preview_height.min(180.0))
-                        .fill(Color::WHITE)
-                        .pixels(pixels)
-                        .border(1.0, border),
-                );
-                card = card.child(
-                    row()
-                        .key(format!("annotation-image-to-note-{index}"))
-                        .role("button")
-                        .label(tr("Add image to extracted-images note"))
-                        .h(24.0)
-                        .px(7.0)
-                        .center()
-                        .radius(radius::SM)
-                        .fill(secondary.alpha(0.12))
-                        .on_press(move |s: &mut State| {
-                            add_image_annotation_to_note(s, annotation_id)
-                        })
-                        .child(text(tr("Add to note")).font(type_::LABEL).color(text_color)),
-                );
+            } else {
+                s.annotation_selection.clear();
+                s.annotation_selection.insert(annotation_id);
             }
-        }
-        card = card.child(
+        })
+        .child(
+            el().w(3.0)
+                .h(30.0)
+                .radius(1.0)
+                .fill(annotation_color_swatch(&annotation.color, p.rule)),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    text(excerpt)
+                        .font(design.caption())
+                        .color(if selected { p.ink } else { p.supporting })
+                        .truncate(),
+                )
+                .child(
+                    text(format!("{kind_label} · p. {}", annotation.page_label))
+                        .font(design.caption())
+                        .color(p.muted)
+                        .truncate(),
+                ),
+        )
+        .child(
             row()
                 .key(format!("annotation-open-{index}"))
                 .role("button")
                 .label(format!("Open annotation on page {}", annotation.page_label))
-                .h(24.0)
-                .px(7.0)
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
+                .size(24.0, 24.0)
                 .center()
-                .radius(radius::SM)
-                .fill(secondary.alpha(0.12))
+                .radius(3.0)
+                .hover(p.inset)
                 .on_press(move |s: &mut State| open_reader_annotation(s, annotation_id))
+                .child(icon("arrow-right", p.muted, 14.0)),
+        )
+}
+
+fn annotation_color_swatch(color: &str, fallback: Color) -> Color {
+    let raw = color.trim().trim_start_matches('#');
+    if raw.len() == 6 && raw.chars().all(|c| c.is_ascii_hexdigit()) {
+        Color::srgb(u32::from_str_radix(raw, 16).unwrap())
+    } else {
+        fallback
+    }
+}
+
+fn annotation_editor_card(
+    state: &State,
+    reader: &ReaderState,
+    annotation: &Annotation,
+    index: usize,
+    design: &Design,
+) -> El {
+    let p = design.palette;
+    let annotation_id = annotation.id;
+    let kind_label = format!("{:?}", annotation.kind);
+    let mut card = col()
+        .key("annotation-editor")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(7.0)
+        .padding(8.0)
+        .radius(4.0)
+        .fill(p.ground)
+        .border(1.0, p.rule)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(
+            row()
+                .w_full()
+                .gap(5.0)
+                .center_y()
                 .child(
-                    text(format!("Open page {}", annotation.page_label))
-                        .font(type_::LABEL)
-                        .color(text_color),
+                    text(format!("{kind_label} · page {}", annotation.page_label))
+                        .font(design.section_label())
+                        .color(p.muted)
+                        .grow(1.0),
+                )
+                .child(
+                    el().size(10.0, 10.0)
+                        .radius(5.0)
+                        .fill(annotation_color_swatch(&annotation.color, p.rule))
+                        .border(1.0, p.rule),
                 ),
         );
-        if annotation.kind == AnnotationKind::Text {
-            if let Some(edit) = state.annotation_texts.get(&annotation_id) {
-                card = card.child(
-                    text_input(edit, type_::BODY)
-                        .key(format!("annotation-text-{index}"))
-                        .label(tr("Annotation text"))
-                        .placeholder("Text content", secondary)
-                        .color(text_color)
-                        .w_full()
-                        .min_h(40.0)
+    if annotation.kind == AnnotationKind::Image {
+        if let Some((crop_width, crop_height, pixels)) = reader.image_previews.get(&annotation_id) {
+            let preview_width = 220.0f32;
+            let preview_height =
+                preview_width * (*crop_height as f32) / (*crop_width as f32).max(1.0);
+            card = card
+                .child(
+                    el().key(format!("annotation-image-preview-{index}"))
+                        .size(preview_width, preview_height.min(180.0))
+                        .fill(Color::WHITE)
+                        .pixels(pixels)
+                        .border(1.0, p.rule),
+                )
+                .child(
+                    row()
+                        .key(format!("annotation-image-to-note-{index}"))
+                        .role("button")
+                        .label(tr("Add image to extracted-images note"))
+                        .focusable(true)
+                        .press_on_return()
+                        .focus_ring(2.0, 2.0, p.focus)
+                        .h(24.0)
                         .px(7.0)
-                        .py(5.0)
-                        .radius(radius::SM)
-                        .fill(Color::TRANSPARENT)
-                        .border(1.0, border)
-                        .return_inserts_newline(true)
-                        .on_edit(move |s: &mut State| {
-                            s.annotation_texts
-                                .entry(annotation_id)
-                                .or_insert_with(|| TextEdit::new(""))
+                        .center()
+                        .radius(3.0)
+                        .fill(p.quiet)
+                        .hover(p.inset)
+                        .on_press(move |s: &mut State| {
+                            add_image_annotation_to_note(s, annotation_id)
                         })
-                        .on_input_change(move |s: &mut State, _| {
-                            persist_annotation_text(s, annotation_id)
-                        }),
+                        .child(text(tr("Add to note")).font(design.caption()).color(p.ink)),
                 );
-            }
         }
-        if let Some(edit) = state.annotation_comments.get(&annotation_id) {
+    }
+    if annotation.kind == AnnotationKind::Text {
+        if let Some(edit) = state.annotation_texts.get(&annotation_id) {
             card = card.child(
-                text_input(edit, type_::BODY)
-                    .key(format!("annotation-comment-{index}"))
-                    .label(tr("Annotation comment"))
-                    .placeholder(tr("Add a comment"), secondary)
-                    .color(text_color)
+                text_input(edit, design.body())
+                    .key(format!("annotation-text-{index}"))
+                    .label(tr("Annotation text"))
+                    .placeholder(tr("Text content"), p.muted)
+                    .color(p.ink)
                     .w_full()
-                    .min_h(54.0)
+                    .min_h(48.0)
                     .px(7.0)
                     .py(5.0)
-                    .radius(radius::SM)
-                    .fill(Color::TRANSPARENT)
-                    .border(1.0, border)
+                    .radius(3.0)
+                    .fill(p.quiet)
+                    .border(1.0, p.rule)
+                    .focus_border(p.action)
                     .return_inserts_newline(true)
                     .on_edit(move |s: &mut State| {
-                        s.annotation_comments
+                        s.annotation_texts
                             .entry(annotation_id)
                             .or_insert_with(|| TextEdit::new(""))
                     })
                     .on_input_change(move |s: &mut State, _| {
-                        persist_annotation_comment(s, annotation_id)
+                        persist_annotation_text(s, annotation_id)
                     }),
             );
         }
-        let mut colors = row()
-            .key(format!("annotation-colors-{index}"))
-            .gap(5.0)
-            .center_y();
-        for (color_name, color_value) in [
-            ("yellow", "#ffd400"),
-            ("blue", "#2ea8ff"),
-            ("green", "#5fb236"),
-            ("red", "#e5484d"),
-            ("purple", "#a28ae5"),
-        ] {
-            let selected = annotation.color.eq_ignore_ascii_case(color_value);
-            colors = colors.child(
-                el().key(format!("annotation-color-{index}-{color_name}"))
-                    .role("button")
-                    .label(format!("Set annotation color {color_name}"))
-                    .size(18.0, 18.0)
-                    .radius(9.0)
-                    .fill(Color::srgb(
-                        u32::from_str_radix(color_value.trim_start_matches('#'), 16).unwrap(),
-                    ))
-                    .border(if selected { 2.0 } else { 1.0 }, border)
-                    .on_press(move |s: &mut State| {
-                        set_annotation_color(s, annotation_id, color_value)
-                    }),
-            );
-        }
-        card = card.child(colors);
-        let custom_id = annotation_id;
+    }
+    if let Some(edit) = state.annotation_comments.get(&annotation_id) {
         card = card.child(
-            row()
-                .key(format!("annotation-custom-color-row-{index}"))
-                .gap(4.0)
-                .center_y()
-                .child(
-                    text_input(
-                        &state
-                            .annotation_custom_colors
-                            .get(&annotation_id)
-                            .cloned()
-                            .unwrap_or_default(),
-                        type_::LABEL,
-                    )
-                    .key(format!("annotation-custom-color-{index}"))
-                    .label(tr("Custom annotation color"))
-                    .placeholder("#rrggbb", secondary)
-                    .color(text_color)
-                    .w(90.0)
-                    .h(22.0)
-                    .px(5.0)
-                    .radius(radius::SM)
-                    .fill(secondary.alpha(0.08))
-                    .border(1.0, border)
-                    .single_line()
-                    .on_edit(move |s: &mut State| {
-                        s.annotation_custom_colors
-                            .entry(custom_id)
-                            .or_insert_with(|| TextEdit::new(""))
-                    })
-                    .on_submit(move |s: &mut State, _| apply_custom_annotation_color(s, custom_id)),
-                )
-                .child(
-                    row()
-                        .key(format!("annotation-custom-color-apply-{index}"))
-                        .role("button")
-                        .label(tr("Apply custom annotation color"))
-                        .h(20.0)
-                        .px(6.0)
-                        .center()
-                        .radius(radius::SM)
-                        .fill(secondary.alpha(0.16))
-                        .child(text(tr("Apply")).font(type_::LABEL).color(text_color))
-                        .on_press(move |s: &mut State| apply_custom_annotation_color(s, custom_id)),
-                ),
+            text_input(edit, design.body())
+                .key(format!("annotation-comment-{index}"))
+                .label(tr("Annotation comment"))
+                .placeholder(tr("Add a comment"), p.muted)
+                .color(p.ink)
+                .w_full()
+                .min_h(64.0)
+                .px(7.0)
+                .py(5.0)
+                .radius(3.0)
+                .fill(p.quiet)
+                .border(1.0, p.rule)
+                .focus_border(p.action)
+                .return_inserts_newline(true)
+                .on_edit(move |s: &mut State| {
+                    s.annotation_comments
+                        .entry(annotation_id)
+                        .or_insert_with(|| TextEdit::new(""))
+                })
+                .on_input_change(move |s: &mut State, _| {
+                    persist_annotation_comment(s, annotation_id)
+                }),
         );
-        card = card.child(
+    }
+    let mut colors = row()
+        .key(format!("annotation-colors-{index}"))
+        .w_full()
+        .gap(5.0)
+        .center_y();
+    for (color_name, color_value) in [
+        ("yellow", "#ffd400"),
+        ("blue", "#2ea8ff"),
+        ("green", "#5fb236"),
+        ("red", "#e5484d"),
+        ("purple", "#a28ae5"),
+    ] {
+        let selected = annotation.color.eq_ignore_ascii_case(color_value);
+        colors = colors.child(
+            el().key(format!("annotation-color-{index}-{color_name}"))
+                .role("button")
+                .label(format!("Set annotation color {color_name}"))
+                .checked(selected)
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
+                .size(22.0, 22.0)
+                .center()
+                .radius(11.0)
+                .fill(annotation_color_swatch(color_value, p.rule))
+                .border(
+                    if selected { 2.0 } else { 1.0 },
+                    if selected { p.ink } else { p.rule },
+                )
+                .on_press(move |s: &mut State| set_annotation_color(s, annotation_id, color_value)),
+        );
+    }
+    card = card.child(colors);
+    let custom_id = annotation_id;
+    card = card.child(
+        row()
+            .key(format!("annotation-custom-color-row-{index}"))
+            .w_full()
+            .gap(4.0)
+            .center_y()
+            .child(
+                text_input(
+                    &state
+                        .annotation_custom_colors
+                        .get(&annotation_id)
+                        .cloned()
+                        .unwrap_or_default(),
+                    design.caption(),
+                )
+                .key(format!("annotation-custom-color-{index}"))
+                .label(tr("Custom annotation color"))
+                .placeholder("#rrggbb", p.muted)
+                .color(p.ink)
+                .w(86.0)
+                .h(24.0)
+                .px(5.0)
+                .radius(3.0)
+                .fill(p.quiet)
+                .border(1.0, p.rule)
+                .focus_border(p.action)
+                .single_line()
+                .on_edit(move |s: &mut State| {
+                    s.annotation_custom_colors
+                        .entry(custom_id)
+                        .or_insert_with(|| TextEdit::new(""))
+                })
+                .on_submit(move |s: &mut State, _| apply_custom_annotation_color(s, custom_id)),
+            )
+            .child(
+                row()
+                    .key(format!("annotation-custom-color-apply-{index}"))
+                    .role("button")
+                    .label(tr("Apply custom annotation color"))
+                    .focusable(true)
+                    .press_on_return()
+                    .focus_ring(2.0, 2.0, p.focus)
+                    .h(24.0)
+                    .px(7.0)
+                    .center()
+                    .radius(3.0)
+                    .fill(p.quiet)
+                    .hover(p.inset)
+                    .on_press(move |s: &mut State| apply_custom_annotation_color(s, custom_id))
+                    .child(text(tr("Apply")).font(design.caption()).color(p.ink)),
+            ),
+    );
+    let delete_id = annotation_id;
+    card = card.child(
+        row().w_full().gap(6.0).center_y().child(
             row()
                 .key(format!("annotation-delete-{index}"))
                 .role("button")
                 .label(tr("Delete annotation"))
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
                 .h(26.0)
                 .px(8.0)
                 .center()
-                .radius(radius::SM)
-                .fill(secondary.alpha(0.16))
-                .on_press(move |s: &mut State| delete_reader_annotation(s, annotation_id))
-                .child(text(tr("Delete")).font(type_::LABEL).color(text_color)),
-        );
-        panel = panel.child(card);
-    }
-    panel.scroll(ScrollSpec {
-        stick_bottom: false,
-    })
+                .gap(4.0)
+                .radius(3.0)
+                .fill(p.quiet)
+                .hover(p.inset)
+                .on_press(move |s: &mut State| delete_reader_annotation(s, delete_id))
+                .child(icon("trash", p.muted, 13.0))
+                .child(text(tr("Delete")).font(design.caption()).color(p.ink)),
+        ),
+    );
+    card
 }
 
 pub(crate) fn apply_custom_ebook_color(s: &mut State, annotation_id: ItemId) {

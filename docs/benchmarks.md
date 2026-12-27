@@ -91,6 +91,30 @@ Benchmarking is only useful if it changes the software. It already has:
   100,000 documents. A query matching nearly the whole library takes
   443 ms. Reducing worst-case cost is planned work; see the roadmap.
 
+## M3-12 layout overhaul probe
+
+The layout overhaul was checked against the preserved `ed75553` binary with matched debug builds, fresh copies of the same synthetic fixture, and alternating run order on the same cloud Linux Xvfb host with SwiftShader Vulkan. This is a bounded probe from a scratch harness; `docs/benchmarks.json` is unchanged. Process peak RSS comes from `/usr/bin/time` (`%M`, KiB converted to MiB), native RSS is `VmRSS` after settling, and CPU is `/proc/<pid>/stat` ticks over 10 seconds after a 5-second settle.
+
+| Measurement | Baseline `ed75553` | Layout overhaul | Notes |
+| --- | --- | --- | --- |
+| Library snapshot, first frame | 613.7 ms median (5) | 874.2 ms median (5) | `--frames 1`, Rune-reported first frame, software renderer |
+| Library snapshot wall to exit | 6.58 s median (5) | 8.25 s median (5) | Includes SwiftShader raster and startup, debug binaries |
+| Library snapshot peak RSS | 266 MiB median (5) | 267 MiB median (5) | +0.6% |
+| Reader snapshot, first frame | 605.2 ms (n=1) | 852.3 ms (n=1) | 16 frames, `open_reader.json` in a 1180×760 window |
+| Reader snapshot wall to exit | 50.95 s (n=1) | 72.66 s (n=1) | Software rendering dominates; single observation |
+| Reader snapshot peak RSS | 369 MiB (n=1) | 408 MiB (n=1) | +10.4%, single observation |
+| Native window map time | 91.5 ms median (3) | 89.9 ms median (3) | Xvfb X11 window appears; ranges 66–102 ms vs 67–100 ms |
+| Native settled RSS | 146.5 MiB median (3) | 147.3 MiB median (3) | +0.5%, +5 s after launch |
+| Native idle CPU over 10 s | 0.1% median (3) | 0.1% median (3) | One core, after +5 s settle; no Rune poll warnings |
+| First-frame layout nodes / glyphs | 433 / 1469 | 457 / 1914 | Library shell, debug tree |
+
+Interpretation and limits:
+
+- Native window mapping, settled memory and short idle CPU remained at parity in this probe, and the new shell produced no `poll` warnings at rest. This supports the zero periodic redraw and bounded memory goals at this small synthetic library size, but is not a 60-second or 5-minute soak.
+- The headless library snapshot first frame and wall time increased in the debug software-rendered probe (+42% first frame, +25% wall). The native rune first-frame log increased about 10% (468 ms to 513 ms median), while native map time was flat. The single reader observation was slower for both first frame and wall. These figures are dominated by SwiftShader rasterization and debug builds; they neither establish release/hardware behavior nor meet the proposed 1.10× launch budget on the snapshot probe. Treat launch/perf as unverified until a release, hardware/GPU run follows the protocol above; do not present these numbers as production speed.
+- Hardware frame pacing, 60 Hz scroll p95/p99, large-library virtualization at 100k rows, graph camera timing, background import loading and annotation/cached-tab interaction budgets remain unmeasured here. The single reader capture also emitted one Rune debug warning for a 15 ms blocking `on_visible_rows` thumbnail callback; it is a debug observation, not a hardware timing result.
+- Layout counts include the normal Marginalia placement; the alternate presets share the same owners and are checked structurally rather than timed separately.
+
 ## Reproduction
 
 ```bash

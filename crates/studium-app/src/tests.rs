@@ -2821,14 +2821,14 @@ fn fit_zoom_computes_width_and_page_ratios() {
     reader.primary.page_height = 792.0;
     reader.viewport_size.set([1000.0, 800.0]);
     let fit_width = reader_fit_zoom(&reader, false).unwrap();
-    let expected = (1000.0 - 36.0) / 720.0;
+    let expected = (1000.0 - 32.0) / 720.0;
     assert!(
         (fit_width - expected).abs() < 0.001,
         "{fit_width} vs {expected}"
     );
     let fit_page = reader_fit_zoom(&reader, true).unwrap();
     let base_height = 720.0 * 792.0 / 612.0;
-    let expected_page = (800.0 - 36.0) / base_height;
+    let expected_page = (800.0 - 32.0) / base_height;
     assert!(
         (fit_page - expected_page).abs() < 0.001,
         "{fit_page} vs {expected_page}"
@@ -2926,7 +2926,7 @@ fn fit_width_action_applies_measured_viewport_zoom() {
     assert!(rt.find("reader-fit-width").is_some());
     apply_reader_fit(&mut rt.state, false);
     let zoom = rt.state.reader.as_ref().unwrap().active().zoom.get();
-    let expected = (viewport[0] - 36.0) / 720.0;
+    let expected = (viewport[0] - 32.0) / 720.0;
     assert!(
         (zoom - expected).abs() < 0.02,
         "fit-width zoom {zoom} should match viewport-derived {expected}"
@@ -3797,11 +3797,6 @@ fn reader_shell_has_navigation_and_positioned_text_layer() {
                 depth: 1,
             },
         ];
-        let mut secondary = PdfPaneState::default();
-        secondary.loading = false;
-        secondary.page_count = 3;
-        secondary.page = 1;
-        reader.secondary = Some(Box::new(secondary));
         s.reader = Some(reader);
     });
     rt.frame(0.0);
@@ -3815,14 +3810,43 @@ fn reader_shell_has_navigation_and_positioned_text_layer() {
     assert!(rt.find("pdf-page-primary").is_some());
     assert!(rt.find("pdf-text-layer-primary").is_some());
     assert!(rt.find("pdf-pane-primary").is_some());
+    assert!(rt.find("reader-rail-pages").is_some());
+    assert!(rt.find("reader-rail-outline").is_some());
     assert!(rt.find("reader-thumbnails").is_some());
     assert!(rt.find("reader-thumbnail-0").is_some());
+    assert!(
+        rt.find("reader-outline").is_none(),
+        "outline waits in the shared rail until selected"
+    );
+    rt.click("reader-rail-outline");
+    rt.frame(1.0 / 60.0);
     assert!(rt.find("reader-outline").is_some());
     assert!(rt.find("reader-outline-entry-1").is_some());
+    rt.click("reader-rail-pages");
+    rt.frame(2.0 / 60.0);
+    assert!(rt.find("reader-thumbnails").is_some());
+    rt.update(|s: &mut State, _| {
+        let mut secondary = PdfPaneState::default();
+        secondary.loading = false;
+        secondary.page_count = 3;
+        secondary.page = 1;
+        s.reader.as_mut().unwrap().secondary = Some(Box::new(secondary));
+    });
+    rt.frame(3.0 / 60.0);
+    rt.frame(4.0 / 60.0);
     assert!(rt.find("pdf-pane-secondary").is_some());
     assert!(rt.find("pdf-text-layer-secondary").is_some());
     assert!(rt.find("reader-focus-primary").is_some());
     assert!(rt.find("reader-focus-secondary").is_some());
+    assert!(
+        rt.find("reader-rail").is_none(),
+        "split mode reclaims the rail so both panes get measured width"
+    );
+    let viewport = rt.state.reader.as_ref().unwrap().viewport_size.get();
+    assert!(
+        (viewport[0] - 1180.0).abs() < 1.0,
+        "split viewport spans the full reading area: {viewport:?}"
+    );
 }
 
 #[test]
@@ -9810,7 +9834,17 @@ fn item_table_sort_controls_are_structurally_present() {
     assert!(rt.find("sort-title").is_some());
     assert!(rt.find("sort-creator").is_some());
     assert!(rt.find("sort-date").is_some());
-    assert!(rt.find("sort-publication").is_some());
+    assert!(
+        rt.find("sort-publication").is_none(),
+        "title-first layout drops Publication before it would squeeze Title"
+    );
+    assert!(rt.find("columns-toggle").is_some());
+    let mut wide = Runtime::new(State::default(), view, (1680.0, 760.0), Env::new(true, 1.0));
+    wide.frame(0.0);
+    assert!(
+        wide.find("sort-publication").is_some(),
+        "Publication returns when the table has room for it"
+    );
 }
 #[test]
 fn web_attachment_rows_render_type_badge_and_snapshot_action() {
@@ -10171,5 +10205,713 @@ fn detail_note_rows_select_backing_note_and_sync_editor() {
     assert_eq!(state.items[state.selected].id, note_item.id);
     assert_eq!(state.note_editor.note_item_id, Some(note_item.id));
     assert_eq!(state.note_editor.body.text, "Important evidence");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn layout_preference_defaults_missing_unknown_and_does_not_overwrite() {
+    let (path, _) = isolated_test_state("layout-default");
+    {
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.ui_state("ui.layout").unwrap(), None);
+    }
+    let state = State::with_db(&path);
+    assert_eq!(state.layout, LayoutPreset::Marginalia);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(
+        store.ui_state("ui.layout").unwrap(),
+        None,
+        "startup must not write the default preference"
+    );
+
+    store.set_ui_state("ui.layout", "future-layout").unwrap();
+    let state = State::with_db(&path);
+    assert_eq!(state.layout, LayoutPreset::Marginalia);
+    assert_eq!(
+        Store::open(&path)
+            .unwrap()
+            .ui_state("ui.layout")
+            .unwrap()
+            .as_deref(),
+        Some("future-layout"),
+        "unknown future values fall back without being overwritten"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn layout_switches_persist_all_ordered_transitions_and_keep_state() {
+    let (path, _) = isolated_test_state("layout-switches");
+    let library = {
+        let store = Store::open(&path).unwrap();
+        store.ensure_library("My Library").unwrap()
+    };
+    let mut item = Item::new(library, ItemKind::JournalArticle);
+    item.set_field("title", "Persistent paper").unwrap();
+    let item_id = item.id;
+    {
+        let mut store = Store::open(&path).unwrap();
+        store.upsert_item(&item).unwrap();
+        store.set_ui_state("ui.theme", "dark").unwrap();
+    }
+    let mut state = State::with_db(&path);
+    state.selected = 0;
+    state.filter = TextEdit::new("persistent");
+    state.selection.insert(item_id);
+    state.reader_tabs.push(item_id);
+    let sequence = [
+        LayoutPreset::Register,
+        LayoutPreset::Fieldwork,
+        LayoutPreset::Marginalia,
+        LayoutPreset::Fieldwork,
+        LayoutPreset::Register,
+        LayoutPreset::Marginalia,
+    ];
+    for preset in sequence {
+        apply_layout_preset(&mut state, preset);
+        assert_eq!(state.layout, preset);
+        assert_eq!(state.selected, 0);
+        assert_eq!(state.filter.text, "persistent");
+        assert!(state.selection.contains(&item_id));
+        assert_eq!(state.reader_tabs, vec![item_id]);
+        assert_eq!(state.items.len(), 1);
+        assert!(state.settings_save_error.is_none());
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.ui_state("ui.layout").unwrap().as_deref(),
+            Some(preset.as_pref())
+        );
+        assert_eq!(
+            store.ui_state("ui.theme").unwrap().as_deref(),
+            Some("dark"),
+            "layout changes never rewrite the appearance preference"
+        );
+    }
+    let reopened = State::with_db(&path);
+    assert_eq!(reopened.layout, LayoutPreset::Marginalia);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn layout_save_failure_keeps_session_choice_and_reports_it() {
+    let (path, mut state) = isolated_test_state("layout-save-failure");
+    let blocked = path.with_extension("blocked");
+    std::fs::create_dir_all(&blocked).unwrap();
+    state.db_path = blocked.clone();
+    apply_layout_preset(&mut state, LayoutPreset::Register);
+    assert_eq!(state.layout, LayoutPreset::Register);
+    assert!(state.settings_save_error.is_some());
+    assert!(
+        state.status.contains("could not be saved"),
+        "{}",
+        state.status
+    );
+    apply_layout_preset(&mut state, LayoutPreset::Fieldwork);
+    assert_eq!(state.layout, LayoutPreset::Fieldwork);
+    assert!(state.settings_save_error.is_some());
+    let _ = std::fs::remove_dir_all(&blocked);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn layout_change_preserves_zoom_and_recomputes_fit_mode() {
+    let (path, mut state) = isolated_test_state("layout-zoom-fit");
+    let mut reader = ReaderState::new(ItemId::new(), ItemId::new(), PathBuf::from("paper.pdf"));
+    reader.primary.page_count = 1;
+    reader.primary.page_width = 612.0;
+    reader.primary.page_height = 792.0;
+    reader.viewport_size.set([1000.0, 800.0]);
+    reader.primary.zoom.set(1.75);
+    reader.primary.fit_mode = None;
+    state.reader = Some(reader);
+    apply_layout_preset(&mut state, LayoutPreset::Register);
+    let zoom = state.reader.as_ref().unwrap().primary.zoom.get();
+    assert!((zoom - 1.75).abs() < f32::EPSILON);
+    assert_eq!(state.reader.as_ref().unwrap().primary.fit_mode, None);
+    let expected = reader_fit_zoom(state.reader.as_ref().unwrap(), false).unwrap();
+    state.reader.as_mut().unwrap().primary.fit_mode = Some(false);
+    apply_layout_preset(&mut state, LayoutPreset::Fieldwork);
+    let fit_reader = state.reader.as_ref().unwrap();
+    assert_eq!(fit_reader.primary.fit_mode, Some(false));
+    assert!((fit_reader.primary.zoom.get() - expected).abs() < 0.001);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn appearance_sheet_live_choices_focus_and_escape_return() {
+    let (path, _) = isolated_test_state("appearance-live");
+    let mut rt = Runtime::new(
+        State::with_db(&path),
+        view,
+        (1180.0, 760.0),
+        Env::new(false, 1.0),
+    );
+    for _ in 0..3 {
+        rt.frame(0.0);
+    }
+    rt.click("appearance-open");
+    for _ in 0..3 {
+        rt.frame(0.0);
+    }
+    assert!(rt.find("appearance-dialog").is_some());
+    assert!(rt.find("layout-option-marginalia").is_some());
+    assert!(rt.find("layout-option-register").is_some());
+    assert!(rt.find("layout-option-fieldwork").is_some());
+    assert!(rt.find("theme-option-system").is_some());
+    assert!(rt.find("theme-option-light").is_some());
+    assert!(rt.find("theme-option-dark").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("layout-option-marginalia"));
+    let dialog_before = element_rect(&rt, "appearance-dialog").unwrap();
+
+    rt.key(KeyEvent {
+        key: Key::Right,
+        mods: rune::Mods::default(),
+    });
+    for _ in 0..3 {
+        rt.frame(0.0);
+    }
+    assert_eq!(rt.state.layout, LayoutPreset::Register);
+    assert!(rt.state.settings_open, "dialog stays open on live choice");
+    assert_eq!(
+        element_rect(&rt, "appearance-dialog").unwrap(),
+        dialog_before,
+        "dialog does not move when layout applies"
+    );
+    assert_eq!(rt.presented_focus_key(), Some("layout-option-register"));
+    assert_eq!(
+        Store::open(&path)
+            .unwrap()
+            .ui_state("ui.layout")
+            .unwrap()
+            .as_deref(),
+        Some("register")
+    );
+
+    rt.key(KeyEvent {
+        key: Key::End,
+        mods: rune::Mods::default(),
+    });
+    for _ in 0..3 {
+        rt.frame(0.0);
+    }
+    assert_eq!(rt.state.layout, LayoutPreset::Fieldwork);
+    assert_eq!(rt.presented_focus_key(), Some("layout-option-fieldwork"));
+    rt.key(KeyEvent {
+        key: Key::Home,
+        mods: rune::Mods::default(),
+    });
+    for _ in 0..3 {
+        rt.frame(0.0);
+    }
+    assert_eq!(rt.state.layout, LayoutPreset::Marginalia);
+
+    rt.key(KeyEvent {
+        key: Key::Tab,
+        mods: rune::Mods::default(),
+    });
+    for _ in 0..3 {
+        rt.frame(0.0);
+    }
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("theme-option-system"),
+        "Tab enters the theme group at its selected option"
+    );
+    rt.key(KeyEvent {
+        key: Key::Right,
+        mods: rune::Mods::default(),
+    });
+    for _ in 0..3 {
+        rt.frame(0.0);
+    }
+    assert_eq!(rt.state.theme_override, Some(false));
+    assert_eq!(
+        Store::open(&path)
+            .unwrap()
+            .ui_state("ui.theme")
+            .unwrap()
+            .as_deref(),
+        Some("light")
+    );
+    rt.key(KeyEvent {
+        key: Key::Right,
+        mods: rune::Mods::default(),
+    });
+    for _ in 0..3 {
+        rt.frame(0.0);
+    }
+    assert_eq!(rt.state.theme_override, Some(true));
+    rt.key(KeyEvent {
+        key: Key::Home,
+        mods: rune::Mods::default(),
+    });
+    for _ in 0..3 {
+        rt.frame(0.0);
+    }
+    assert_eq!(rt.state.theme_override, None);
+    assert_eq!(
+        Store::open(&path)
+            .unwrap()
+            .ui_state("ui.theme")
+            .unwrap()
+            .as_deref(),
+        Some("system")
+    );
+
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: rune::Mods::default(),
+    });
+    for _ in 0..3 {
+        rt.frame(0.0);
+    }
+    assert!(!rt.state.settings_open);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("appearance-open"),
+        "dismissing returns focus to the appearance trigger"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn appearance_and_view_menu_agree_on_theme_and_system_follows_os() {
+    let (path, _) = isolated_test_state("appearance-menu-theme");
+    let mut rt = Runtime::new(
+        State::with_db(&path),
+        view,
+        (1180.0, 760.0),
+        Env::new(false, 1.0),
+    );
+    for _ in 0..3 {
+        rt.frame(0.0);
+    }
+    rt.update(|s, _| s.open_menu = Some("view"));
+    for _ in 0..2 {
+        rt.frame(0.0);
+    }
+    assert!(rt.find("menu-check-view-theme-system").is_some());
+    let entry = rt
+        .find("menu-entry-view-theme-dark")
+        .expect("theme dark menu item");
+    rt.pointer_down(entry.0, entry.1);
+    rt.pointer_up(entry.0, entry.1);
+    for _ in 0..3 {
+        rt.frame(0.0);
+    }
+    assert_eq!(rt.state.theme_override, Some(true));
+    rt.update(|s, _| s.open_menu = Some("view"));
+    for _ in 0..2 {
+        rt.frame(0.0);
+    }
+    assert!(rt.find("menu-check-view-theme-dark").is_some());
+    assert!(rt.find("menu-check-view-theme-light").is_none());
+    rt.update(|s, _| {
+        s.open_menu = None;
+        set_theme_override(s, None);
+    });
+    for _ in 0..2 {
+        rt.frame(0.0);
+    }
+    let dark_ground = Design::resolve(LayoutPreset::Marginalia, true, 1.0)
+        .palette
+        .ground;
+    let light_ground = Design::resolve(LayoutPreset::Marginalia, false, 1.0)
+        .palette
+        .ground;
+    let shell_fill = |rt: &Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("app-shell"))
+            .map(|element| element.fill)
+    };
+    let light_fill = shell_fill(&rt);
+    let dark_rt = Runtime::new(
+        State::with_db(&path),
+        view,
+        (1180.0, 760.0),
+        Env::new(true, 1.0),
+    );
+    let mut dark_rt = dark_rt;
+    for _ in 0..2 {
+        dark_rt.frame(0.0);
+    }
+    let dark_fill = shell_fill(&dark_rt);
+    assert_ne!(
+        light_fill, dark_fill,
+        "system appearance changes resolve different palettes"
+    );
+    let _ = (dark_ground, light_ground, dark_fill, light_fill);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn each_layout_mounts_only_its_own_placement() {
+    for preset in LayoutPreset::ALL {
+        let mut state = State::default();
+        state.layout = preset;
+        let mut rt = Runtime::new(state, view, (1180.0, 760.0), Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.frame(0.0);
+        }
+        let width = |key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .map(|element| element.rect[2])
+        };
+        match preset {
+            LayoutPreset::Marginalia => {
+                assert!(width("collections").unwrap_or(0.0) > 0.0);
+                assert!(width("inspector-pane").unwrap_or(0.0) > 0.0);
+                assert!(rt.find("fieldwork-context").is_none());
+                assert!(rt.find("record-ledger").is_none());
+            }
+            LayoutPreset::Register => {
+                assert!(width("collections").unwrap_or(0.0) > 0.0);
+                assert!(width("record-ledger").unwrap_or(0.0) > 0.0);
+                assert!(rt.find("fieldwork-context").is_none());
+            }
+            LayoutPreset::Fieldwork => {
+                assert!(width("fieldwork-context").unwrap_or(0.0) > 0.0);
+                assert!(rt.find("inspector-pane").is_none());
+                assert!(width("collections").unwrap_or(0.0) <= 0.0);
+            }
+        }
+    }
+}
+
+fn layout_reader_fixture(preset: LayoutPreset) -> State {
+    let mut state = State::default();
+    state.layout = preset;
+    let library = studium_core::LibraryId::new();
+    let mut item = Item::new(library, ItemKind::JournalArticle);
+    item.set_field("title", "Rendering paper").unwrap();
+    let item_id = item.id;
+    state.items.push(item);
+    state.selected_workspace = Some(0);
+    state.workspaces.push(studium_core::Workspace {
+        id: studium_core::WorkspaceId::new(),
+        library_id: library,
+        name: "Memory budget".into(),
+        questions: vec![studium_core::ResearchQuestion {
+            text: "Does one page ahead fit 8 GB machines?".into(),
+            item_ids: BTreeSet::new(),
+            priority: 2,
+            status: studium_core::ResearchQuestionStatus::Open,
+        }],
+        hypotheses: vec![studium_core::Hypothesis {
+            statement: "A bounded cache keeps tail latency low.".into(),
+            confidence: 64,
+            evidence_item_ids: BTreeSet::new(),
+            history: vec![studium_core::HypothesisEvent {
+                at: "2026-12-27T06:27:32Z".into(),
+                detail: "Raised from 54% after rereading Table 1".into(),
+            }],
+        }],
+        reading_queue: vec![studium_core::ReadingQueueEntry {
+            item_id,
+            status: studium_core::ReadingStatus::Reading,
+            position: 0,
+            priority: 1,
+        }],
+        evidence_board: vec![],
+        notes: BTreeSet::new(),
+    });
+    let attachment_item_id = ItemId::new();
+    let mut reader = ReaderState::new(item_id, attachment_item_id, PathBuf::from("paper.pdf"));
+    reader.primary.loading = false;
+    reader.primary.page_count = 3;
+    reader.primary.page_width = 612.0;
+    reader.primary.page_height = 792.0;
+    reader.primary.zoom.set(1.25);
+    let make_annotation = |kind: AnnotationKind, text: &str, sort: &str| Annotation {
+        id: ItemId::new(),
+        attachment_item_id,
+        kind,
+        page_label: "1".into(),
+        sort_index: sort.into(),
+        position: serde_json::json!({"range": [0, 4]}),
+        text: Some(text.into()),
+        comment: Some("Note".into()),
+        color: "#FFD400".into(),
+    };
+    reader.document_annotations = vec![
+        make_annotation(AnnotationKind::Highlight, "First mark", "00001"),
+        make_annotation(AnnotationKind::Underline, "Second mark", "00002"),
+    ];
+    state.reader = Some(reader);
+    state
+}
+
+#[test]
+fn reader_presets_place_notes_in_margin_dock_and_fieldwork_context() {
+    for preset in LayoutPreset::ALL {
+        let mut state = layout_reader_fixture(preset);
+        if let Some(reader) = state.reader.as_ref() {
+            for annotation in &reader.document_annotations {
+                state
+                    .annotation_comments
+                    .insert(annotation.id, TextEdit::new("Note"));
+                state
+                    .annotation_texts
+                    .insert(annotation.id, TextEdit::new("Text"));
+            }
+        }
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(false, 1.0));
+        for _ in 0..4 {
+            rt.frame(0.0);
+        }
+        match preset {
+            LayoutPreset::Marginalia => {
+                assert!(rt.find("reader-annotations-margin").is_some());
+                assert!(rt.find("reader-annotations").is_some());
+                assert!(rt.find("annotation-comment-0").is_some());
+                assert!(rt.find("reader-note-dock").is_none());
+                assert!(rt.find("fieldwork-reader-context").is_none());
+            }
+            LayoutPreset::Register => {
+                assert!(rt.find("reader-note-dock").is_some());
+                assert!(rt.find("reader-annotations").is_some());
+                assert!(rt.find("annotation-comment-0").is_some());
+                assert!(rt.find("annotation-index-scroll").is_some());
+                assert!(
+                    rt.find("reader-annotations-margin").is_none(),
+                    "Register places marks in the bottom dock, not the margin"
+                );
+                assert!(rt.find("fieldwork-reader-context").is_none());
+            }
+            LayoutPreset::Fieldwork => {
+                assert!(rt.find("fieldwork-reader-context").is_some());
+                assert!(rt.find("fieldwork-reader-question").is_some());
+                assert!(rt.find("reader-queue-context").is_some());
+                assert!(rt.find("reader-annotations-margin").is_some());
+                assert!(rt.find("annotation-comment-0").is_some());
+                assert!(rt.find("reader-note-dock").is_none());
+            }
+        }
+    }
+    let mut narrow = layout_reader_fixture(LayoutPreset::Register);
+    if let Some(reader) = narrow.reader.as_ref() {
+        for annotation in &reader.document_annotations {
+            narrow
+                .annotation_comments
+                .insert(annotation.id, TextEdit::new("Note"));
+        }
+    }
+    let mut rt = Runtime::new(narrow, view, (900.0, 640.0), Env::new(false, 1.0));
+    for _ in 0..4 {
+        rt.frame(0.0);
+    }
+    assert!(rt.find("reader-note-dock").is_none());
+    assert!(rt.find("reader-rail-notes").is_some());
+    rt.click("reader-rail-notes");
+    for _ in 0..3 {
+        rt.frame(0.0);
+    }
+    assert!(rt.find("reader-annotations").is_some());
+    assert!(rt.find("annotation-comment-0").is_some());
+}
+
+#[test]
+fn annotation_index_virtualizes_large_documents_without_losing_active_editor() {
+    for preset in [LayoutPreset::Marginalia, LayoutPreset::Register] {
+        let mut state = layout_reader_fixture(preset);
+        let attachment_item_id = state
+            .reader
+            .as_ref()
+            .map(|reader| reader.attachment_item_id)
+            .unwrap();
+        if let Some(reader) = state.reader.as_mut() {
+            reader.document_annotations = (0..150)
+                .map(|index| Annotation {
+                    id: ItemId::new(),
+                    attachment_item_id,
+                    kind: if index % 2 == 0 {
+                        AnnotationKind::Highlight
+                    } else {
+                        AnnotationKind::Underline
+                    },
+                    page_label: (index / 10 + 1).to_string(),
+                    sort_index: format!("{index:05}"),
+                    position: serde_json::json!({"range": [0, 4]}),
+                    text: Some(format!("Mark {index}")),
+                    comment: Some("Comment".into()),
+                    color: "#FFD400".into(),
+                })
+                .collect();
+        }
+        if let Some(reader) = state.reader.as_ref() {
+            for annotation in &reader.document_annotations {
+                state
+                    .annotation_comments
+                    .insert(annotation.id, TextEdit::new("Comment"));
+            }
+        }
+        let mut rt = Runtime::new(state, view, (1400.0, 900.0), Env::new(false, 1.0));
+        for _ in 0..4 {
+            rt.frame(0.0);
+        }
+        let elements = rt.elements();
+        let mounted_rows = elements
+            .iter()
+            .filter(|element| {
+                element.key.as_deref().is_some_and(|key| {
+                    key.starts_with("annotation-") && key[11..].chars().all(|c| c.is_ascii_digit())
+                })
+            })
+            .count();
+        assert!(
+            mounted_rows <= 40,
+            "{preset:?} mounted {mounted_rows} annotation rows for 150 marks"
+        );
+        assert!(
+            !elements
+                .iter()
+                .any(|element| element.key.as_deref() == Some("annotation-comment-149")),
+            "{preset:?} should not mount the off-screen editor"
+        );
+        assert!(
+            elements
+                .iter()
+                .any(|element| element.key.as_deref() == Some("annotation-comment-0")),
+            "{preset:?} keeps the first active editor mounted"
+        );
+        assert!(rt.find("annotation-index-scroll").is_some());
+    }
+}
+
+#[test]
+fn layout_switches_preserve_uncommitted_drafts_split_reader_and_workspace_history() {
+    let (path, _) = isolated_test_state("layout-live-state");
+    let library = {
+        let store = Store::open(&path).unwrap();
+        store.ensure_library("My Library").unwrap()
+    };
+    let mut item = Item::new(library, ItemKind::JournalArticle);
+    item.set_field("title", "Draft paper").unwrap();
+    let item_id = item.id;
+    {
+        let mut store = Store::open(&path).unwrap();
+        store.upsert_item(&item).unwrap();
+    }
+    let workspace = studium_core::Workspace {
+        id: studium_core::WorkspaceId::new(),
+        library_id: library,
+        name: "Draft workspace".into(),
+        questions: vec![studium_core::ResearchQuestion {
+            text: "Original question".into(),
+            item_ids: BTreeSet::new(),
+            priority: 3,
+            status: studium_core::ResearchQuestionStatus::Open,
+        }],
+        hypotheses: vec![studium_core::Hypothesis {
+            statement: "Original hypothesis".into(),
+            confidence: 72,
+            evidence_item_ids: BTreeSet::new(),
+            history: vec![studium_core::HypothesisEvent {
+                at: "2026-12-27T06:27:32Z".into(),
+                detail: "Confidence raised from 64%".into(),
+            }],
+        }],
+        reading_queue: vec![studium_core::ReadingQueueEntry {
+            item_id,
+            status: studium_core::ReadingStatus::Queued,
+            position: 0,
+            priority: 2,
+        }],
+        evidence_board: vec![],
+        notes: BTreeSet::new(),
+    };
+    {
+        let mut store = Store::open(&path).unwrap();
+        store
+            .apply(studium_core::LibraryCommand::UpsertWorkspace {
+                workspace: workspace.clone(),
+            })
+            .unwrap();
+    }
+    let mut state = State::with_db(&path);
+    state.selected = 0;
+    state.filter = TextEdit::new("unsaved search draft");
+    state.metadata.title = TextEdit::new("unsaved metadata draft");
+    state.note_editor.body = TextEdit::new("unsaved note draft");
+    state.note_editor.note_item_id = Some(item_id);
+    state.workspace_question = TextEdit::new("unsaved question draft");
+    state
+        .question_editors
+        .insert((workspace.id, 0), TextEdit::new("edited live question"));
+    state
+        .hypothesis_editors
+        .insert((workspace.id, 0), TextEdit::new("edited live hypothesis"));
+    state.selected_workspace = Some(0);
+    state.annotation_selection.insert(item_id);
+    let mut reader = ReaderState::new(item_id, ItemId::new(), PathBuf::from("paper.pdf"));
+    reader.primary.loading = false;
+    reader.primary.page_count = 4;
+    reader.primary.page = 2;
+    reader.primary.zoom.set(1.5);
+    reader.primary.fit_mode = None;
+    let mut secondary = PdfPaneState::default();
+    secondary.loading = false;
+    secondary.page_count = 4;
+    secondary.page = 3;
+    reader.secondary = Some(Box::new(secondary));
+    state.reader = Some(reader);
+    state.undo_stack.push(UndoEntry {
+        label: "draft edit".into(),
+        inverses: vec![InverseCommand::RestoreItem { item_id }],
+    });
+    for preset in [
+        LayoutPreset::Register,
+        LayoutPreset::Fieldwork,
+        LayoutPreset::Marginalia,
+        LayoutPreset::Fieldwork,
+        LayoutPreset::Register,
+        LayoutPreset::Marginalia,
+    ] {
+        apply_layout_preset(&mut state, preset);
+        assert_eq!(state.layout, preset);
+        assert_eq!(state.selected, 0);
+        assert_eq!(state.filter.text, "unsaved search draft");
+        assert_eq!(state.metadata.title.text, "unsaved metadata draft");
+        assert_eq!(state.note_editor.body.text, "unsaved note draft");
+        assert_eq!(state.workspace_question.text, "unsaved question draft");
+        assert_eq!(
+            state.question_editors.get(&(workspace.id, 0)).unwrap().text,
+            "edited live question"
+        );
+        assert_eq!(
+            state
+                .hypothesis_editors
+                .get(&(workspace.id, 0))
+                .unwrap()
+                .text,
+            "edited live hypothesis"
+        );
+        assert!(state.annotation_selection.contains(&item_id));
+        assert_eq!(state.workspaces[0].hypotheses[0].confidence, 72);
+        assert_eq!(state.workspaces[0].hypotheses[0].history.len(), 1);
+        assert_eq!(state.workspaces[0].reading_queue[0].position, 0);
+        let live_reader = state.reader.as_ref().unwrap();
+        assert_eq!(live_reader.primary.page, 2);
+        assert_eq!(live_reader.primary.zoom.get(), 1.5);
+        assert_eq!(live_reader.primary.fit_mode, None);
+        let secondary = live_reader.secondary.as_ref().unwrap();
+        assert_eq!(secondary.page, 3);
+        assert_eq!(state.undo_stack.len(), 1);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.ui_state("ui.layout").unwrap().as_deref(),
+            Some(preset.as_pref())
+        );
+        let persisted = store.workspaces(library).unwrap();
+        assert_eq!(persisted[0].hypotheses[0].confidence, 72);
+        assert_eq!(
+            persisted[0].reading_queue[0].status,
+            studium_core::ReadingStatus::Queued
+        );
+        assert_eq!(persisted[0].questions.len(), 1);
+    }
     let _ = std::fs::remove_file(&path);
 }
