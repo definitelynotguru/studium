@@ -399,6 +399,7 @@ pub(crate) fn create_collection_from_editor(s: &mut State) {
         .position(|candidate| candidate.name == name);
     s.selected_workspace = None;
     s.collection_name = TextEdit::default();
+    s.sidebar_panel = None;
     s.status = format!("Created collection {name}");
 }
 
@@ -439,6 +440,7 @@ pub(crate) fn rename_selected_collection(s: &mut State) {
         .iter()
         .position(|collection| collection.id == collection_id);
     s.collection_name = TextEdit::default();
+    s.sidebar_panel = None;
     s.status = format!("Renamed collection {name}");
 }
 
@@ -735,6 +737,7 @@ pub(crate) fn save_current_filter_as_search(s: &mut State) {
     s.selected_collection = None;
     s.selected_workspace = None;
     s.saved_search_name = TextEdit::default();
+    s.sidebar_panel = None;
     s.status = format!("Saved search {name}");
 }
 
@@ -761,6 +764,7 @@ pub(crate) fn delete_selected_saved_search(s: &mut State) {
     }
     s.saved_searches.remove(index);
     s.selected_saved_search = None;
+    s.sidebar_panel = None;
     s.status = format!("Deleted saved search {}", search.name);
 }
 

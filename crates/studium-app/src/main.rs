@@ -232,7 +232,7 @@ mod workspace;
 use controls::*;
 use design::*;
 use details::*;
-use l10n::{negotiate_system_locale, tr};
+use l10n::{count_items, negotiate_system_locale, selected_items, tr};
 use library::*;
 use library_view::*;
 use menus::*;
@@ -247,6 +247,30 @@ struct ReadAloudState {
     page: u32,
     paused: bool,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SidebarPanel {
+    WorkspaceCreate,
+    CollectionActions,
+    SavedSearchActions,
+    FeedSubscribe,
+    SyncSettings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResizePane {
+    Nav,
+    Inspector,
+    ReaderRail,
+}
+
+const RESIZE_HANDLE_WIDTH: f32 = 6.0;
+const NAV_WIDTH_MIN: f32 = 160.0;
+const NAV_WIDTH_MAX: f32 = 360.0;
+const INSPECTOR_WIDTH_MIN: f32 = 260.0;
+const INSPECTOR_WIDTH_MAX: f32 = 420.0;
+const RAIL_WIDTH_MIN: f32 = 188.0;
+const RAIL_WIDTH_MAX: f32 = 340.0;
 
 struct State {
     items: Vec<Item>,
@@ -327,7 +351,18 @@ struct State {
     theme_override: Option<bool>,
     layout: LayoutPreset,
     settings_open: bool,
-    settings_save_error: Option<String>,
+    layout_save_error: Option<String>,
+    theme_save_error: Option<String>,
+    settings_return_focus: &'static str,
+    sidebar_panel: Option<SidebarPanel>,
+    feed_actions: Option<usize>,
+    tag_actions: Option<String>,
+    nav_widths: BTreeMap<LayoutPreset, f32>,
+    inspector_widths: BTreeMap<LayoutPreset, f32>,
+    reader_rail_widths: BTreeMap<LayoutPreset, f32>,
+    resize_drag_origin: Option<f32>,
+    reader_focus_mode: bool,
+    tab_strip_rect: Live<[f32; 4]>,
     details_visible: bool,
     details_peek: bool,
     nav_open: bool,
@@ -410,7 +445,7 @@ struct DiscoveryCandidateView {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReaderPane {
+pub(crate) enum ReaderPane {
     Primary,
     Secondary,
 }
@@ -814,6 +849,16 @@ fn rank_discovery_candidates(
 }
 
 impl State {
+    pub(crate) fn preference_save_error(&self) -> Option<String> {
+        match (&self.layout_save_error, &self.theme_save_error) {
+            (Some(layout), Some(theme)) if layout == theme => Some(layout.clone()),
+            (Some(layout), Some(theme)) => Some(format!("{layout}\n{theme}")),
+            (Some(layout), None) => Some(layout.clone()),
+            (None, Some(theme)) => Some(theme.clone()),
+            (None, None) => None,
+        }
+    }
+
     fn with_db(db: &PathBuf) -> Self {
         if let Some(parent) = db.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -851,7 +896,6 @@ impl State {
                         ))
                     })
                     .unwrap_or_default();
-                let count = items.len();
                 (
                     items,
                     workspaces,
@@ -860,7 +904,7 @@ impl State {
                     feeds,
                     note_texts,
                     child_links,
-                    format!("{count} items"),
+                    tr("Library loaded").to_owned(),
                 )
             }
             Err(error) => (
@@ -1028,7 +1072,18 @@ impl State {
                 .and_then(|value| LayoutPreset::from_pref(&value))
                 .unwrap_or_default(),
             settings_open: false,
-            settings_save_error: None,
+            layout_save_error: None,
+            theme_save_error: None,
+            settings_return_focus: "appearance-open",
+            sidebar_panel: None,
+            feed_actions: None,
+            tag_actions: None,
+            nav_widths: BTreeMap::new(),
+            inspector_widths: BTreeMap::new(),
+            reader_rail_widths: BTreeMap::new(),
+            resize_drag_origin: None,
+            reader_focus_mode: false,
+            tab_strip_rect: Live::new([0.0; 4]),
             details_visible: true,
             details_peek: false,
             nav_open: false,
@@ -1382,6 +1437,15 @@ fn default_db_path() -> PathBuf {
     ))
 }
 
+fn reader_tab_title(s: &State, attachment_id: ItemId) -> String {
+    s.items
+        .iter()
+        .find(|item| item.id == attachment_id)
+        .map(|item| item.title())
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or_else(|| tr("Document").to_owned())
+}
+
 fn tab_strip(s: &State, design: &Design) -> El {
     let p = design.palette;
     let library_active = s.reader.is_none() && s.ebook.is_none();
@@ -1393,9 +1457,19 @@ fn tab_strip(s: &State, design: &Design) -> El {
         .gap(4.0)
         .center_y()
         .fill(p.quiet)
-        .border_sides([0.0, 0.0, 0.0, 1.0], p.rule)
+        .border_sides([0.0, 0.0, 0.0, 1.0], p.rule);
+    let mut scroller = row()
+        .key("tab-strip-scroll")
+        .grow(1.0)
+        .min_w(0.0)
+        .h(36.0)
+        .gap(4.0)
+        .center_y()
+        .on_layout(|s: &mut State, rect: [f32; 4]| {
+            s.tab_strip_rect.set(rect);
+        })
         .scroll_x();
-    strip = strip.child(
+    scroller = scroller.child(
         row()
             .key("tab-library")
             .role("button")
@@ -1433,17 +1507,13 @@ fn tab_strip(s: &State, design: &Design) -> El {
             || s.ebook
                 .as_ref()
                 .is_some_and(|ebook| ebook.attachment_item_id == *attachment_id);
-        let title = s
-            .items
-            .iter()
-            .find(|item| item.id == *attachment_id)
-            .map(|item| item.title())
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or_else(|| "Document".to_owned());
+        let title = reader_tab_title(s, *attachment_id);
         let id = *attachment_id;
-        strip = strip.child(
+        let tab_key = format!("tab-doc-{tab_index}");
+        let reveal_key = tab_key.clone();
+        scroller = scroller.child(
             row()
-                .key(format!("tab-doc-{tab_index}"))
+                .key(tab_key)
                 .role("button")
                 .label(title.clone())
                 .focusable(true)
@@ -1498,11 +1568,25 @@ fn tab_strip(s: &State, design: &Design) -> El {
                         })
                         .child(icon("close", p.muted, 11.0)),
                 )
-                .on_press(move |s: &mut State| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     activate_reader_tab(s, id);
+                    tx.scroll_into_view(format!("tab-doc-{tab_index}"));
+                })
+                .on_layout_tx(move |s: &mut State, rect: [f32; 4], tx: &mut Tx| {
+                    if !active {
+                        return;
+                    }
+                    let strip = s.tab_strip_rect.get();
+                    if strip[2] > 0.0
+                        && (rect[0] < strip[0] - 0.5
+                            || rect[0] + rect[2] > strip[0] + strip[2] + 0.5)
+                    {
+                        tx.scroll_into_view(reveal_key.clone());
+                    }
                 }),
         );
     }
+    strip = strip.child(scroller);
     if s.reader_tabs.len() > 2 {
         strip = strip.child(
             quiet_button(
@@ -1512,17 +1596,159 @@ fn tab_strip(s: &State, design: &Design) -> El {
                 tr("Documents"),
             )
             .h(28.0)
-            .on_press(|s: &mut State| {
-                s.toolbar_menu = if s.toolbar_menu == Some("tabs") {
-                    None
-                } else {
-                    Some("tabs")
-                };
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                if s.toolbar_menu == Some("tabs") {
+                    s.toolbar_menu = None;
+                    return;
+                }
+                s.toolbar_menu = Some("tabs");
+                s.open_menu = None;
+                let active_id = s
+                    .reader
+                    .as_ref()
+                    .map(|reader| reader.attachment_item_id)
+                    .or_else(|| s.ebook.as_ref().map(|ebook| ebook.attachment_item_id));
+                let focus_key = active_id
+                    .and_then(|id| {
+                        s.reader_tabs
+                            .iter()
+                            .position(|candidate| *candidate == id)
+                            .map(|index| format!("tabs-menu-doc-{index}"))
+                    })
+                    .unwrap_or_else(|| "tabs-menu-library".to_owned());
+                tx.focus(focus_key, true);
             }),
         );
     }
     strip
 }
+fn tabs_menu_overlay(s: &State, design: &Design) -> El {
+    if s.toolbar_menu != Some("tabs") || s.reader_tabs.is_empty() {
+        return el();
+    }
+    let p = design.palette;
+    let entry_style = |active: bool| {
+        row()
+            .w_full()
+            .h(design.control_height())
+            .px(8.0)
+            .gap(6.0)
+            .center_y()
+            .radius(3.0)
+            .fill(if active {
+                p.selected
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover(p.inset)
+    };
+    let visible_rows = (s.reader_tabs.len() + 1).min(13) as f32;
+    let list_height = (visible_rows * (design.control_height() + 2.0)).min(380.0);
+    let mut entries = col().w_full().gap(2.0).child(
+        entry_style(s.reader.is_none() && s.ebook.is_none())
+            .key("tabs-menu-library")
+            .role("button")
+            .label(tr("My Library"))
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 2.0, p.focus)
+            .on_press(|s: &mut State| {
+                s.toolbar_menu = None;
+                park_active_reader(s);
+            })
+            .child(icon("library", p.lead, 14.0))
+            .child(
+                text(tr("My Library"))
+                    .font(design.body())
+                    .color(p.ink)
+                    .grow(1.0),
+            ),
+    );
+    for (tab_index, attachment_id) in s.reader_tabs.iter().enumerate() {
+        let active = s
+            .reader
+            .as_ref()
+            .is_some_and(|reader| reader.attachment_item_id == *attachment_id)
+            || s.ebook
+                .as_ref()
+                .is_some_and(|ebook| ebook.attachment_item_id == *attachment_id);
+        let title = reader_tab_title(s, *attachment_id);
+        let id = *attachment_id;
+        let label = if active {
+            format!("{title}, active document")
+        } else {
+            title.clone()
+        };
+        entries = entries.child(
+            entry_style(active)
+                .key(format!("tabs-menu-doc-{tab_index}"))
+                .role("button")
+                .label(label)
+                .checked(active)
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.toolbar_menu = None;
+                    activate_reader_tab(s, id);
+                    tx.scroll_into_view(format!("tab-doc-{tab_index}"));
+                })
+                .child(
+                    el().w(2.0)
+                        .h(16.0)
+                        .fill(if active { p.lead } else { Color::TRANSPARENT }),
+                )
+                .child(
+                    text(title.clone())
+                        .font(if active {
+                            design.label()
+                        } else {
+                            design.body()
+                        })
+                        .color(if active { p.ink } else { p.supporting })
+                        .grow(1.0)
+                        .truncate()
+                        .help_when_truncated(title),
+                ),
+        );
+    }
+    let panel = col()
+        .key("tabs-menu")
+        .role("menu")
+        .label(tr("Open documents"))
+        .w(340.0)
+        .padding(6.0)
+        .radius(5.0)
+        .fill(p.quiet)
+        .border(1.0, p.strong_rule)
+        .shadow(8.0, 18.0, p.shadow)
+        .transition(Transition::none())
+        .anchored_fit("tabs-overflow", Side::Bottom, Align::End, 4.0)
+        .child(
+            col()
+                .key("tabs-menu-list")
+                .w_full()
+                .h(list_height)
+                .min_h(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(entries),
+        );
+    el().key("tabs-menu-layer")
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .child(
+            el().key("tabs-menu-scrim")
+                .w_full()
+                .h_full()
+                .absolute(0.0, 0.0)
+                .on_press(|s: &mut State| s.toolbar_menu = None),
+        )
+        .child(panel)
+}
+
 fn update_ebook_search(s: &mut State) {
     let Some(ebook) = s.ebook.as_mut() else {
         return;
@@ -1594,6 +1820,7 @@ fn navigate_ebook_section(s: &mut State, tx: &mut Tx, direction: i32) {
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     bench_stamp("first_view");
     let design = design_for(s, cx);
+    let focus_reading = s.reader_focus_mode && s.reader.is_some();
     let content = if s.ebook.is_some() {
         ebook_view(s, cx)
     } else if s.reader.is_some() {
@@ -1601,23 +1828,30 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         library_view(s, cx)
     };
-    col()
+    let mut shell = col()
         .key("app-shell")
         .w_full()
         .h_full()
-        .fill(design.palette.ground)
-        .child(menu_bar(s, &design))
-        .child(tab_strip(s, &design))
-        .child(
-            col()
-                .key("tab-content")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(content),
-        )
-        .child(menu_bar_overlay(s, &design))
-        .child(settings_overlay(s, cx))
+        .fill(design.palette.ground);
+    if !focus_reading {
+        shell = shell
+            .child(menu_bar(s, &design))
+            .child(tab_strip(s, &design));
+    }
+    shell = shell.child(
+        col()
+            .key("tab-content")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(content),
+    );
+    if !focus_reading {
+        shell = shell
+            .child(menu_bar_overlay(s, &design))
+            .child(tabs_menu_overlay(s, &design));
+    }
+    shell.child(settings_overlay(s, cx))
 }
 
 /// Application menu definitions: (menu key, trigger label, entries).
@@ -1816,6 +2050,124 @@ fn design_for(s: &State, cx: &Cx<State>) -> Design {
     Design::resolve(s.layout, effective_dark(s, cx), cx.system_text_scale())
 }
 
+/// Displayed navigation width for the active layout. A user resize is stored
+/// per layout for the session; window constraints clamp only the display, so a
+/// narrower window never overwrites the stored width.
+pub(crate) fn library_nav_width(s: &State, design: &Design, viewport_w: f32) -> f32 {
+    if design.preset == LayoutPreset::Fieldwork {
+        return 264.0;
+    }
+    let requested = s
+        .nav_widths
+        .get(&design.preset)
+        .copied()
+        .unwrap_or_else(|| design.nav_width(viewport_w));
+    requested
+        .clamp(NAV_WIDTH_MIN, NAV_WIDTH_MAX)
+        .min((viewport_w * 0.42).max(170.0))
+}
+
+pub(crate) fn library_inspector_width(s: &State, design: &Design, viewport_w: f32) -> f32 {
+    let requested = s
+        .inspector_widths
+        .get(&design.preset)
+        .copied()
+        .unwrap_or_else(|| design.inspector_width(viewport_w));
+    requested
+        .clamp(INSPECTOR_WIDTH_MIN, INSPECTOR_WIDTH_MAX)
+        .min((viewport_w * 0.34).max(240.0))
+}
+
+pub(crate) fn reader_rail_display_width(s: &State, design: &Design, viewport_w: f32) -> f32 {
+    let requested = s
+        .reader_rail_widths
+        .get(&design.preset)
+        .copied()
+        .unwrap_or_else(|| design.reader_rail_width());
+    requested
+        .clamp(RAIL_WIDTH_MIN, RAIL_WIDTH_MAX)
+        .min((viewport_w * 0.27).max(188.0))
+}
+
+fn resize_pane_bounds(pane: ResizePane) -> (f32, f32) {
+    match pane {
+        ResizePane::Nav => (NAV_WIDTH_MIN, NAV_WIDTH_MAX),
+        ResizePane::Inspector => (INSPECTOR_WIDTH_MIN, INSPECTOR_WIDTH_MAX),
+        ResizePane::ReaderRail => (RAIL_WIDTH_MIN, RAIL_WIDTH_MAX),
+    }
+}
+
+/// Convert a horizontal divider movement into the target panel's width delta.
+/// Navigation and the reading rail sit left of their content; the inspector
+/// sits right of the table, so dragging its divider left grows it.
+fn resize_pane_delta(pane: ResizePane, horizontal_delta: f32) -> f32 {
+    match pane {
+        ResizePane::Nav | ResizePane::ReaderRail => horizontal_delta,
+        ResizePane::Inspector => -horizontal_delta,
+    }
+}
+
+fn resize_pane_set(s: &mut State, pane: ResizePane, width: f32) {
+    let (min, max) = resize_pane_bounds(pane);
+    let width = width.clamp(min, max);
+    match pane {
+        ResizePane::Nav => {
+            s.nav_widths.insert(s.layout, width);
+        }
+        ResizePane::Inspector => {
+            s.inspector_widths.insert(s.layout, width);
+        }
+        ResizePane::ReaderRail => {
+            s.reader_rail_widths.insert(s.layout, width);
+        }
+    }
+}
+
+pub(crate) fn resize_handle(
+    design: &Design,
+    key: &'static str,
+    label: &'static str,
+    pane: ResizePane,
+    current_width: f32,
+) -> El {
+    let p = design.palette;
+    el().key(key)
+        .role("separator")
+        .label(label)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, p.focus)
+        .w(RESIZE_HANDLE_WIDTH)
+        .h_full()
+        .center()
+        .fill(p.ground)
+        .hover(p.selected)
+        .cursor(Cursor::ResizeColumn)
+        .on_drag(move |s: &mut State, drag: &mut Drag, _| match drag.phase {
+            Phase::Down => {
+                s.resize_drag_origin = Some(current_width);
+            }
+            Phase::Move | Phase::Up => {
+                let origin = s.resize_drag_origin.unwrap_or(current_width);
+                resize_pane_set(s, pane, origin + resize_pane_delta(pane, drag.dx));
+                if matches!(drag.phase, Phase::Up) {
+                    s.resize_drag_origin = None;
+                }
+            }
+        })
+        .on_key(move |s: &mut State, event: &KeyEvent, tx: &mut Tx| {
+            let step = if event.mods.shift { 24.0 } else { 12.0 };
+            let horizontal = match event.key {
+                Key::Left => -step,
+                Key::Right => step,
+                _ => return false,
+            };
+            resize_pane_set(s, pane, current_width + resize_pane_delta(pane, horizontal));
+            tx.instant();
+            true
+        })
+        .child(el().w(1.0).h_full().fill(p.strong_rule))
+}
+
 fn apply_layout_preset(s: &mut State, preset: LayoutPreset) {
     if s.layout == preset {
         return;
@@ -1836,11 +2188,15 @@ fn apply_layout_preset(s: &mut State, preset: LayoutPreset) {
         .and_then(|reader| reader.active().fit_mode);
     match saved {
         Ok(()) => {
-            s.settings_save_error = None;
+            s.layout_save_error = None;
             if let Some(fit_page) = fit {
                 apply_reader_fit(s, fit_page);
             }
-            s.status = tr("Layout changed").to_owned() + ": " + preset.label();
+            let mut status = tr("Layout changed").to_owned() + ": " + preset.label();
+            if let Some(error) = s.preference_save_error() {
+                status = format!("{status} · {error}");
+            }
+            s.status = status;
         }
         Err(error) => {
             if let Some(fit_page) = fit {
@@ -1850,8 +2206,8 @@ fn apply_layout_preset(s: &mut State, preset: LayoutPreset) {
                 "{} ({error})",
                 tr("Layout changed for this session, but the preference could not be saved")
             );
-            s.settings_save_error = Some(message.clone());
-            s.status = message;
+            s.layout_save_error = Some(message);
+            s.status = s.preference_save_error().unwrap_or_default();
         }
     }
 }
@@ -1871,14 +2227,21 @@ fn set_theme_override(s: &mut State, theme: Option<bool>) {
                 .map_err(|error| error.to_string())
         });
     match saved {
-        Ok(()) => s.settings_save_error = None,
+        Ok(()) => {
+            let previous = s.theme_save_error.take();
+            if let Some(error) = s.preference_save_error() {
+                s.status = error;
+            } else if previous.is_some_and(|message| s.status.contains(&message)) {
+                s.status.clear();
+            }
+        }
         Err(error) => {
             let message = format!(
                 "{} ({error})",
                 tr("Appearance changed for this session, but the preference could not be saved")
             );
-            s.settings_save_error = Some(message.clone());
-            s.status = message;
+            s.theme_save_error = Some(message);
+            s.status = s.preference_save_error().unwrap_or_default();
         }
     }
 }
@@ -2401,6 +2764,10 @@ fn collection_context_menu_overlay(s: &State, design: &Design) -> El {
         entry("collection-context-new", "New subcollection").on_press(
             |s: &mut State, tx: &mut Tx| {
                 s.collection_menu = None;
+                s.collection_name = TextEdit::default();
+                s.feed_actions = None;
+                s.tag_actions = None;
+                s.sidebar_panel = Some(SidebarPanel::CollectionActions);
                 // the creation editor already nests under the selected collection
                 tx.focus("collection-new-name", true);
             },
@@ -2413,6 +2780,9 @@ fn collection_context_menu_overlay(s: &State, design: &Design) -> El {
                         s.collection_name = TextEdit::new(collection.name.clone());
                     }
                 }
+                s.feed_actions = None;
+                s.tag_actions = None;
+                s.sidebar_panel = Some(SidebarPanel::CollectionActions);
                 tx.focus("collection-new-name", true);
             },
         ),
@@ -3348,7 +3718,7 @@ fn open_pdf_attachment_reader(s: &mut State, attachment: &Attachment, fallback_p
     if let Ok(store) = Store::open(s.db_path.clone()) {
         if let Ok(Some(saved)) = store.reader_view_state(attachment_item_id) {
             reader.primary.page = saved.page;
-            reader.primary.zoom.set(saved.zoom.clamp(0.5, 4.0));
+            reader.primary.zoom.set(saved.zoom.clamp(0.25, 4.0));
             reader.primary.fit_mode = saved.fit_mode;
             reader.scroll_mode = saved.scroll_mode;
             if let (Some(ink_id), Some(epoch)) =
@@ -3871,12 +4241,8 @@ fn request_continuous_fill(s: &mut State) {
 const CONTINUOUS_PAGE_GAP: f32 = 14.0;
 const CONTINUOUS_TOP_PADDING: f32 = 18.0;
 
-fn continuous_display_width(reader: &ReaderState) -> f32 {
-    if reader.secondary.is_some() {
-        510.0
-    } else {
-        PDF_DISPLAY_WIDTH
-    }
+fn continuous_display_width(_reader: &ReaderState) -> f32 {
+    PDF_DISPLAY_WIDTH
 }
 
 fn continuous_page_height_for(pane: &PdfPaneState, page: u32, width: f32) -> f32 {
@@ -3929,13 +4295,17 @@ fn copy_continuous_page_into_pane(pane: &mut PdfPaneState, page: u32) -> bool {
 }
 
 fn set_active_reader_zoom(s: &mut State, zoom: f32) {
+    set_reader_zoom_with_min(s, zoom, 0.5);
+}
+
+fn set_reader_zoom_with_min(s: &mut State, zoom: f32, min_zoom: f32) {
     let Some(reader) = s.reader.as_mut() else {
         return;
     };
     let pane_kind = reader.active_pane;
     let continuous = reader.scroll_mode == ReaderScrollMode::Continuous;
     let old_zoom = reader.active().zoom.get();
-    let new_zoom = zoom.clamp(0.5, 4.0);
+    let new_zoom = zoom.clamp(min_zoom, 4.0);
     if (new_zoom - old_zoom).abs() > f32::EPSILON && old_zoom > 0.0 {
         // Focal-point anchoring: page dimensions scale linearly with zoom, so the
         // document-space scroll position scales by the same ratio. Stash the target
@@ -3964,10 +4334,15 @@ fn sync_continuous_scroll(s: &mut State, tx: &mut Tx) -> bool {
     let Some(reader) = s.reader.as_ref() else {
         return false;
     };
+    let scroll_key = if reader.secondary.is_some() {
+        format!("pdf-pane-slot-{}", reader.active_pane.suffix())
+    } else {
+        "reader-viewport".to_owned()
+    };
     if reader.scroll_mode != ReaderScrollMode::Continuous {
         if let Some(reader) = s.reader.as_mut() {
             if let Some(target) = reader.pending_zoom_anchor.take() {
-                tx.scroll_to_y("reader-viewport", target);
+                tx.scroll_to_y(&scroll_key, target);
                 return true;
             }
         }
@@ -4004,7 +4379,12 @@ fn sync_continuous_scroll(s: &mut State, tx: &mut Tx) -> bool {
                 let pane = reader.pane_mut(pane_kind);
                 pane.scroll_synced_page = Some(page);
                 if let Some(target) = anchor {
-                    tx.scroll_to_y("reader-viewport", target);
+                    let key = if reader.secondary.is_some() {
+                        format!("pdf-pane-slot-{}", pane_kind.suffix())
+                    } else {
+                        "reader-viewport".to_owned()
+                    };
+                    tx.scroll_to_y(&key, target);
                 } else {
                     let key = format!("continuous-page-{}-{page}", pane_kind.suffix());
                     tx.scroll_key_to(&key, 0.0);
@@ -6375,39 +6755,44 @@ fn sync_thumbnail_strip(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 
-fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
-    if let Some(fit_page) = s
-        .reader
-        .as_ref()
-        .and_then(|reader| reader.active().fit_mode)
-    {
-        if let Some(target) = s
-            .reader
-            .as_ref()
-            .and_then(|reader| reader_fit_zoom(reader, fit_page))
-        {
-            let current = s
-                .reader
-                .as_ref()
-                .map(|reader| reader.active().zoom.get())
-                .unwrap_or(0.0);
+fn refit_reader_panes(s: &mut State) {
+    let fit_updates = if let Some(reader) = s.reader.as_ref() {
+        let mut updates = Vec::new();
+        for pane_kind in [ReaderPane::Primary, ReaderPane::Secondary] {
+            if pane_kind == ReaderPane::Secondary && reader.secondary.is_none() {
+                continue;
+            }
+            let Some(fit_page) = reader.pane(pane_kind).fit_mode else {
+                continue;
+            };
+            let Some(target) = reader_pane_fit_zoom_for(reader, pane_kind, fit_page) else {
+                continue;
+            };
+            let current = reader.pane(pane_kind).zoom.get();
             if (target - current).abs() > 0.005 {
-                let pane_kind = s.reader.as_ref().map(|reader| reader.active_pane);
-                if let Some(reader) = s.reader.as_mut() {
-                    reader.active_mut().zoom.set(target.clamp(0.5, 4.0));
-                    reader.active_mut().scroll_synced_page = None;
-                }
-                if let Some(pane_kind) = pane_kind {
-                    if s.reader.as_ref().map(|reader| reader.scroll_mode)
-                        == Some(ReaderScrollMode::Continuous)
-                    {
-                        request_continuous_fill(s);
-                    }
-                    request_pdf_page(s, pane_kind);
-                }
+                updates.push((pane_kind, target.clamp(0.25, 4.0)));
             }
         }
+        updates
+    } else {
+        Vec::new()
+    };
+    for (pane_kind, target) in fit_updates {
+        if let Some(reader) = s.reader.as_mut() {
+            let pane = reader.pane_mut(pane_kind);
+            pane.zoom.set(target);
+            pane.scroll_synced_page = None;
+        }
+        if s.reader.as_ref().map(|reader| reader.scroll_mode) == Some(ReaderScrollMode::Continuous)
+        {
+            request_continuous_fill(s);
+        }
+        request_pdf_page(s, pane_kind);
     }
+}
+
+fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
+    refit_reader_panes(s);
     let primary = s.primary_pdf_results.take();
     let secondary = s.secondary_pdf_results.take();
     let search = s.pdf_search_results.take();
@@ -7281,6 +7666,7 @@ fn apply_feed_result(
                     s.feeds.push(feed.clone());
                     s.feeds.sort_by(|a, b| a.title.cmp(&b.title));
                     s.feed_url_input = TextEdit::default();
+                    s.sidebar_panel = None;
                 }
             }
             s.status = format!("{}: {added} new entries", parsed.title);
@@ -7886,48 +8272,67 @@ fn handle_reader_key(s: &mut State, key: &Key) -> bool {
             set_active_reader_zoom(s, 1.0);
         }
         Key::Escape => {
-            if let Some(reader) = s.reader.as_mut() {
+            let cleared = if let Some(reader) = s.reader.as_mut() {
                 if reader.placing_text_annotation {
                     reader.placing_text_annotation = false;
+                    true
                 } else if reader.active_ink.is_some() {
                     reader.active_ink = None;
+                    true
                 } else if reader.active_image.is_some() {
                     reader.active_image = None;
+                    true
                 } else if reader.eraser_drag_active {
                     finish_eraser_drag(s, true);
+                    true
                 } else if reader.eraser_tool_active {
                     reader.eraser_tool_active = false;
+                    true
                 } else if reader.ink_tool_active {
                     reader.ink_tool_active = false;
+                    true
                 } else if reader.image_tool_active {
                     reader.image_tool_active = false;
+                    true
                 } else {
-                    return false;
+                    false
                 }
+            } else {
+                false
+            };
+            if cleared {
+                return true;
             }
+            if s.reader_focus_mode {
+                s.reader_focus_mode = false;
+                return true;
+            }
+            return false;
         }
         _ => return false,
     }
     true
 }
 
-/// Item ids whose 30 px rows intersect the given container-local vertical span,
-/// accounting for the current scroll offset.
-fn rubber_band_item_ids(s: &State, start_y: f32, end_y: f32) -> BTreeSet<ItemId> {
+/// Item ids whose rendered rows (including the Fieldwork inline brief) intersect
+/// the given container-local vertical span, accounting for the current scroll
+/// offset. Uses the same row extent helper as virtual row layout.
+fn rubber_band_item_ids(s: &State, design: &Design, start_y: f32, end_y: f32) -> BTreeSet<ItemId> {
     let scroll = s.library_scroll_offset.get();
     let top = start_y.min(end_y) + scroll;
     let bottom = start_y.max(end_y) + scroll;
-    library_visible_rows(s)
-        .iter()
-        .enumerate()
-        .filter(|(row_index, _)| {
-            let row_top = *row_index as f32 * 30.0;
-            let row_bottom = row_top + 30.0;
-            row_bottom > top && row_top < bottom
-        })
-        .filter_map(|(_, row)| s.items.get(row.item_index))
-        .map(|item| item.id)
-        .collect()
+    let mut row_top = 0.0_f32;
+    let mut ids = BTreeSet::new();
+    for row in library_visible_rows(s) {
+        let row_bottom = row_top + library_row_height(s, design, &row);
+        if row_bottom > top && row_top < bottom {
+            if let Some(item) = s.items.get(row.item_index) {
+                ids.insert(item.id);
+            }
+        }
+        row_top = row_bottom;
+    }
+    ids
 }
 
 fn library_visible_rows(s: &State) -> Vec<LibraryRow> {
@@ -8066,7 +8471,7 @@ fn handle_library_key(s: &mut State, key: &Key, shift: bool) -> bool {
                     .filter_map(|row| s.items.get(row.item_index))
                     .map(|item| item.id)
                     .collect();
-                s.status = format!("Selected {} items", s.selection.len());
+                s.status = selected_items(s.selection.len());
             }
         }
         Key::Up if shift => extend_library_selection(s, -1),
@@ -8109,7 +8514,7 @@ fn command_key_action(s: &State, key: &Key) -> CommandKeyAction {
 }
 
 /// Ctrl/Cmd+Tab cycles forward through library + document tabs, Shift reverses.
-fn cycle_reader_tab(s: &mut State, backwards: bool) {
+fn cycle_reader_tab(s: &mut State, backwards: bool, tx: &mut Tx) {
     if s.reader_tabs.is_empty() {
         return;
     }
@@ -8139,6 +8544,7 @@ fn cycle_reader_tab(s: &mut State, backwards: bool) {
         park_active_reader(s);
     } else if let Some(id) = s.reader_tabs.get(next - 1).copied() {
         activate_reader_tab(s, id);
+        tx.scroll_into_view(format!("tab-doc-{}", next - 1));
     }
 }
 
@@ -8149,6 +8555,22 @@ fn cycle_reader_tab(s: &mut State, backwards: bool) {
 fn dismiss_transient_surface(s: &mut State) -> bool {
     if s.open_menu.is_some() {
         s.open_menu = None;
+        return true;
+    }
+    if s.toolbar_menu.is_some() {
+        s.toolbar_menu = None;
+        return true;
+    }
+    if s.feed_actions.is_some() {
+        s.feed_actions = None;
+        return true;
+    }
+    if s.tag_actions.is_some() {
+        s.tag_actions = None;
+        return true;
+    }
+    if s.sidebar_panel.is_some() {
+        s.sidebar_panel = None;
         return true;
     }
     if s.context_menu.is_some() {
@@ -8196,7 +8618,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if event.mods.cmd {
         if matches!(event.key, Key::Tab) {
-            cycle_reader_tab(s, event.mods.shift);
+            cycle_reader_tab(s, event.mods.shift, tx);
             return true;
         }
         if let Key::Command('c') = event.key {

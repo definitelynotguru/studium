@@ -13,6 +13,17 @@ pub(crate) fn tr(label: &'static str) -> &'static str {
     I18N.text(rune_i18n::Key::named(&i18n_catalog::KEYS, label))
 }
 
+/// Format a count with the locale's singular/plural noun (for example
+/// `1 item` / `2 items` and `1 Eintrag` / `2 Einträge`).
+pub(crate) fn count_items(count: usize) -> String {
+    let noun = if count == 1 { tr("item") } else { tr("items") };
+    format!("{count} {noun}")
+}
+
+pub(crate) fn selected_items(count: usize) -> String {
+    format!("{} {}", tr("Selected"), count_items(count))
+}
+
 pub(crate) fn negotiate_system_locale() {
     let languages = rune_i18n::system_languages();
     let tags: Vec<&str> = languages.iter().map(String::as_str).collect();

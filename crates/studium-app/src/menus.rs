@@ -191,7 +191,7 @@ pub(crate) fn run_menu_command(s: &mut State, tx: &mut Tx, command: &str) {
                     .filter_map(|row| s.items.get(row.item_index))
                     .map(|item| item.id)
                     .collect();
-                s.status = format!("Selected {} items", s.selection.len());
+                s.status = selected_items(s.selection.len());
             }
         }
         "edit-copy-citation" => copy_selected_citation(s, tx, false),
@@ -243,6 +243,7 @@ pub(crate) fn run_menu_command(s: &mut State, tx: &mut Tx, command: &str) {
         "view-theme-light" => set_theme_override(s, Some(false)),
         "view-appearance" => {
             s.settings_open = true;
+            s.settings_return_focus = "menu-trigger-2";
             s.toolbar_menu = None;
         }
         "tools-sync" => request_sync(s),
@@ -302,6 +303,7 @@ pub(crate) fn menu_bar(s: &State, design: &Design) -> El {
         .w(26.0)
         .on_press(|s: &mut State| {
             s.settings_open = true;
+            s.settings_return_focus = "appearance-open";
             s.open_menu = None;
             s.toolbar_menu = None;
         }),

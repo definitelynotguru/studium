@@ -77,7 +77,13 @@ pub(crate) fn reader_overflow_panel(s: &State, design: &Design) -> El {
                         reader.secondary = None;
                         activate_reader_pane(reader, ReaderPane::Primary);
                         s.secondary_pdf_results.cancel();
+                        if s.reader_annotations_visible {
+                            s.reader_rail = 2;
+                        } else if s.reader_rail == 2 {
+                            s.reader_rail = 0;
+                        }
                     } else {
+                        let fit_mode = reader.active().fit_mode;
                         let mut secondary = PdfPaneState::default();
                         secondary.page = if reader.primary.page_count > 1 {
                             (reader.primary.page + 1).min(reader.primary.page_count - 1)
@@ -85,13 +91,54 @@ pub(crate) fn reader_overflow_panel(s: &State, design: &Design) -> El {
                             reader.primary.page
                         };
                         secondary.page_count = reader.primary.page_count;
+                        secondary.fit_mode = fit_mode;
                         reader.secondary = Some(Box::new(secondary));
+                        if let Some(fit_page) = fit_mode {
+                            if let Some(zoom) =
+                                reader_pane_fit_zoom_for(reader, ReaderPane::Secondary, fit_page)
+                            {
+                                if let Some(secondary) = reader.secondary.as_deref_mut() {
+                                    secondary.zoom.set(zoom.clamp(0.25, 4.0));
+                                }
+                            }
+                        }
                         activate_reader_pane(reader, ReaderPane::Secondary);
                         request_secondary = true;
                     }
                 }
                 if request_secondary {
                     request_pdf_page(s, ReaderPane::Secondary);
+                }
+                refit_reader_panes(s);
+            }),
+        )
+        .child(
+            reader_menu_item(
+                design,
+                "reader-focus-mode",
+                tr("Focus mode"),
+                tr("Focus mode"),
+                "fit",
+                s.reader_focus_mode,
+            )
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.toolbar_menu = None;
+                s.open_menu = None;
+                let next = !s.reader_focus_mode;
+                s.reader_focus_mode = next;
+                if next {
+                    if let Some(reader) = s.reader.as_mut() {
+                        reader.placing_text_annotation = false;
+                        reader.ink_tool_active = false;
+                        reader.active_ink = None;
+                        reader.image_tool_active = false;
+                        reader.active_image = None;
+                        reader.eraser_tool_active = false;
+                        reader.eraser_drag_active = false;
+                    }
+                    tx.focus("reader-focus-exit", true);
+                } else {
+                    tx.focus("reader-more", true);
                 }
             }),
         )
@@ -481,6 +528,30 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let active = reader.active();
     let split = reader.secondary.is_some();
+    let focus_mode = s.reader_focus_mode;
+    let annotations_present = !reader.document_annotations.is_empty();
+    let annotations_visible = s.reader_annotations_visible && annotations_present;
+    let narrow_reader = viewport_w < 1040.0 || split;
+    let narrow_single = viewport_w < 1040.0 && !split;
+    let rail_has_pages = active.page_count > 1;
+    let rail_has_outline = !reader.outline.is_empty();
+    let rail_has_annotations = narrow_reader && annotations_present;
+    let rail_tab = if s.reader_rail == 1 && rail_has_outline {
+        1
+    } else if s.reader_rail == 2 && rail_has_annotations && annotations_visible {
+        2
+    } else {
+        0
+    };
+    let split_annotations = split && annotations_visible;
+    let annotations_active = annotations_present
+        && if split {
+            annotations_visible
+        } else if narrow_single {
+            rail_tab == 2
+        } else {
+            s.reader_annotations_visible
+        };
 
     let back = icon_text_button(
         &design,
@@ -511,12 +582,13 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         false,
     )
     .on_press(|s: &mut State, _: &mut Tx| {
-        let zoom = s
+        let current = s
             .reader
             .as_ref()
-            .map(|reader| reader.active().zoom.get() - 0.25)
+            .map(|reader| reader.active().zoom.get())
             .unwrap_or(1.0);
-        set_active_reader_zoom(s, zoom);
+        let min_zoom = if current < 0.5 { 0.25 } else { 0.5 };
+        set_reader_zoom_with_min(s, current - 0.25, min_zoom);
     });
     let zoom_in = icon_button(&design, "reader-zoom-in", tr("Zoom in"), "zoom-in", false).on_press(
         |s: &mut State, _: &mut Tx| {
@@ -594,11 +666,9 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             "Marks".to_owned()
         },
-        !reader.document_annotations.is_empty()
-            && s.reader_annotations_visible
-            && !(viewport_w < 1040.0 || split),
+        annotations_active,
     )
-    .on_press(move |s: &mut State| {
+    .on_press(move |s: &mut State, tx: &mut Tx| {
         let count = s
             .reader
             .as_ref()
@@ -608,11 +678,20 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             s.status = tr("No annotations in this document").to_owned();
             return;
         }
-        let narrow_or_split = viewport_w < 1040.0
-            || s.reader
-                .as_ref()
-                .is_some_and(|reader| reader.secondary.is_some());
-        if narrow_or_split {
+        tx.instant();
+        let split_now = s
+            .reader
+            .as_ref()
+            .is_some_and(|reader| reader.secondary.is_some());
+        if split_now {
+            let next = !s.reader_annotations_visible;
+            s.reader_annotations_visible = next;
+            if next {
+                s.reader_rail = 2;
+            } else if s.reader_rail == 2 {
+                s.reader_rail = 0;
+            }
+        } else if viewport_w < 1040.0 {
             if s.reader_rail == 2 && s.reader_annotations_visible {
                 s.reader_rail = 0;
             } else {
@@ -704,7 +783,7 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .border_sides([0.0, 0.0, 0.0, 1.0], p.rule)
         .child(back)
         .child(
-            text(title)
+            text(title.clone())
                 .key("reader-title")
                 .role("heading")
                 .level(1)
@@ -824,6 +903,79 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         toolbar = toolbar.child(read_aloud).child(stop_reading);
     }
     toolbar = toolbar.child(more_button);
+    if focus_mode {
+        let exit_focus = quiet_button(
+            &design,
+            "reader-focus-exit",
+            tr("Exit focus mode"),
+            tr("Exit focus"),
+        )
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            s.reader_focus_mode = false;
+            tx.focus("reader-more", true);
+        });
+        let focus_prev = icon_button(
+            &design,
+            "reader-previous",
+            tr("Previous page"),
+            "page-prev",
+            false,
+        )
+        .on_press(|s: &mut State| change_reader_page(s, -1));
+        let focus_next = icon_button(&design, "reader-next", tr("Next page"), "page-next", false)
+            .on_press(|s: &mut State| change_reader_page(s, 1));
+        toolbar = row()
+            .key("reader-toolbar")
+            .keeps_text_selection()
+            .w_full()
+            .h(design.control_height() + 24.0)
+            .px(12.0)
+            .gap(8.0)
+            .center_y()
+            .fill(p.quiet)
+            .border_sides([0.0, 0.0, 0.0, 1.0], p.rule)
+            .child(exit_focus)
+            .child(
+                text(title.clone())
+                    .key("reader-focus-title")
+                    .role("heading")
+                    .level(1)
+                    .font(design.row_title())
+                    .color(p.ink)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(focus_prev)
+            .child(
+                text(page_label.clone())
+                    .key("reader-page-position")
+                    .role("status")
+                    .label(if active.page_count == 0 {
+                        "Page position pending".to_owned()
+                    } else {
+                        format!("Page {} of {}", active.page + 1, active.page_count)
+                    })
+                    .font(design.numeric())
+                    .color(p.supporting),
+            )
+            .child(focus_next)
+            .child(
+                icon_button(
+                    &design,
+                    "reader-focus-appearance",
+                    tr("Appearance settings"),
+                    "settings",
+                    false,
+                )
+                .on_press(|s: &mut State| {
+                    s.settings_open = true;
+                    s.settings_return_focus = "reader-focus-appearance";
+                    s.open_menu = None;
+                    s.toolbar_menu = None;
+                }),
+            );
+    }
 
     let search_match_count = pdf_search_ranges(&active.page_text, &reader.search.text).len();
     let trimmed_query = reader.search.text.trim();
@@ -863,24 +1015,8 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         )
     };
 
-    let narrow_reader = viewport_w < 1040.0 || split;
-    let annotations_present = !reader.document_annotations.is_empty();
-    let annotations_visible = s.reader_annotations_visible && annotations_present;
-    let rail_has_pages = active.page_count > 1;
-    let rail_has_outline = !reader.outline.is_empty();
-    let rail_has_annotations = narrow_reader && annotations_present;
     let rail_needed = !split && (rail_has_pages || rail_has_outline || rail_has_annotations);
-    let rail_width = design
-        .reader_rail_width()
-        .min((viewport_w * 0.27).max(188.0));
-    let rail_tab = if s.reader_rail == 1 && rail_has_outline {
-        1
-    } else if s.reader_rail == 2 && rail_has_annotations {
-        2
-    } else {
-        0
-    };
-    let split_annotations = split && s.reader_rail == 2 && annotations_visible;
+    let rail_width = reader_rail_display_width(s, &design, viewport_w);
     let register_dock =
         design.preset == LayoutPreset::Register && !narrow_reader && annotations_visible;
     let show_ann_margin = if design.preset == LayoutPreset::Register {
@@ -894,6 +1030,22 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         None
     };
+    let rail_total = if rail_needed && !focus_mode {
+        rail_width + RESIZE_HANDLE_WIDTH
+    } else {
+        0.0
+    };
+    let margin_total = if show_ann_margin && !focus_mode {
+        ann_margin_w
+    } else {
+        0.0
+    };
+    let viewport_inner_w = (viewport_w - rail_total - margin_total - 32.0).max(0.0);
+    let split_pane_width = if split {
+        ((viewport_w - margin_total - 32.0 - 12.0) / 2.0).max(120.0)
+    } else {
+        0.0
+    };
 
     let base_width = PDF_DISPLAY_WIDTH;
     let primary_width = base_width * reader.primary.zoom.get();
@@ -901,18 +1053,26 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .secondary
         .as_ref()
         .map(|pane| base_width * pane.zoom.get());
-    let mut content_width = primary_width + secondary_width.unwrap_or(0.0);
-    if secondary_width.is_some() {
-        content_width += 12.0;
-    }
+    let content_width = primary_width + secondary_width.unwrap_or(0.0);
+    let continuous_scroll_offset = reader.continuous_scroll_offset.clone();
+    let continuous_scroll_source = reader.continuous_scroll_source.clone();
     let pages = {
         let mut pages = row()
             .key("reader-pages")
             .w_full()
-            .min_w(content_width.max(1.0))
             .gap(12.0)
-            .justify_center()
-            .items_start();
+            .justify_center();
+        if split {
+            pages = pages
+                .min_w((split_pane_width * 2.0 + 12.0).max(1.0))
+                .h_full()
+                .min_h(0.0)
+                .items_stretch();
+        } else {
+            pages = pages
+                .min_w(content_width.max(viewport_inner_w).max(1.0))
+                .items_start();
+        }
         if active.error.is_some() && studium_pdf::pdf_needs_password(&reader.path) {
             pages = pages.child(
                 col()
@@ -951,19 +1111,54 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                     ),
             );
         }
-        pages = pages.child(pdf_pane_view(
-            reader,
-            ReaderPane::Primary,
-            base_width,
-            accent,
-            p.ink,
-            p.supporting,
-            p.rule,
-        ));
-        if reader.secondary.is_some() {
+        if split {
+            for pane_kind in [ReaderPane::Primary, ReaderPane::Secondary] {
+                if pane_kind == ReaderPane::Secondary && reader.secondary.is_none() {
+                    continue;
+                }
+                let suffix = pane_kind.suffix();
+                let content = col()
+                    .key(format!("pdf-pane-content-{suffix}"))
+                    .min_w(split_pane_width)
+                    .items_center()
+                    .child(pdf_pane_view(
+                        reader,
+                        pane_kind,
+                        base_width,
+                        accent,
+                        p.ink,
+                        p.supporting,
+                        p.rule,
+                    ));
+                let mut slot = col()
+                    .key(format!("pdf-pane-slot-{suffix}"))
+                    .w(split_pane_width)
+                    .shrink_by(0.0)
+                    .h_full()
+                    .min_h(0.0)
+                    .min_w(0.0)
+                    .scroll_xy()
+                    .child(content);
+                if reader.scroll_mode == ReaderScrollMode::Continuous
+                    && reader.active_pane == pane_kind
+                {
+                    let offset = continuous_scroll_offset.clone();
+                    let source = continuous_scroll_source.clone();
+                    slot = slot.on_scroll_offset(move |pos: rune::ScrollPos| {
+                        offset.set(pos.offset[1]);
+                        source.set(match pos.source {
+                            rune::ScrollSource::Direct => 1.0,
+                            rune::ScrollSource::Momentum => 0.5,
+                            _ => 0.0,
+                        });
+                    });
+                }
+                pages = pages.child(slot);
+            }
+        } else {
             pages = pages.child(pdf_pane_view(
                 reader,
-                ReaderPane::Secondary,
+                ReaderPane::Primary,
                 base_width,
                 accent,
                 p.ink,
@@ -974,10 +1169,8 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         pages
     };
 
-    let continuous_scroll_offset = reader.continuous_scroll_offset.clone();
-    let continuous_scroll_source = reader.continuous_scroll_source.clone();
     let viewport_size = reader.viewport_size.clone();
-    let viewport = col()
+    let mut viewport = col()
         .key("reader-viewport")
         .w_full()
         .grow(1.0)
@@ -992,13 +1185,28 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
                     || (reader.viewport_size.get()[1] - size[1]).abs() > 0.5
                 {
                     viewport_size.set(size);
+                    refit_reader_panes(s);
                 }
             }
-        })
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .scroll_xy()
+        });
+    if !split {
+        let offset = continuous_scroll_offset.clone();
+        let source = continuous_scroll_source.clone();
+        viewport = viewport
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .scroll_xy()
+            .on_scroll_offset(move |pos: rune::ScrollPos| {
+                offset.set(pos.offset[1]);
+                source.set(match pos.source {
+                    rune::ScrollSource::Direct => 1.0,
+                    rune::ScrollSource::Momentum => 0.5,
+                    _ => 0.0,
+                });
+            });
+    }
+    let viewport = viewport
         .on_magnify(|s: &mut State, event, _| {
             let factor = (1.0 + event.delta).clamp(0.25, 4.0);
             let zoom = s
@@ -1009,14 +1217,6 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             set_active_reader_zoom(s, zoom);
             true
         })
-        .on_scroll_offset(move |pos: rune::ScrollPos| {
-            continuous_scroll_offset.set(pos.offset[1]);
-            continuous_scroll_source.set(match pos.source {
-                rune::ScrollSource::Direct => 1.0,
-                rune::ScrollSource::Momentum => 0.5,
-                _ => 0.0,
-            });
-        })
         .child(pages);
 
     let mut body = row()
@@ -1025,20 +1225,28 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .items_stretch();
-    if rail_needed {
-        body = body.child(reader_rail_panel(
-            s,
-            reader,
-            &design,
-            rail_width,
-            rail_tab,
-            rail_has_pages,
-            rail_has_outline,
-            rail_has_annotations,
-        ));
+    if rail_needed && !focus_mode {
+        body = body
+            .child(reader_rail_panel(
+                s,
+                reader,
+                &design,
+                rail_width,
+                rail_tab,
+                rail_has_pages,
+                rail_has_outline,
+                rail_has_annotations,
+            ))
+            .child(resize_handle(
+                &design,
+                "reader-rail-resize",
+                tr("Resize reading rail"),
+                ResizePane::ReaderRail,
+                rail_width,
+            ));
     }
     body = body.child(viewport);
-    if show_ann_margin {
+    if show_ann_margin && !focus_mode {
         let mut margin = col()
             .key("reader-annotations-margin")
             .w(ann_margin_w)
@@ -1089,7 +1297,7 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
         )
         .child(text(page_label).font(design.numeric()).color(p.muted));
 
-    let menu_open = s.toolbar_menu == Some("reader");
+    let menu_open = s.toolbar_menu == Some("reader") && !focus_mode;
     let mut root = col()
         .key("reader-root")
         .w_full()
@@ -1115,24 +1323,28 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             }
         })
         .child(toolbar);
-    if let Some(workspace_index) = fieldwork_workspace {
-        root = root.child(fieldwork_reader_context(s, &design, workspace_index));
+    if !focus_mode {
+        if let Some(workspace_index) = fieldwork_workspace {
+            root = root.child(fieldwork_reader_context(s, &design, workspace_index));
+        }
     }
     root = root.child(body);
-    if register_dock {
-        root = root.child(annotation_dock(s, reader, &design));
+    if !focus_mode {
+        if register_dock {
+            root = root.child(annotation_dock(s, reader, &design));
+        }
+        root = root.child(status_row);
+        if menu_open {
+            root = root.child(
+                el().key("reader-menu-scrim")
+                    .w_full()
+                    .h_full()
+                    .absolute(0.0, 0.0)
+                    .on_press(|s: &mut State| s.toolbar_menu = None),
+            );
+        }
+        root = root.child(reader_overflow_panel(s, &design).hidden(!menu_open));
     }
-    root = root.child(status_row);
-    if menu_open {
-        root = root.child(
-            el().key("reader-menu-scrim")
-                .w_full()
-                .h_full()
-                .absolute(0.0, 0.0)
-                .on_press(|s: &mut State| s.toolbar_menu = None),
-        );
-    }
-    root = root.child(reader_overflow_panel(s, &design).hidden(!menu_open));
     root
 }
 
@@ -2005,11 +2217,12 @@ pub(crate) fn reader_rail_panel(
                 })
                 .border_sides([0.0, 0.0, 0.0, if selected { 2.0 } else { 0.0 }], p.lead)
                 .hover(p.inset)
-                .on_press(move |s: &mut State| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.reader_rail = tab;
                     if tab == 2 {
                         s.reader_annotations_visible = true;
                     }
+                    tx.instant();
                 })
                 .child(icon(
                     icon_name,
@@ -4027,6 +4240,7 @@ pub(crate) fn cancel_reader_channels(s: &mut State) {
 }
 
 pub(crate) fn park_active_reader(s: &mut State) {
+    s.reader_focus_mode = false;
     persist_reader_view_state(s);
     cancel_reader_channels(s);
     if let Some(reader) = s.reader.take() {

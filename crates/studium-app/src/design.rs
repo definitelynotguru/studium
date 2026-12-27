@@ -342,7 +342,7 @@ impl Design {
     }
 
     pub(crate) fn row_height(&self) -> f32 {
-        self.preset.base_row_height().max(self.scaled(18.0) + 13.0)
+        self.preset.base_row_height() + (self.text_scale - 1.0).max(0.0) * 18.0
     }
 
     pub(crate) fn control_height(&self) -> f32 {

@@ -30,7 +30,7 @@ pub(crate) fn table_column_width(column: LibrarySortColumn, design: &Design) -> 
 
 pub(crate) fn table_columns(
     s: &State,
-    design: &Design,
+    _design: &Design,
     table_width: f32,
 ) -> Vec<LibrarySortColumn> {
     let mut columns = Vec::new();
@@ -46,9 +46,6 @@ pub(crate) fn table_columns(
             columns.push(column);
         }
     }
-    columns.retain(|column| *column != LibrarySortColumn::Title);
-    columns.insert(0, LibrarySortColumn::Title);
-    let _ = design;
     columns
 }
 
@@ -351,7 +348,7 @@ fn sort_header_button(
     column: LibrarySortColumn,
     active_column: LibrarySortColumn,
     ascending: bool,
-    is_title: bool,
+    leading_inset: bool,
 ) -> El {
     let p = design.palette;
     let active = active_column == column;
@@ -390,7 +387,7 @@ fn sort_header_button(
                 reorder_column(s, *dragged, column);
             }
         });
-    if is_title {
+    if leading_inset {
         button = button.pl(50.0);
     }
     button = button.child(
@@ -486,6 +483,138 @@ fn fieldwork_inline_brief(s: &State, item_index: usize, design: &Design, height:
                     .on_press(|s: &mut State| s.details_peek = true),
                 ),
         )
+}
+
+fn sidebar_gutter(design: &Design, key: impl Into<String>, count: usize) -> El {
+    let key = key.into();
+    row().w(34.0).justify_end().child(
+        text(count.to_string())
+            .key(key)
+            .font(design.label())
+            .color(design.palette.muted),
+    )
+}
+
+fn sidebar_menu_button(
+    design: &Design,
+    key: impl Into<String>,
+    label: impl Into<String>,
+    open: bool,
+) -> El {
+    let key = key.into();
+    let label = label.into();
+    let p = design.palette;
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 2.0, p.focus)
+        .w(24.0)
+        .h(24.0)
+        .center()
+        .radius(radius::SM)
+        .fill(if open { p.selected } else { Color::TRANSPARENT })
+        .hover(p.inset)
+        .child(icon("more", if open { p.lead } else { p.supporting }, 15.0))
+}
+
+fn sidebar_section_header(
+    design: &Design,
+    key: &'static str,
+    label: &'static str,
+    action_key: &'static str,
+    action_label: &'static str,
+    action_help: &'static str,
+    panel: SidebarPanel,
+    focus_key: &'static str,
+    current: Option<SidebarPanel>,
+) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .h(30.0)
+        .px(8.0)
+        .center_y()
+        .gap(4.0)
+        .child(
+            text(label)
+                .font(design.label())
+                .color(design.palette.muted)
+                .grow(1.0),
+        )
+        .child(
+            sidebar_menu_button(design, action_key, action_label, current == Some(panel))
+                .help(action_help)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    let open = s.sidebar_panel != Some(panel);
+                    s.sidebar_panel = open.then_some(panel);
+                    if open {
+                        s.feed_actions = None;
+                        s.tag_actions = None;
+                        tx.focus(focus_key, true);
+                    }
+                }),
+        )
+}
+
+fn collection_ancestry_label(s: &State, collection_index: usize) -> String {
+    let mut names = Vec::new();
+    let mut current = Some(collection_index);
+    let mut guard = 0usize;
+    while let Some(index) = current {
+        let Some(collection) = s.collections.get(index) else {
+            break;
+        };
+        names.push(collection.name.clone());
+        current = collection.parent_id.and_then(|parent_id| {
+            s.collections
+                .iter()
+                .position(|candidate| candidate.id == parent_id)
+        });
+        guard += 1;
+        if guard > 16 {
+            break;
+        }
+    }
+    names.reverse();
+    names.join(" / ")
+}
+
+fn library_top_level_count(s: &State) -> usize {
+    s.items
+        .iter()
+        .filter(|item| {
+            !item.deleted
+                && !matches!(
+                    item.kind,
+                    ItemKind::Attachment | ItemKind::Note | ItemKind::Annotation
+                )
+        })
+        .count()
+}
+
+pub(crate) fn library_row_has_inline_brief(
+    s: &State,
+    design: &Design,
+    row_item_index: usize,
+) -> bool {
+    design.preset == LayoutPreset::Fieldwork
+        && s.selected_feed.is_none()
+        && s.selection.is_empty()
+        && s.selected == row_item_index
+        && s.selected_workspace.is_none()
+}
+
+/// One row extent used by virtual row layout and rubber-band hit testing.
+pub(crate) fn library_row_height(s: &State, design: &Design, row: &LibraryRow) -> f32 {
+    let row_h = design.row_height();
+    if library_row_has_inline_brief(s, design, row.item_index) {
+        row_h + design.scaled(18.0) * 3.0 + 44.0
+    } else {
+        row_h
+    }
 }
 
 fn inspector_panel(
@@ -598,20 +727,19 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         rows_for_tags(&s.selected_tags)
     };
+    let library_total = library_top_level_count(s);
 
     let fieldwork = design.preset == LayoutPreset::Fieldwork;
-    let mut nav_w = if fieldwork {
-        264.0
-    } else {
-        design.nav_width(viewport_w)
-    };
-    nav_w = nav_w.min((viewport_w * 0.42).max(170.0));
-    let inspector_w = design.inspector_width(viewport_w);
-    let nav_collapsed = !fieldwork && !s.nav_open && (viewport_w - nav_w) < 560.0;
-    let effective_nav_w = if nav_collapsed { 0.0 } else { nav_w };
+    let nav_w = library_nav_width(s, &design, viewport_w);
+    let inspector_w = library_inspector_width(s, &design, viewport_w);
+    let narrow_nav = !fieldwork && (viewport_w - nav_w) < 560.0;
+    let inline_nav = !narrow_nav;
+    let effective_nav_w = if inline_nav { nav_w } else { 0.0 };
+    let nav_divider_w = if inline_nav { RESIZE_HANDLE_WIDTH } else { 0.0 };
     let can_pin_inspector = !fieldwork
         && design.preset == LayoutPreset::Marginalia
-        && (viewport_w - effective_nav_w - inspector_w) >= 560.0;
+        && (viewport_w - effective_nav_w - nav_divider_w - inspector_w - RESIZE_HANDLE_WIDTH)
+            >= 560.0;
     let duplicate_focus = if s.special_view == Some(LibrarySpecialView::Duplicates)
         && s.selected_workspace.is_none()
         && s.selected_feed.is_none()
@@ -638,12 +766,24 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             LayoutPreset::Fieldwork => s.details_peek,
         };
     let table_width = match design.preset {
-        LayoutPreset::Fieldwork => viewport_w - if show_inspector { inspector_w } else { 0.0 },
-        LayoutPreset::Register => (viewport_w - effective_nav_w).max(320.0),
-        LayoutPreset::Marginalia => {
-            (viewport_w - effective_nav_w - if show_inspector { inspector_w } else { 0.0 })
-                .max(320.0)
+        LayoutPreset::Fieldwork => {
+            viewport_w
+                - if show_inspector {
+                    inspector_w + RESIZE_HANDLE_WIDTH
+                } else {
+                    0.0
+                }
         }
+        LayoutPreset::Register => (viewport_w - effective_nav_w - nav_divider_w).max(320.0),
+        LayoutPreset::Marginalia => (viewport_w
+            - effective_nav_w
+            - nav_divider_w
+            - if show_inspector {
+                inspector_w + RESIZE_HANDLE_WIDTH
+            } else {
+                0.0
+            })
+        .max(320.0),
     };
     let columns = table_columns(s, &design, table_width);
     let hidden_sort = !columns.contains(&s.sort_column);
@@ -750,12 +890,16 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         LayoutPreset::Fieldwork => s.details_peek = !s.details_peek,
     });
 
-    let nav_button = if fieldwork || nav_collapsed {
+    let nav_button = if fieldwork || narrow_nav {
         Some(
             icon_button(
                 &design,
                 "nav-toggle",
-                tr("Open library navigation"),
+                if s.nav_open {
+                    tr("Close navigation")
+                } else {
+                    tr("Open library navigation")
+                },
                 if fieldwork { "workspace" } else { "sidebar" },
                 s.nav_open,
             )
@@ -822,6 +966,11 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(
             row()
                 .key("collection-all")
+                .role("button")
+                .label(tr("My Library"))
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
                 .w_full()
                 .h(30.0)
                 .px(8.0)
@@ -849,11 +998,11 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .color(t.text)
                         .grow(1.0),
                 )
-                .child(
-                    text(visible_rows.len().to_string())
-                        .font(design.label())
-                        .color(t.text_secondary),
-                ),
+                .child(sidebar_gutter(
+                    &design,
+                    "collection-all-count",
+                    library_total,
+                )),
         )
         .child(
             row()
@@ -884,11 +1033,11 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .color(t.text)
                         .grow(1.0),
                 )
-                .child(
-                    text(unfiled_item_ids(&s.items, &s.collections).len().to_string())
-                        .font(design.label())
-                        .color(t.text_secondary),
-                ),
+                .child(sidebar_gutter(
+                    &design,
+                    "collection-unfiled-count",
+                    unfiled_item_ids(&s.items, &s.collections).len(),
+                )),
         )
         .child(
             row()
@@ -919,11 +1068,11 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .color(t.text)
                         .grow(1.0),
                 )
-                .child(
-                    text(duplicate_item_ids(&s.items).len().to_string())
-                        .font(design.label())
-                        .color(t.text_secondary),
-                ),
+                .child(sidebar_gutter(
+                    &design,
+                    "collection-duplicates-count",
+                    duplicate_item_ids(&s.items).len(),
+                )),
         )
         .child(
             row()
@@ -954,27 +1103,25 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .color(t.text)
                         .grow(1.0),
                 )
-                .child(
-                    text(
-                        s.items
-                            .iter()
-                            .filter(|item| item.deleted)
-                            .count()
-                            .to_string(),
-                    )
-                    .font(design.label())
-                    .color(t.text_secondary),
-                ),
+                .child(sidebar_gutter(
+                    &design,
+                    "collection-trash-count",
+                    s.items.iter().filter(|item| item.deleted).count(),
+                )),
         );
-    collections = collections
-        .child(
-            text(tr("Workspaces"))
-                .font(design.label())
-                .color(t.text_secondary)
-                .px(8.0)
-                .py(6.0),
-        )
-        .child(
+    collections = collections.child(sidebar_section_header(
+        &design,
+        "workspace-header",
+        tr("Workspaces"),
+        "workspace-actions",
+        tr("Workspace actions"),
+        tr("New workspace"),
+        SidebarPanel::WorkspaceCreate,
+        "workspace-new-name",
+        s.sidebar_panel,
+    ));
+    if s.sidebar_panel == Some(SidebarPanel::WorkspaceCreate) {
+        collections = collections.child(
             row()
                 .key("workspace-create-row")
                 .w_full()
@@ -1012,6 +1159,7 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .on_press(|s: &mut State| create_workspace_from_editor(s)),
                 ),
         );
+    }
     for (workspace_index, workspace) in s.workspaces.iter().enumerate() {
         let selected = s.selected_workspace == Some(workspace_index);
         collections = collections.child(
@@ -1019,6 +1167,9 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 .key(format!("workspace-{workspace_index}"))
                 .role("button")
                 .label(workspace.name.clone())
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
                 .w_full()
                 .h(30.0)
                 .px(8.0)
@@ -1046,95 +1197,101 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .grow(1.0)
                         .truncate(),
                 )
-                .child(
-                    text(workspace.reading_queue.len().to_string())
-                        .font(design.label())
-                        .color(t.text_secondary),
-                ),
+                .child(sidebar_gutter(
+                    &design,
+                    format!("workspace-count-{workspace_index}"),
+                    workspace.reading_queue.len(),
+                )),
         );
     }
 
-    collections = collections
-        .child(
-            text(tr("Collections"))
-                .font(design.label())
-                .color(t.text_secondary)
-                .px(8.0)
-                .py(6.0),
-        )
-        .child(
-            row()
-                .key("collection-create-row")
-                .w_full()
-                .h(30.0)
-                .px(4.0)
-                .gap(4.0)
-                .center_y()
-                .child(
-                    text_input(&s.collection_name, design.body())
-                        .key("collection-new-name")
-                        .label(tr("New collection"))
-                        .placeholder(tr("New collection"), t.text_secondary)
-                        .color(t.text)
-                        .w((nav_w - 66.0).max(84.0))
-                        .h(26.0)
-                        .px(6.0)
-                        .radius(radius::SM)
-                        .fill(t.card)
-                        .border(1.0, t.card_border)
-                        .single_line()
-                        .on_edit(|s: &mut State| &mut s.collection_name)
-                        .on_submit(|s: &mut State, _| create_collection_from_editor(s)),
-                )
-                .child(
-                    row()
-                        .key("collection-create")
-                        .role("button")
-                        .label(tr("Create collection"))
-                        .h(24.0)
-                        .px(6.0)
-                        .center()
-                        .radius(radius::SM)
-                        .fill(t.control_off)
-                        .child(text(tr("New")).font(design.label()).color(t.text))
-                        .on_press(|s: &mut State| create_collection_from_editor(s)),
-                ),
-        )
-        .child(
-            row()
-                .key("collection-manage-row")
-                .w_full()
-                .h(28.0)
-                .px(4.0)
-                .gap(4.0)
-                .center_y()
-                .child(
-                    row()
-                        .key("collection-rename")
-                        .role("button")
-                        .label(tr("Rename selected collection"))
-                        .h(24.0)
-                        .px(7.0)
-                        .center()
-                        .radius(radius::SM)
-                        .fill(t.control_off)
-                        .child(text(tr("Rename")).font(design.label()).color(t.text))
-                        .on_press(|s: &mut State| rename_selected_collection(s)),
-                )
-                .child(
-                    row()
-                        .key("collection-delete")
-                        .role("button")
-                        .label(tr("Delete selected collection"))
-                        .h(24.0)
-                        .px(7.0)
-                        .center()
-                        .radius(radius::SM)
-                        .fill(t.control_off)
-                        .child(text(tr("Delete")).font(design.label()).color(t.text))
-                        .on_press(|s: &mut State| delete_selected_collection(s)),
-                ),
-        );
+    collections = collections.child(sidebar_section_header(
+        &design,
+        "collection-header",
+        tr("Collections"),
+        "collection-actions",
+        tr("Collection actions"),
+        tr("New collection, rename or delete"),
+        SidebarPanel::CollectionActions,
+        "collection-new-name",
+        s.sidebar_panel,
+    ));
+    if s.sidebar_panel == Some(SidebarPanel::CollectionActions) {
+        collections = collections
+            .child(
+                row()
+                    .key("collection-create-row")
+                    .w_full()
+                    .h(30.0)
+                    .px(4.0)
+                    .gap(4.0)
+                    .center_y()
+                    .child(
+                        text_input(&s.collection_name, design.body())
+                            .key("collection-new-name")
+                            .label(tr("New collection"))
+                            .placeholder(tr("New collection"), t.text_secondary)
+                            .color(t.text)
+                            .w((nav_w - 66.0).max(84.0))
+                            .h(26.0)
+                            .px(6.0)
+                            .radius(radius::SM)
+                            .fill(t.card)
+                            .border(1.0, t.card_border)
+                            .single_line()
+                            .on_edit(|s: &mut State| &mut s.collection_name)
+                            .on_submit(|s: &mut State, _| create_collection_from_editor(s)),
+                    )
+                    .child(
+                        row()
+                            .key("collection-create")
+                            .role("button")
+                            .label(tr("Create collection"))
+                            .h(24.0)
+                            .px(6.0)
+                            .center()
+                            .radius(radius::SM)
+                            .fill(t.control_off)
+                            .child(text(tr("New")).font(design.label()).color(t.text))
+                            .on_press(|s: &mut State| create_collection_from_editor(s)),
+                    ),
+            )
+            .child(
+                row()
+                    .key("collection-manage-row")
+                    .w_full()
+                    .h(28.0)
+                    .px(4.0)
+                    .gap(4.0)
+                    .center_y()
+                    .child(
+                        row()
+                            .key("collection-rename")
+                            .role("button")
+                            .label(tr("Rename selected collection"))
+                            .h(24.0)
+                            .px(7.0)
+                            .center()
+                            .radius(radius::SM)
+                            .fill(t.control_off)
+                            .child(text(tr("Rename")).font(design.label()).color(t.text))
+                            .on_press(|s: &mut State| rename_selected_collection(s)),
+                    )
+                    .child(
+                        row()
+                            .key("collection-delete")
+                            .role("button")
+                            .label(tr("Delete selected collection"))
+                            .h(24.0)
+                            .px(7.0)
+                            .center()
+                            .radius(radius::SM)
+                            .fill(t.control_off)
+                            .child(text(tr("Delete")).font(design.label()).color(t.text))
+                            .on_press(|s: &mut State| delete_selected_collection(s)),
+                    ),
+            );
+    }
     for (collection_index, collection) in s.collections.iter().enumerate() {
         let selected = s.selected_collection == Some(collection_index);
         let mut depth = 0usize;
@@ -1150,11 +1307,16 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 break;
             }
         }
+        let ancestry = collection_ancestry_label(s, collection_index);
         collections = collections.child(
             row()
                 .key(format!("collection-{collection_index}"))
                 .role("button")
-                .label(collection.name.clone())
+                .label(ancestry.clone())
+                .help(ancestry.clone())
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
                 .w_full()
                 .h(28.0)
                 .px((8.0 + depth as f32 * 14.0).min(72.0))
@@ -1202,24 +1364,29 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .font(design.body())
                         .color(if selected { t.text } else { t.text_secondary })
                         .grow(1.0)
-                        .truncate(),
+                        .truncate()
+                        .help_when_truncated(ancestry),
                 )
-                .child(
-                    text(collection.item_ids.len().to_string())
-                        .font(design.label())
-                        .color(t.text_secondary),
-                ),
+                .child(sidebar_gutter(
+                    &design,
+                    format!("collection-count-{collection_index}"),
+                    collection.item_ids.len(),
+                )),
         );
     }
-    collections = collections
-        .child(
-            text(tr("Saved searches"))
-                .font(design.label())
-                .color(t.text_secondary)
-                .px(8.0)
-                .py(6.0),
-        )
-        .child(
+    collections = collections.child(sidebar_section_header(
+        &design,
+        "saved-search-header",
+        tr("Saved searches"),
+        "saved-search-actions",
+        tr("Saved search actions"),
+        tr("Save a search or delete the selected one"),
+        SidebarPanel::SavedSearchActions,
+        "saved-search-new-name",
+        s.sidebar_panel,
+    ));
+    if s.sidebar_panel == Some(SidebarPanel::SavedSearchActions) {
+        collections = collections.child(
             row()
                 .key("saved-search-create-row")
                 .w_full()
@@ -1257,6 +1424,7 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .on_press(|s: &mut State| save_current_filter_as_search(s)),
                 ),
         );
+    }
     for (search_index, search) in s.saved_searches.iter().enumerate() {
         let selected = s.selected_saved_search == Some(search_index);
         collections = collections.child(
@@ -1264,6 +1432,9 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 .key(format!("saved-search-{search_index}"))
                 .role("button")
                 .label(search.name.clone())
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
                 .w_full()
                 .h(28.0)
                 .px(8.0)
@@ -1299,6 +1470,16 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     s.special_view = None;
                     s.selected = 0;
                 })
+                .on_secondary_press(move |s: &mut State, _, _| {
+                    s.selected_saved_search = Some(search_index);
+                    s.selected_feed = None;
+                    s.selected_collection = None;
+                    s.selected_workspace = None;
+                    s.special_view = None;
+                    s.feed_actions = None;
+                    s.tag_actions = None;
+                    s.sidebar_panel = Some(SidebarPanel::SavedSearchActions);
+                })
                 .child(
                     text(search.name.clone())
                         .font(design.body())
@@ -1306,43 +1487,49 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .grow(1.0)
                         .truncate(),
                 )
+                .child(sidebar_gutter(
+                    &design,
+                    format!("saved-search-count-{search_index}"),
+                    search.query.clauses.len(),
+                )),
+        );
+    }
+    if s.sidebar_panel == Some(SidebarPanel::SavedSearchActions) {
+        collections = collections.child(
+            row()
+                .key("saved-search-manage-row")
+                .w_full()
+                .h(26.0)
+                .px(4.0)
+                .center_y()
                 .child(
-                    text(search.query.clauses.len().to_string())
-                        .font(design.label())
-                        .color(t.text_secondary),
+                    row()
+                        .key("saved-search-delete")
+                        .role("button")
+                        .label(tr("Delete selected saved search"))
+                        .h(23.0)
+                        .px(7.0)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(t.control_off)
+                        .child(text(tr("Delete search")).font(design.label()).color(t.text))
+                        .on_press(|s: &mut State| delete_selected_saved_search(s)),
                 ),
         );
     }
-    collections = collections.child(
-        row()
-            .key("saved-search-manage-row")
-            .w_full()
-            .h(26.0)
-            .px(4.0)
-            .center_y()
-            .child(
-                row()
-                    .key("saved-search-delete")
-                    .role("button")
-                    .label(tr("Delete selected saved search"))
-                    .h(23.0)
-                    .px(7.0)
-                    .center()
-                    .radius(radius::SM)
-                    .fill(t.control_off)
-                    .child(text(tr("Delete search")).font(design.label()).color(t.text))
-                    .on_press(|s: &mut State| delete_selected_saved_search(s)),
-            ),
-    );
-    collections = collections
-        .child(
-            text(tr("Feeds"))
-                .font(design.label())
-                .color(t.text_secondary)
-                .px(8.0)
-                .py(6.0),
-        )
-        .child(
+    collections = collections.child(sidebar_section_header(
+        &design,
+        "feed-header",
+        tr("Feeds"),
+        "feed-actions",
+        tr("Feed actions"),
+        tr("Subscribe to a feed"),
+        SidebarPanel::FeedSubscribe,
+        "feed-url-input",
+        s.sidebar_panel,
+    ));
+    if s.sidebar_panel == Some(SidebarPanel::FeedSubscribe) {
+        collections = collections.child(
             row()
                 .key("feed-subscribe-row")
                 .w_full()
@@ -1380,6 +1567,7 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .on_press(|s: &mut State| subscribe_to_feed(s)),
                 ),
         );
+    }
     for (feed_index, feed) in s.feeds.iter().enumerate() {
         let selected = s.selected_feed == Some(feed_index);
         let unread = s.feed_entries.iter().filter(|entry| !entry.read).count();
@@ -1388,14 +1576,19 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             s.feed_unread_counts.get(&feed.id).copied().unwrap_or(0)
         };
+        let feed_actions_open = s.feed_actions == Some(feed_index);
         collections = collections.child(
             row()
                 .key(format!("feed-{feed_index}"))
                 .role("button")
                 .label(feed.title.clone())
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, p.focus)
                 .w_full()
                 .h(28.0)
                 .px(8.0)
+                .gap(4.0)
                 .radius(radius::SM)
                 .center_y()
                 .fill(if selected {
@@ -1403,7 +1596,10 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 } else {
                     Color::TRANSPARENT
                 })
-                .on_press(move |s: &mut State| select_feed(s, feed_index))
+                .on_press(move |s: &mut State| {
+                    s.feed_actions = None;
+                    select_feed(s, feed_index);
+                })
                 .on_secondary_press(move |s: &mut State, _, _| refresh_feed(s, feed_index))
                 .child(
                     text(feed.title.clone())
@@ -1412,25 +1608,72 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                         .grow(1.0)
                         .truncate(),
                 )
+                .child(if unread > 0 {
+                    sidebar_gutter(&design, format!("feed-unread-{feed_index}"), unread)
+                } else {
+                    row().w(34.0)
+                })
                 .child(
-                    text(if unread > 0 {
-                        unread.to_string()
-                    } else {
-                        String::new()
-                    })
-                    .font(design.label())
-                    .color(t.text_secondary),
-                )
-                .child(
-                    text("x")
-                        .font(design.label())
-                        .color(t.text_secondary)
-                        .key(format!("feed-delete-{feed_index}"))
-                        .role("button")
-                        .label(format!("Unsubscribe from {}", feed.title))
-                        .on_press(move |s: &mut State| unsubscribe_feed(s, feed_index)),
+                    sidebar_menu_button(
+                        &design,
+                        format!("feed-row-actions-{feed_index}"),
+                        format!("Feed actions for {}", feed.title),
+                        feed_actions_open,
+                    )
+                    .on_press(move |s: &mut State| {
+                        if s.feed_actions == Some(feed_index) {
+                            s.feed_actions = None;
+                        } else {
+                            s.feed_actions = Some(feed_index);
+                            s.tag_actions = None;
+                            s.sidebar_panel = None;
+                        }
+                    }),
                 ),
         );
+        if feed_actions_open {
+            collections = collections.child(
+                row()
+                    .key(format!("feed-action-row-{feed_index}"))
+                    .w_full()
+                    .h(26.0)
+                    .px(8.0)
+                    .gap(4.0)
+                    .center_y()
+                    .child(
+                        row()
+                            .key(format!("feed-refresh-{feed_index}"))
+                            .role("button")
+                            .label(format!("Refresh feed {}", feed.title))
+                            .h(22.0)
+                            .px(6.0)
+                            .center()
+                            .radius(radius::SM)
+                            .fill(t.control_off)
+                            .child(text(tr("Refresh")).font(design.label()).color(t.text))
+                            .on_press(move |s: &mut State| {
+                                s.feed_actions = None;
+                                refresh_feed(s, feed_index)
+                            }),
+                    )
+                    .child(
+                        row()
+                            .key(format!("feed-delete-{feed_index}"))
+                            .role("button")
+                            .label(format!("Unsubscribe from {}", feed.title))
+                            .h(22.0)
+                            .px(6.0)
+                            .center()
+                            .radius(radius::SM)
+                            .fill(t.control_off)
+                            .child(text(tr("Unsubscribe")).font(design.label()).color(t.text))
+                            .on_press(move |s: &mut State| {
+                                s.feed_actions = None;
+                                unsubscribe_feed(s, feed_index)
+                            }),
+                    ),
+            );
+        }
     }
     let mut plugin_sections_col = col().key("plugin-sections").w_full().px(4.0).gap(3.0);
     for (plugin_index, manifest) in s.plugins.iter().enumerate() {
@@ -1539,15 +1782,19 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
 
-    collections = collections
-        .child(
-            text(tr("Sync"))
-                .font(design.label())
-                .color(t.text_secondary)
-                .px(8.0)
-                .py(6.0),
-        )
-        .child(
+    collections = collections.child(sidebar_section_header(
+        &design,
+        "sync-header",
+        tr("Sync"),
+        "sync-actions",
+        tr("Sync settings"),
+        tr("Offline and sync configuration"),
+        SidebarPanel::SyncSettings,
+        "sync-server-input",
+        s.sidebar_panel,
+    ));
+    if s.sidebar_panel == Some(SidebarPanel::SyncSettings) {
+        collections = collections.child(
             col()
                 .key("sync-settings")
                 .w_full()
@@ -1618,10 +1865,10 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                             .color(t.text),
                         )
                         .on_press(|s: &mut State| request_sync(s)),
-                )
-                .child(conflict_col),
-        )
-        .child(plugin_sections_col);
+                ),
+        );
+    }
+    collections = collections.child(conflict_col).child(plugin_sections_col);
     let mut tag_counts: BTreeMap<String, usize> = BTreeMap::new();
     for row in &unfiltered_rows {
         let Some(item) = s.items.get(row.item_index) else {
@@ -1677,6 +1924,7 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     }),
             ),
     );
+    let mut open_tag_actions_key: Option<String> = None;
     for (tag_index, (tag, count)) in tag_counts.iter().enumerate() {
         let selected = s.selected_tags.contains(tag);
         let tag_value = tag.clone();
@@ -1733,13 +1981,21 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             );
             continue;
         }
+        let tag_actions_open = s.tag_actions.as_deref() == Some(tag.as_str());
+        let tag_action_ref = tag.clone();
+        let action_tag_rename = tag.clone();
+        let action_tag_delete = tag.clone();
         let mut tag_row = row()
             .key(format!("tag-filter-{tag_index}"))
             .role("button")
             .label(format!("Filter by tag {tag}"))
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 2.0, p.focus)
             .w_full()
             .h(26.0)
             .px(8.0)
+            .gap(3.0)
             .radius(radius::SM)
             .center_y()
             .fill(if selected {
@@ -1754,6 +2010,7 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 s.selected = 0;
             })
             .on_secondary_press(move |s: &mut State, press, _| {
+                s.tag_actions = None;
                 s.tag_menu = Some(TagMenu {
                     tag: menu_tag.clone(),
                     x: press.x,
@@ -1806,12 +2063,96 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                             ),
                         ),
                 )
+                .child(sidebar_gutter(
+                    &design,
+                    format!("tag-count-{tag_index}"),
+                    *count,
+                ))
                 .child(
-                    text(count.to_string())
-                        .font(design.label())
-                        .color(t.text_secondary),
+                    sidebar_menu_button(
+                        &design,
+                        format!("tag-actions-{tag_index}"),
+                        format!("Tag actions for {tag}"),
+                        tag_actions_open,
+                    )
+                    .on_press(move |s: &mut State| {
+                        if s.tag_actions.as_deref() == Some(tag_action_ref.as_str()) {
+                            s.tag_actions = None;
+                        } else {
+                            s.tag_actions = Some(tag_action_ref.clone());
+                            s.feed_actions = None;
+                            s.sidebar_panel = None;
+                        }
+                    }),
                 ),
         );
+        if tag_actions_open {
+            open_tag_actions_key = Some(format!("tag-actions-{tag_index}"));
+            collections = collections.child(
+                row()
+                    .key(format!("tag-action-row-{tag_index}"))
+                    .w_full()
+                    .h(24.0)
+                    .px(8.0)
+                    .gap(4.0)
+                    .center_y()
+                    .child(
+                        row()
+                            .key(format!("tag-action-rename-{tag_index}"))
+                            .role("button")
+                            .label(format!("Rename tag {tag}"))
+                            .h(22.0)
+                            .px(6.0)
+                            .center()
+                            .radius(radius::SM)
+                            .fill(t.control_off)
+                            .child(text(tr("Rename")).font(design.label()).color(t.text))
+                            .on_press(move |s: &mut State| {
+                                s.tag_actions = None;
+                                s.tag_renaming = Some((
+                                    action_tag_rename.clone(),
+                                    TextEdit::new(action_tag_rename.clone()),
+                                ));
+                            }),
+                    )
+                    .child(
+                        row()
+                            .key(format!("tag-action-delete-{tag_index}"))
+                            .role("button")
+                            .label(format!("Delete tag {tag}"))
+                            .h(22.0)
+                            .px(6.0)
+                            .center()
+                            .radius(radius::SM)
+                            .fill(t.control_off)
+                            .child(text(tr("Delete")).font(design.label()).color(t.text))
+                            .on_press(move |s: &mut State| {
+                                s.tag_actions = None;
+                                delete_tag_globally(s, &action_tag_delete);
+                            }),
+                    ),
+            );
+        }
+    }
+
+    let disclosure_focus = match s.sidebar_panel {
+        Some(SidebarPanel::WorkspaceCreate) => Some("workspace-actions".to_owned()),
+        Some(SidebarPanel::CollectionActions) => Some("collection-actions".to_owned()),
+        Some(SidebarPanel::SavedSearchActions) => Some("saved-search-actions".to_owned()),
+        Some(SidebarPanel::FeedSubscribe) => Some("feed-actions".to_owned()),
+        Some(SidebarPanel::SyncSettings) => Some("sync-actions".to_owned()),
+        None => match s.feed_actions {
+            Some(feed_index) => Some(format!("feed-row-actions-{feed_index}")),
+            None => open_tag_actions_key,
+        },
+    };
+    if let Some(focus_key) = disclosure_focus {
+        collections = collections.on_escape(move |s: &mut State, tx: &mut Tx| {
+            s.sidebar_panel = None;
+            s.feed_actions = None;
+            s.tag_actions = None;
+            tx.focus(focus_key.clone(), true);
+        });
     }
 
     let header_h = (design.scaled(16.0) + 12.0).max(28.0);
@@ -1827,7 +2168,7 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .on_secondary_press(|s: &mut State, _, _| {
             s.column_picker_open = !s.column_picker_open;
         });
-    for column in &columns {
+    for (column_index, column) in columns.iter().enumerate() {
         header = header.child(sort_header_button(
             &design,
             match column {
@@ -1844,7 +2185,7 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             *column,
             s.sort_column,
             s.sort_ascending,
-            *column == LibrarySortColumn::Title,
+            column_index == 0,
         ));
     }
 
@@ -1867,11 +2208,7 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             move |s: &State, row_index| {
                 let row = build_rows[row_index].clone();
                 let row_el = library_row_view(s, &row, row_index, &design, &build_columns, row_h);
-                let active = s.selection.is_empty()
-                    && s.selected == row.item_index
-                    && s.selected_workspace.is_none()
-                    && s.selected_feed.is_none();
-                if inline_brief && active {
+                if inline_brief && library_row_has_inline_brief(s, &design, row.item_index) {
                     col()
                         .w_full()
                         .child(row_el.h(row_h))
@@ -1884,12 +2221,7 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         if inline_brief {
             virtual_rows = virtual_rows
                 .virtual_row_heights(move |s: &State, row_index| {
-                    let row = &height_rows[row_index];
-                    let active = s.selection.is_empty()
-                        && s.selected == row.item_index
-                        && s.selected_workspace.is_none()
-                        && s.selected_feed.is_none();
-                    Some(if active { row_h + brief_h } else { row_h })
+                    Some(library_row_height(s, &design, &height_rows[row_index]))
                 })
                 .virtual_row_heights_version((
                     s.selected,
@@ -1959,7 +2291,7 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                             band[3] = drag.y;
                         }
                         if let Some(band) = s.rubber_band {
-                            let ids = rubber_band_item_ids(s, band[1], band[3]);
+                            let ids = rubber_band_item_ids(s, &design, band[1], band[3]);
                             if !ids.is_empty() {
                                 s.selection = ids;
                             }
@@ -1968,11 +2300,11 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     Phase::Up => {
                         if let Some(band) = s.rubber_band.take() {
                             if !drag.cancelled() {
-                                let ids = rubber_band_item_ids(s, band[1], band[3]);
+                                let ids = rubber_band_item_ids(s, &design, band[1], band[3]);
                                 s.selection = ids.clone();
                                 let count = ids.len();
                                 if count > 1 {
-                                    s.status = format!("Selected {count} items");
+                                    s.status = selected_items(count);
                                 }
                             }
                         }
@@ -2134,10 +2466,21 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     .grow(1.0)
                     .min_h(0.0)
                     .fill(p.ground);
-                if !nav_collapsed {
-                    row_content = row_content.child(collections.clone());
+                if inline_nav {
+                    row_content = row_content.child(collections.clone()).child(resize_handle(
+                        &design,
+                        "nav-resize",
+                        tr("Resize navigation"),
+                        ResizePane::Nav,
+                        nav_w,
+                    ));
                 }
-                row_content.child(workspace_el)
+                row_content = row_content.child(workspace_el);
+                if narrow_nav && s.nav_open {
+                    row_content =
+                        row_content.child(nav_drawer(&design, nav_w, collections.clone(), false));
+                }
+                row_content
             }
         }
     } else if design.preset == LayoutPreset::Register {
@@ -2147,8 +2490,14 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             .grow(1.0)
             .min_h(0.0)
             .fill(p.ground);
-        if !nav_collapsed {
-            row_content = row_content.child(collections.clone());
+        if inline_nav {
+            row_content = row_content.child(collections.clone()).child(resize_handle(
+                &design,
+                "nav-resize",
+                tr("Resize navigation"),
+                ResizePane::Nav,
+                nav_w,
+            ));
         }
         let mut main_col = col()
             .grow(1.0)
@@ -2165,10 +2514,14 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                     .min_h(0.0)
                     .fill(p.quiet)
                     .border_sides([0.0, 2.0, 0.0, 0.0], p.strong_rule)
-                    .child(inspector.w_full().h_full()),
+                    .child(inspector.h_full()),
             );
         }
-        row_content.child(main_col)
+        row_content = row_content.child(main_col);
+        if narrow_nav && s.nav_open {
+            row_content = row_content.child(nav_drawer(&design, nav_w, collections.clone(), false));
+        }
+        row_content
     } else if design.preset == LayoutPreset::Fieldwork {
         let band = fieldwork_context_band(s, &design, &scope_name, question_text.as_deref());
         let mut row_content = row()
@@ -2179,7 +2532,15 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             .fill(p.ground)
             .child(center.grow(1.0).min_h(0.0));
         if show_inspector {
-            row_content = row_content.child(inspector);
+            row_content = row_content
+                .child(resize_handle(
+                    &design,
+                    "inspector-resize",
+                    tr("Resize details"),
+                    ResizePane::Inspector,
+                    inspector_w,
+                ))
+                .child(inspector);
         }
         let mut col_content = col()
             .key("fieldwork-column")
@@ -2199,12 +2560,29 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
             .grow(1.0)
             .min_h(0.0)
             .fill(p.ground);
-        if !nav_collapsed {
-            row_content = row_content.child(collections.clone());
+        if inline_nav {
+            row_content = row_content.child(collections.clone()).child(resize_handle(
+                &design,
+                "nav-resize",
+                tr("Resize navigation"),
+                ResizePane::Nav,
+                nav_w,
+            ));
         }
         row_content = row_content.child(center);
         if show_inspector {
-            row_content = row_content.child(inspector);
+            row_content = row_content
+                .child(resize_handle(
+                    &design,
+                    "inspector-resize",
+                    tr("Resize details"),
+                    ResizePane::Inspector,
+                    inspector_w,
+                ))
+                .child(inspector);
+        }
+        if narrow_nav && s.nav_open {
+            row_content = row_content.child(nav_drawer(&design, nav_w, collections.clone(), false));
         }
         row_content
     };
@@ -2225,14 +2603,14 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
                 .color(p.ink),
         )
         .child(
-            text(format!("{} items", row_count))
+            text(format!("{} {}", count_items(row_count), tr("in view")))
                 .key("result-count")
                 .font(design.numeric())
                 .color(p.supporting),
         );
     if !s.selection.is_empty() {
         status_row = status_row.child(
-            text(format!("{} selected", s.selection.len()))
+            text(format!("{} {}", s.selection.len(), tr("selected")))
                 .key("selection-count")
                 .font(design.numeric())
                 .color(p.lead),
@@ -2291,7 +2669,7 @@ pub(crate) fn library_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(collection_context_menu_overlay(s, &design))
         .child(tag_context_menu_overlay(s, &design))
         .child(column_picker_overlay(s, &design));
-    if s.toolbar_menu.is_some() {
+    if matches!(s.toolbar_menu, Some("add" | "more")) {
         root = root.child(
             el().key("toolbar-menu-scrim")
                 .w_full()
@@ -2360,20 +2738,28 @@ pub(crate) fn reader_pane_viewport(reader: &ReaderState, viewport: [f32; 2]) -> 
     (width.max(50.0), height.max(50.0))
 }
 
-pub(crate) fn reader_fit_zoom(reader: &ReaderState, fit_page: bool) -> Option<f32> {
+pub(crate) fn reader_pane_fit_zoom_for(
+    reader: &ReaderState,
+    pane_kind: ReaderPane,
+    fit_page: bool,
+) -> Option<f32> {
     let viewport = reader.viewport_size.get();
     if viewport[0] < 1.0 || viewport[1] < 1.0 {
         return None;
     }
     let (pane_width, pane_height) = reader_pane_viewport(reader, viewport);
     let base_width = PDF_DISPLAY_WIDTH;
-    let active = reader.active();
+    let pane = reader.pane(pane_kind);
     if fit_page {
-        let base_height = base_width * active.page_height / active.page_width.max(1.0);
+        let base_height = base_width * pane.page_height / pane.page_width.max(1.0);
         Some(pane_height / base_height.max(1.0))
     } else {
         Some(pane_width / base_width)
     }
+}
+
+pub(crate) fn reader_fit_zoom(reader: &ReaderState, fit_page: bool) -> Option<f32> {
+    reader_pane_fit_zoom_for(reader, reader.active_pane, fit_page)
 }
 
 pub(crate) fn apply_reader_fit(s: &mut State, fit_page: bool) {
@@ -2385,7 +2771,7 @@ pub(crate) fn apply_reader_fit(s: &mut State, fit_page: bool) {
         s.status = "Open a document before fitting the view".to_owned();
         return;
     };
-    set_active_reader_zoom(s, zoom);
+    set_reader_zoom_with_min(s, zoom, 0.25);
     if let Some(reader) = s.reader.as_mut() {
         reader.active_mut().fit_mode = Some(fit_page);
     }

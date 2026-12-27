@@ -3323,6 +3323,7 @@ pub(crate) fn create_workspace_from_editor(s: &mut State) {
         .position(|workspace| workspace.name == name);
     s.selected_collection = None;
     s.workspace_name = TextEdit::default();
+    s.sidebar_panel = None;
     s.sync_workspace_editors();
     s.status = format!("Created workspace {name}");
 }

@@ -442,7 +442,7 @@ pub(crate) fn settings_overlay(s: &State, cx: &Cx<State>) -> El {
                 .child(section_heading(&design, tr("Appearance")))
                 .child(theme_group),
         );
-    if let Some(message) = &s.settings_save_error {
+    if let Some(message) = s.preference_save_error() {
         body = body.child(
             text(message.clone())
                 .key("appearance-save-error")
@@ -469,7 +469,7 @@ pub(crate) fn settings_overlay(s: &State, cx: &Cx<State>) -> El {
         .shadow(12.0, 24.0, p.shadow)
         .modal(true, |s: &mut State| s.settings_open = false)
         .on_escape(|s: &mut State, _| s.settings_open = false)
-        .focus_return("appearance-open")
+        .focus_return(s.settings_return_focus)
         .child(
             row()
                 .w_full()
