@@ -288,6 +288,13 @@ fn object_dict(object: &Object) -> Option<&Dictionary> {
     }
 }
 
+fn resolved_array(document: &Document, object: &Object) -> Option<Vec<Object>> {
+    match resolve_object(document, object) {
+        Object::Array(array) => Some(array),
+        _ => None,
+    }
+}
+
 fn field_tree_has_signature(document: &Document, fields: &[Object], depth: u32) -> bool {
     if depth > 32 {
         return false;
@@ -304,13 +311,52 @@ fn field_tree_has_signature(document: &Document, fields: &[Object], depth: u32) 
         {
             return true;
         }
-        if let Ok(kids) = dict.get(b"Kids").and_then(Object::as_array) {
-            if field_tree_has_signature(document, kids, depth + 1) {
-                return true;
+        if let Ok(kids) = dict.get(b"Kids") {
+            if let Some(kids) = resolved_array(document, kids) {
+                if field_tree_has_signature(document, &kids, depth + 1) {
+                    return true;
+                }
             }
         }
     }
     false
+}
+
+fn dict_has_signature_mark(dict: &Dictionary) -> bool {
+    dict.get(b"Type")
+        .ok()
+        .and_then(|value| value.as_name().ok())
+        .is_some_and(|name| name == b"Sig" || name == b"DocTimeStamp")
+        || dict
+            .get(b"FT")
+            .ok()
+            .and_then(|value| value.as_name().ok())
+            .is_some_and(|name| name == b"Sig")
+}
+
+fn object_has_signature_mark(object: &Object, depth: u32) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    match object {
+        Object::Dictionary(dict) => {
+            dict_has_signature_mark(dict)
+                || dict
+                    .iter()
+                    .any(|(_, value)| object_has_signature_mark(value, depth + 1))
+        }
+        Object::Stream(stream) => {
+            dict_has_signature_mark(&stream.dict)
+                || stream
+                    .dict
+                    .iter()
+                    .any(|(_, value)| object_has_signature_mark(value, depth + 1))
+        }
+        Object::Array(items) => items
+            .iter()
+            .any(|item| object_has_signature_mark(item, depth + 1)),
+        _ => false,
+    }
 }
 
 fn detect_signed(document: &Document) -> bool {
@@ -328,31 +374,17 @@ fn detect_signed(document: &Document) -> bool {
             .ok()
             .and_then(|object| resolve_dict(document, object))
         {
-            if let Ok(fields) = form.get(b"Fields").and_then(Object::as_array) {
-                if field_tree_has_signature(document, fields, 0) {
-                    return true;
+            if let Ok(fields) = form.get(b"Fields") {
+                if let Some(fields) = resolved_array(document, fields) {
+                    if field_tree_has_signature(document, &fields, 0) {
+                        return true;
+                    }
                 }
             }
         }
     }
     for object in document.objects.values() {
-        let Some(dict) = object_dict(object) else {
-            continue;
-        };
-        if dict
-            .get(b"Type")
-            .ok()
-            .and_then(|value| value.as_name().ok())
-            .is_some_and(|name| name == b"Sig" || name == b"DocTimeStamp")
-        {
-            return true;
-        }
-        if dict
-            .get(b"FT")
-            .ok()
-            .and_then(|value| value.as_name().ok())
-            .is_some_and(|name| name == b"Sig")
-        {
+        if object_has_signature_mark(object, 0) {
             return true;
         }
     }
@@ -797,6 +829,69 @@ fn remove_names_dests(document: &mut Document) {
     }
 }
 
+fn remove_open_action(document: &mut Document) {
+    if let Ok(catalog) = document.catalog_mut() {
+        catalog.remove(b"OpenAction");
+    }
+}
+
+fn retain_open_action(document: &mut Document, kept: &HashSet<ObjectId>) {
+    let Some(action) = document
+        .catalog()
+        .ok()
+        .and_then(|catalog| catalog.get(b"OpenAction").ok().cloned())
+    else {
+        return;
+    };
+    let resolved = resolve_object(document, &action);
+    let (is_goto_action, destination_like) = match &resolved {
+        Object::Dictionary(dict) => {
+            let action_type = dict.get(b"S").ok().and_then(|value| value.as_name().ok());
+            let is_goto = action_type.is_some_and(|name| name == b"GoTo");
+            let destination_like = is_goto || (action_type.is_none() && dict.get(b"D").is_ok());
+            (is_goto, destination_like)
+        }
+        Object::Array(_) | Object::Name(_) | Object::String(_, _) => (false, true),
+        _ => return,
+    };
+    if !destination_like {
+        return;
+    }
+    let Some((array, named)) = destination_array(document, &action) else {
+        remove_open_action(document);
+        return;
+    };
+    let page_kept = destination_page_id(document, &array).is_some_and(|id| kept.contains(&id));
+    if !page_kept {
+        remove_open_action(document);
+        return;
+    }
+    if !named {
+        return;
+    }
+    if is_goto_action {
+        match &action {
+            Object::Reference(id) => {
+                if let Ok(dict) = document.get_dictionary_mut(*id) {
+                    dict.set("D", Object::Array(array));
+                }
+            }
+            _ => {
+                if let Ok(catalog) = document.catalog_mut() {
+                    let mut updated = match &resolved {
+                        Object::Dictionary(dict) => dict.clone(),
+                        _ => Dictionary::new(),
+                    };
+                    updated.set("D", Object::Array(array));
+                    catalog.set("OpenAction", Object::Dictionary(updated));
+                }
+            }
+        }
+    } else if let Ok(catalog) = document.catalog_mut() {
+        catalog.set("OpenAction", Object::Array(array));
+    }
+}
+
 fn retain_pages_in_place(
     document: &mut Document,
     order: &[u32],
@@ -831,6 +926,7 @@ fn retain_pages_in_place(
         .ok_or_else(|| PdfToolError::Parse("the PDF has no page tree".to_owned()))?;
 
     if removed_any {
+        retain_open_action(document, &kept_set);
         if let Ok(catalog) = document.catalog_mut() {
             for key in [
                 b"Outlines".as_slice(),
@@ -843,28 +939,6 @@ fn retain_pages_in_place(
             }
         }
         remove_names_dests(document);
-        if let Ok(catalog) = document.catalog() {
-            let open_action_drops =
-                catalog
-                    .get(b"OpenAction")
-                    .ok()
-                    .cloned()
-                    .is_some_and(|action| match &action {
-                        Object::Array(_) => destination_array(document, &action)
-                            .and_then(|(array, _)| destination_page_id(document, &array))
-                            .is_some_and(|page_id| !kept_set.contains(&page_id)),
-                        Object::Reference(id) => document
-                            .get_object(*id)
-                            .ok()
-                            .is_some_and(|object| object.as_array().is_ok()),
-                        _ => false,
-                    });
-            if open_action_drops {
-                if let Ok(catalog) = document.catalog_mut() {
-                    catalog.remove(b"OpenAction");
-                }
-            }
-        }
     } else if reordered {
         if let Ok(catalog) = document.catalog_mut() {
             catalog.remove(b"PageLabels");
@@ -1128,11 +1202,15 @@ fn clone_object_into(
     target: &mut Document,
     map: &mut HashMap<ObjectId, ObjectId>,
     object: &Object,
-) -> ToolResult<Object> {
+    source_pages: &HashSet<ObjectId>,
+    selected_pages: &HashSet<ObjectId>,
+) -> ToolResult<Option<Object>> {
     Ok(match object {
         Object::Reference(id) => {
             if let Some(new_id) = map.get(id) {
-                Object::Reference(*new_id)
+                Some(Object::Reference(*new_id))
+            } else if source_pages.contains(id) && !selected_pages.contains(id) {
+                None
             } else {
                 let source_object = source
                     .get_object(*id)
@@ -1142,33 +1220,68 @@ fn clone_object_into(
                     .clone();
                 let new_id = target.new_object_id();
                 map.insert(*id, new_id);
-                let cloned = clone_object_into(source, target, map, &source_object)?;
-                target.objects.insert(new_id, cloned);
-                Object::Reference(new_id)
+                match clone_object_into(
+                    source,
+                    target,
+                    map,
+                    &source_object,
+                    source_pages,
+                    selected_pages,
+                )? {
+                    Some(cloned) => {
+                        target.objects.insert(new_id, cloned);
+                        Some(Object::Reference(new_id))
+                    }
+                    None => {
+                        map.remove(id);
+                        None
+                    }
+                }
             }
         }
         Object::Array(array) => {
             let mut cloned = Vec::with_capacity(array.len());
             for item in array {
-                cloned.push(clone_object_into(source, target, map, item)?);
+                if let Some(cloned_item) =
+                    clone_object_into(source, target, map, item, source_pages, selected_pages)?
+                {
+                    cloned.push(cloned_item);
+                }
             }
-            Object::Array(cloned)
+            Some(Object::Array(cloned))
         }
         Object::Dictionary(dict) => {
             let mut cloned = Dictionary::new();
             for (key, value) in dict.iter() {
-                cloned.set(key.clone(), clone_object_into(source, target, map, value)?);
+                if key.as_slice() == b"Parent" {
+                    continue;
+                }
+                if let Some(cloned_value) =
+                    clone_object_into(source, target, map, value, source_pages, selected_pages)?
+                {
+                    cloned.set(key.clone(), cloned_value);
+                }
             }
-            Object::Dictionary(cloned)
+            Some(Object::Dictionary(cloned))
         }
         Object::Stream(stream) => {
             let mut cloned_dict = Dictionary::new();
             for (key, value) in stream.dict.iter() {
-                cloned_dict.set(key.clone(), clone_object_into(source, target, map, value)?);
+                if key.as_slice() == b"Parent" {
+                    continue;
+                }
+                if let Some(cloned_value) =
+                    clone_object_into(source, target, map, value, source_pages, selected_pages)?
+                {
+                    cloned_dict.set(key.clone(), cloned_value);
+                }
             }
-            Object::Stream(Stream::new(cloned_dict, stream.content.clone()))
+            Some(Object::Stream(Stream::new(
+                cloned_dict,
+                stream.content.clone(),
+            )))
         }
-        other => other.clone(),
+        other => Some(other.clone()),
     })
 }
 
@@ -1179,6 +1292,7 @@ fn append_source_pages(
     cancel: &Cancellation,
 ) -> ToolResult<usize> {
     let source_ids = page_ids(source);
+    let source_pages: HashSet<ObjectId> = source_ids.iter().copied().collect();
     let selected_ids: Vec<ObjectId> = order
         .iter()
         .map(|index| source_ids[*index as usize])
@@ -1206,10 +1320,11 @@ fn append_source_pages(
         page.remove(b"Parent");
         let mut cloned = Dictionary::new();
         for (key, value) in page.iter() {
-            cloned.set(
-                key.clone(),
-                clone_object_into(&prepared, target, &mut map, value)?,
-            );
+            if let Some(cloned_value) =
+                clone_object_into(&prepared, target, &mut map, value, &source_pages, &kept_set)?
+            {
+                cloned.set(key.clone(), cloned_value);
+            }
         }
         cloned.set("Type", "Page");
         target.objects.insert(new_id, Object::Dictionary(cloned));
@@ -1414,14 +1529,21 @@ pub(crate) fn append_page_content(
             _ => vec![Object::Reference(id)],
         },
         Some(Object::Array(array)) => array,
+        Some(other @ Object::Stream(_)) => vec![other],
         _ => Vec::new(),
     };
-    let stream_id = document.add_object(Object::Stream(content_stream(content)));
-    contents.push(Object::Reference(stream_id));
+    let isolate_open = document.add_object(Object::Stream(content_stream(b"q\n".to_vec())));
+    let mut overlay = b"\nQ\n".to_vec();
+    overlay.extend_from_slice(&content);
+    let stream_id = document.add_object(Object::Stream(content_stream(overlay)));
+    let mut isolated = Vec::with_capacity(contents.len() + 2);
+    isolated.push(Object::Reference(isolate_open));
+    isolated.append(&mut contents);
+    isolated.push(Object::Reference(stream_id));
     let page = document
         .get_dictionary_mut(page_id)
         .map_err(|error| PdfToolError::Parse(format!("failed to update a page ({error})")))?;
-    page.set("Contents", Object::Array(contents));
+    page.set("Contents", Object::Array(isolated));
     Ok(())
 }
 

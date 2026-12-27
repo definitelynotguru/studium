@@ -387,7 +387,7 @@ pub fn add_watermark(
         let matrix = frame.local_matrix(
             (frame.display_width / 2.0, frame.display_height / 2.0),
             (cos, -sin),
-            (sin, cos),
+            (-sin, -cos),
         );
         let font_name = insert_page_resource(&mut document, page_id, "Font", "WmFont", font_id)?;
         let gs_name = insert_page_resource(&mut document, page_id, "ExtGState", "WmGS", gs_id)?;

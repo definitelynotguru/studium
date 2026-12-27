@@ -485,6 +485,7 @@ pub(crate) struct PdfToolsState {
     result: Option<ExportResultView>,
     notice: Option<(String, String)>,
     job_counter: u64,
+    waker: Option<rune::Waker>,
 }
 
 impl PdfToolsState {
@@ -554,10 +555,12 @@ impl PdfToolsState {
             result: None,
             notice: None,
             job_counter: 0,
+            waker: None,
         }
     }
 
-    pub(crate) fn set_wakers(&self, waker: rune::Waker) {
+    pub(crate) fn set_wakers(&mut self, waker: rune::Waker) {
+        self.waker = Some(waker.clone());
         self.inspect_results.set_waker(waker.clone());
         self.merge_inspect_results.set_waker(waker.clone());
         self.preview_results.set_waker(waker.clone());
@@ -692,8 +695,12 @@ fn clean_stem(raw: &str, fallback: &str) -> String {
     if reserved {
         cleaned.insert(0, '_');
     }
-    if cleaned.chars().count() > 110 {
-        cleaned = cleaned.chars().take(110).collect::<String>();
+    if cleaned.len() > 110 {
+        let mut end = 110;
+        while end > 0 && !cleaned.is_char_boundary(end) {
+            end -= 1;
+        }
+        cleaned.truncate(end);
         cleaned = cleaned.trim_end_matches([' ', '.']).to_owned();
     }
     if cleaned.is_empty() {
@@ -904,9 +911,12 @@ pub(crate) fn close_pdf_tools(s: &mut State) {
     if let Some(running) = s.pdf_tools.running.as_ref() {
         running.cancellation.cancel();
     }
-    s.pdf_tools.overwrite_pending = None;
-    s.pdf_tools.picker_target = None;
-    s.pdf_tools.open = false;
+    let waker = s.pdf_tools.waker.clone();
+    let mut fresh = PdfToolsState::default_state();
+    if let Some(waker) = waker {
+        fresh.set_wakers(waker);
+    }
+    s.pdf_tools = fresh;
 }
 
 fn reset_source_view(s: &mut State) {
@@ -1330,13 +1340,14 @@ fn signature_drag(s: &mut State, drag: &mut Drag, _tx: &mut Tx) {
 }
 
 fn start_images_load(s: &mut State) {
-    let paths: Vec<PathBuf> = s
-        .pdf_tools
-        .images
-        .iter()
-        .filter(|entry| matches!(entry.state, ImageEntryState::Pending))
-        .map(|entry| entry.path.clone())
-        .collect();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in &s.pdf_tools.images {
+        if matches!(entry.state, ImageEntryState::Pending)
+            && !paths.iter().any(|path| same_path(path, &entry.path))
+        {
+            paths.push(entry.path.clone());
+        }
+    }
     if paths.is_empty() {
         s.pdf_tools.images_loading = false;
         return;
@@ -2238,7 +2249,7 @@ fn plan_export(s: &PdfToolsState, with_request: bool) -> ExportPlan {
                 push_warning(
                     &mut warnings,
                     tr(
-                        "Merging copies pages only. Form fields and XFA behaviour from the sources are not carried over.",
+                        "Merging copies pages only. Form fields and XFA behaviour from additional sources after the first are not carried over.",
                     ),
                 );
             }
@@ -2246,7 +2257,7 @@ fn plan_export(s: &PdfToolsState, with_request: bool) -> ExportPlan {
                 push_warning(
                     &mut warnings,
                     tr(
-                        "Merging copies pages only. Attachments and named destinations from the sources are not carried over.",
+                        "Merging copies pages only. Attachments and named destinations from additional sources after the first are not carried over.",
                     ),
                 );
             }
@@ -2733,11 +2744,58 @@ fn plan_export(s: &PdfToolsState, with_request: bool) -> ExportPlan {
     }
 }
 
+struct CommittedOutput {
+    target: PathBuf,
+    backup: Option<PathBuf>,
+}
+
+fn cleanup_staged_files(staged: &[(PathBuf, PathBuf, usize)]) {
+    for (temp, _, _) in staged {
+        let _ = std::fs::remove_file(temp);
+    }
+}
+
+fn rollback_committed(committed: &mut Vec<CommittedOutput>) {
+    while let Some(record) = committed.pop() {
+        let _ = std::fs::remove_file(&record.target);
+        if let Some(backup) = &record.backup {
+            let _ = std::fs::rename(backup, &record.target);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn sync_export_directories(prepared: &[PreparedOutput]) {
+    let mut parents: Vec<&Path> = Vec::new();
+    for output in prepared {
+        let Some(parent) = output.path.parent() else {
+            continue;
+        };
+        if parents.iter().any(|seen| *seen == parent) {
+            continue;
+        }
+        parents.push(parent);
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+}
+
 fn write_prepared_outputs(
     prepared: Vec<PreparedOutput>,
     inputs: &[PathBuf],
     allow_overwrite: bool,
     cancel: &Cancellation,
+) -> Result<Vec<ExportedFile>, PdfToolError> {
+    write_prepared_outputs_impl(prepared, inputs, allow_overwrite, cancel, |_| {})
+}
+
+fn write_prepared_outputs_impl(
+    prepared: Vec<PreparedOutput>,
+    inputs: &[PathBuf],
+    allow_overwrite: bool,
+    cancel: &Cancellation,
+    mut after_commit: impl FnMut(usize),
 ) -> Result<Vec<ExportedFile>, PdfToolError> {
     if cancel.is_cancelled() {
         return Err(PdfToolError::Cancelled);
@@ -2774,24 +2832,19 @@ fn write_prepared_outputs(
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
     let mut staged: Vec<(PathBuf, PathBuf, usize)> = Vec::new();
-    let cleanup = |staged: &[(PathBuf, PathBuf, usize)]| {
-        for (temp, _, _) in staged {
-            let _ = std::fs::remove_file(temp);
-        }
-    };
     for (index, output) in prepared.iter().enumerate() {
         if cancel.is_cancelled() {
-            cleanup(&staged);
+            cleanup_staged_files(&staged);
             return Err(PdfToolError::Cancelled);
         }
         let Some(parent) = output.path.parent() else {
-            cleanup(&staged);
+            cleanup_staged_files(&staged);
             return Err(PdfToolError::Io(
                 "The output path has no folder.".to_owned(),
             ));
         };
         if !parent.is_dir() {
-            cleanup(&staged);
+            cleanup_staged_files(&staged);
             return Err(PdfToolError::Io(format!(
                 "The output folder {} does not exist.",
                 parent.display()
@@ -2801,7 +2854,7 @@ fn write_prepared_outputs(
         let mut temp_path = None;
         for attempt in 0..64u32 {
             let candidate = parent.join(format!(
-                ".{file_name}.studium-{}-{nonce}-{index}-{attempt}.tmp",
+                ".studium-pdf-{}-{nonce}-{index}-{attempt}.tmp",
                 std::process::id()
             ));
             match std::fs::OpenOptions::new()
@@ -2812,9 +2865,10 @@ fn write_prepared_outputs(
                 Ok(mut file) => {
                     if let Err(error) = std::io::Write::write_all(&mut file, &output.bytes)
                         .and_then(|_| std::io::Write::flush(&mut file))
+                        .and_then(|_| file.sync_all())
                     {
                         let _ = std::fs::remove_file(&candidate);
-                        cleanup(&staged);
+                        cleanup_staged_files(&staged);
                         return Err(PdfToolError::Io(format!(
                             "Could not write {}: {error}",
                             file_name
@@ -2825,7 +2879,7 @@ fn write_prepared_outputs(
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => {
-                    cleanup(&staged);
+                    cleanup_staged_files(&staged);
                     return Err(PdfToolError::Io(format!(
                         "Could not create a temporary file beside {}: {error}",
                         file_name
@@ -2834,7 +2888,7 @@ fn write_prepared_outputs(
             }
         }
         let Some(temp) = temp_path else {
-            cleanup(&staged);
+            cleanup_staged_files(&staged);
             return Err(PdfToolError::Io(format!(
                 "Could not reserve a temporary file for {file_name}."
             )));
@@ -2842,12 +2896,12 @@ fn write_prepared_outputs(
         staged.push((temp, output.path.clone(), output.bytes.len()));
     }
     if cancel.is_cancelled() {
-        cleanup(&staged);
+        cleanup_staged_files(&staged);
         return Err(PdfToolError::Cancelled);
     }
     for (_temp, target, _) in &staged {
         if inputs.iter().any(|input| same_path(input, target)) {
-            cleanup(&staged);
+            cleanup_staged_files(&staged);
             return Err(PdfToolError::InvalidOption(
                 "Choose another name or folder. PDF Tools never overwrites its input files."
                     .to_owned(),
@@ -2857,49 +2911,124 @@ fn write_prepared_outputs(
     if !allow_overwrite {
         if let Some((_, existing, _)) = staged.iter().find(|(_, target, _)| target.exists()) {
             let name = file_name_of(existing);
-            cleanup(&staged);
+            cleanup_staged_files(&staged);
             return Err(PdfToolError::InvalidOption(format!(
                 "“{name}” already exists. Confirm replacing it or choose another name."
             )));
         }
     }
-    let mut committed: Vec<ExportedFile> = Vec::new();
-    for (index, (temp, target, bytes_len)) in staged.iter().enumerate() {
+    let mut committed: Vec<CommittedOutput> = Vec::new();
+    for (index, (temp, target, _)) in staged.iter().enumerate() {
         if cancel.is_cancelled() {
-            cleanup(&staged[index..]);
+            rollback_committed(&mut committed);
+            cleanup_staged_files(&staged);
             return Err(PdfToolError::Cancelled);
         }
         if target.exists() {
             if !allow_overwrite {
-                cleanup(&staged[index..]);
+                rollback_committed(&mut committed);
+                cleanup_staged_files(&staged);
                 return Err(PdfToolError::InvalidOption(format!(
                     "“{}” already exists. Confirm replacing it or choose another name.",
                     file_name_of(target)
                 )));
             }
-            if let Err(error) = std::fs::remove_file(target) {
-                cleanup(&staged[index..]);
+            if target.is_dir() {
+                rollback_committed(&mut committed);
+                cleanup_staged_files(&staged);
                 return Err(PdfToolError::Io(format!(
-                    "Could not replace {}: {error}",
+                    "Could not replace {}: it is a folder.",
                     file_name_of(target)
                 )));
             }
-        }
-        if let Err(error) = std::fs::rename(temp, target) {
-            let _ = std::fs::remove_file(temp);
-            cleanup(&staged[index + 1..]);
+            let Some(parent) = target.parent() else {
+                rollback_committed(&mut committed);
+                cleanup_staged_files(&staged);
+                return Err(PdfToolError::Io(
+                    "The output path has no folder.".to_owned(),
+                ));
+            };
+            let mut backup_path = None;
+            for attempt in 0..64u32 {
+                let candidate = parent.join(format!(
+                    ".studium-pdf-backup-{}-{nonce}-{index}-{attempt}.tmp",
+                    std::process::id()
+                ));
+                if candidate.exists() {
+                    continue;
+                }
+                match std::fs::rename(target, &candidate) {
+                    Ok(()) => {
+                        backup_path = Some(candidate);
+                        break;
+                    }
+                    Err(error) => {
+                        rollback_committed(&mut committed);
+                        cleanup_staged_files(&staged);
+                        return Err(PdfToolError::Io(format!(
+                            "Could not replace {}: {error}",
+                            file_name_of(target)
+                        )));
+                    }
+                }
+            }
+            let Some(backup) = backup_path else {
+                rollback_committed(&mut committed);
+                cleanup_staged_files(&staged);
+                return Err(PdfToolError::Io(format!(
+                    "Could not reserve a backup for {}.",
+                    file_name_of(target)
+                )));
+            };
+            if let Err(error) = std::fs::rename(temp, target) {
+                let _ = std::fs::rename(&backup, target);
+                rollback_committed(&mut committed);
+                cleanup_staged_files(&staged);
+                return Err(PdfToolError::Io(format!(
+                    "Could not save {}: {error}",
+                    file_name_of(target)
+                )));
+            }
+            committed.push(CommittedOutput {
+                target: target.clone(),
+                backup: Some(backup),
+            });
+        } else if let Err(error) = std::fs::rename(temp, target) {
+            rollback_committed(&mut committed);
+            cleanup_staged_files(&staged);
             return Err(PdfToolError::Io(format!(
                 "Could not save {}: {error}",
                 file_name_of(target)
             )));
+        } else {
+            committed.push(CommittedOutput {
+                target: target.clone(),
+                backup: None,
+            });
         }
-        committed.push(ExportedFile {
-            path: target.clone(),
-            label: prepared[index].label.clone(),
-            size_bytes: *bytes_len as u64,
-        });
+        after_commit(index);
     }
-    Ok(committed)
+    if cancel.is_cancelled() {
+        rollback_committed(&mut committed);
+        cleanup_staged_files(&staged);
+        return Err(PdfToolError::Cancelled);
+    }
+    for record in &committed {
+        if let Some(backup) = &record.backup {
+            let _ = std::fs::remove_file(backup);
+        }
+    }
+    #[cfg(unix)]
+    sync_export_directories(&prepared);
+    Ok(committed
+        .into_iter()
+        .zip(prepared.iter())
+        .map(|(record, output)| ExportedFile {
+            path: record.target,
+            label: output.label.clone(),
+            size_bytes: output.bytes.len() as u64,
+        })
+        .collect())
 }
 
 fn execute_export(
@@ -3552,34 +3681,47 @@ pub(crate) fn poll_pdf_tools_core(s: &mut State) -> (bool, Option<&'static str>)
     if let Some(results) = s.pdf_tools.images_load_results.take() {
         s.pdf_tools.images_loading = false;
         for (path, result) in results {
-            if let Some(entry) = s
+            let pending: Vec<usize> = s
                 .pdf_tools
                 .images
-                .iter_mut()
-                .find(|entry| same_path(&entry.path, &path))
-            {
-                if !matches!(entry.state, ImageEntryState::Pending) {
-                    continue;
-                }
-                entry.state = match result {
-                    Ok(data) => {
-                        let pixels = Pixels::new();
-                        pixels.set(data.preview_width, data.preview_height, data.rgba);
-                        ImageEntryState::Ready {
-                            bytes: data.bytes,
-                            display_width: data.display_width,
-                            display_height: data.display_height,
-                            preview: SignatureImagePreview {
-                                width: data.preview_width,
-                                height: data.preview_height,
-                                pixels,
-                            },
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| {
+                    matches!(entry.state, ImageEntryState::Pending) && same_path(&entry.path, &path)
+                })
+                .map(|(index, _)| index)
+                .collect();
+            if pending.is_empty() {
+                continue;
+            }
+            match result {
+                Ok(data) => {
+                    let pixels = Pixels::new();
+                    pixels.set(data.preview_width, data.preview_height, data.rgba);
+                    for index in pending {
+                        if let Some(entry) = s.pdf_tools.images.get_mut(index) {
+                            entry.state = ImageEntryState::Ready {
+                                bytes: Arc::clone(&data.bytes),
+                                display_width: data.display_width,
+                                display_height: data.display_height,
+                                preview: SignatureImagePreview {
+                                    width: data.preview_width,
+                                    height: data.preview_height,
+                                    pixels: pixels.clone(),
+                                },
+                            };
                         }
                     }
-                    Err(error) => ImageEntryState::Failed(error),
-                };
-                changed = true;
+                }
+                Err(error) => {
+                    for index in pending {
+                        if let Some(entry) = s.pdf_tools.images.get_mut(index) {
+                            entry.state = ImageEntryState::Failed(error.clone());
+                        }
+                    }
+                }
             }
+            changed = true;
         }
         if s.pdf_tools
             .images

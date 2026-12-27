@@ -177,13 +177,18 @@ pub(crate) fn run_menu_command(s: &mut State, tx: &mut Tx, command: &str) {
         }
         "file-export" => request_library_export(tx),
         "file-close-tab" => {
-            let active = s
-                .reader
-                .as_ref()
-                .map(|reader| reader.attachment_item_id)
-                .or_else(|| s.ebook.as_ref().map(|ebook| ebook.attachment_item_id));
-            if let Some(id) = active {
-                close_reader_tab(s, id);
+            if s.pdf_tools.open {
+                close_pdf_tools(s);
+                s.status = "PDF Tools closed".to_owned();
+            } else {
+                let active = s
+                    .reader
+                    .as_ref()
+                    .map(|reader| reader.attachment_item_id)
+                    .or_else(|| s.ebook.as_ref().map(|ebook| ebook.attachment_item_id));
+                if let Some(id) = active {
+                    close_reader_tab(s, id);
+                }
             }
         }
         "edit-undo" => undo_last(s),

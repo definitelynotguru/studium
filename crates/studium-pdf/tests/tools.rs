@@ -1415,3 +1415,354 @@ fn cancellation_stops_before_writing_any_work() {
         "inspection is read-only and quick"
     );
 }
+
+fn with_page_content(bytes: &[u8], page_index: usize, content: &str) -> Vec<u8> {
+    let mut doc = Document::load_mem(bytes).unwrap();
+    let page_ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
+    let page_id = page_ids[page_index];
+    let contents = doc
+        .get_dictionary(page_id)
+        .unwrap()
+        .get(b"Contents")
+        .unwrap()
+        .clone();
+    let Object::Reference(stream_id) = contents else {
+        panic!("expected an indirect content stream");
+    };
+    match doc.get_object_mut(stream_id).unwrap() {
+        Object::Stream(stream) => stream.set_content(content.as_bytes().to_vec()),
+        _ => panic!("expected a content stream"),
+    }
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+#[test]
+fn watermark_text_is_upright_for_horizontal_and_diagonal_angles() {
+    let Some(_) = engine() else { return };
+    let dir = TestDir::new("watermark-orientation");
+    let source = dir.write("blank.pdf", &build_pdf(&[PageSpec::text("")]).bytes);
+    let cancel = Cancellation::new();
+    for angle in [0.0f32, 45.0] {
+        let spec = WatermarkSpec {
+            text: "F".to_owned(),
+            size_pt: 120.0,
+            opacity: 1.0,
+            angle_deg: angle,
+            color: [0.0, 0.0, 0.0],
+        };
+        let stamped = tools::add_watermark(&source, &[0], &spec, &cancel).unwrap();
+        let path = dir.write(&format!("stamped-{angle}.pdf"), &stamped);
+        let before = render(&source, 0, 400);
+        let after = render(&path, 0, 400);
+        let bbox = changed_bbox(&before, &after).expect("watermark rendered");
+        let radians = angle.to_radians();
+        let (sin, cos) = (radians.sin(), radians.cos());
+        // Screen-space direction of the stamp's local glyph-up axis.
+        let (up_x, up_y) = (-sin, -cos);
+        let cx = after.width as f32 / 2.0;
+        let cy = after.height as f32 / 2.0;
+        let mut projections = Vec::new();
+        let mut min_up = f32::INFINITY;
+        let mut max_up = f32::NEG_INFINITY;
+        for y in 0..after.height {
+            for x in 0..after.width {
+                let index = ((y * after.width + x) * 4) as usize;
+                if before.rgba[index..index + 4] != after.rgba[index..index + 4] {
+                    let up = (x as f32 - cx) * up_x + (y as f32 - cy) * up_y;
+                    min_up = min_up.min(up);
+                    max_up = max_up.max(up);
+                    projections.push(up);
+                }
+            }
+        }
+        let band = ((max_up - min_up) * 0.25).max(1.0);
+        let top_band = projections
+            .iter()
+            .filter(|up| **up >= max_up - band)
+            .count();
+        let bottom_band = projections
+            .iter()
+            .filter(|up| **up <= min_up + band)
+            .count();
+        assert!(
+            top_band > bottom_band,
+            "angle {angle}: upright F keeps its crossbars toward glyph-up ({top_band} vs {bottom_band}), bbox {bbox:?}"
+        );
+    }
+}
+
+#[test]
+fn stamps_reset_active_source_transforms_and_clipping() {
+    let Some(_) = engine() else { return };
+    let dir = TestDir::new("stamp-isolation");
+    let base = build_pdf(&[PageSpec::text("Infected page")]);
+    let infected = with_page_content(&base.bytes, 0, "0.5 0 0 0.5 100 100 cm 0 0 80 80 re W n\n");
+    let source = dir.write("infected.pdf", &infected);
+    let cancel = Cancellation::new();
+
+    let watermark = tools::add_watermark(
+        &source,
+        &[0],
+        &WatermarkSpec {
+            text: "CONFIDENTIAL".to_owned(),
+            size_pt: 40.0,
+            opacity: 0.35,
+            angle_deg: 45.0,
+            color: [0.75, 0.1, 0.12],
+        },
+        &cancel,
+    )
+    .unwrap();
+    let watermark_path = dir.write("watermark.pdf", &watermark);
+    let before = render(&source, 0, 260);
+    let after = render(&watermark_path, 0, 260);
+    let before_signature = render(&source, 0, 300);
+    let bbox = changed_bbox(&before, &after).expect("watermark is not clipped away");
+    let center_x = (bbox[0] + bbox[2]) as f32 / 2.0 / before.width as f32;
+    let center_y = (bbox[1] + bbox[3]) as f32 / 2.0 / before.height as f32;
+    assert!(
+        (center_x - 0.5).abs() < 0.16 && (center_y - 0.5).abs() < 0.16,
+        "watermark stays centered despite source transform ({center_x:.2}, {center_y:.2})"
+    );
+
+    let signature = rgba_png(240, 80, |_, _| [12, 24, 120, 255]);
+    let placement = SignaturePlacement::default();
+    let stamp = |name: &str, image: bool, expect_anchor: StampAnchor| {
+        let output = if image {
+            tools::stamp_signature_image(&source, &[0], &signature, false, placement, &cancel)
+        } else {
+            let ink =
+                tools::normalize_ink_strokes(&[vec![[0.1, 0.4], [0.4, 0.6], [0.8, 0.3]]], 2.2);
+            tools::stamp_signature_ink(&source, &[0], &ink, [0.05, 0.12, 0.5], placement, &cancel)
+        }
+        .unwrap();
+        let path = dir.write(name, &output);
+        let after = render(&path, 0, 300);
+        let changed =
+            changed_bbox(&before_signature, &after).unwrap_or_else(|| panic!("{name} is visible"));
+        let inspection = tools::inspect_pdf(&path).unwrap();
+        let info = inspection.page_info(0).unwrap();
+        let rect = info.stamp_rect(expect_anchor, placement.width_fraction, 3.0);
+        let scale = after.width as f32 / info.display_size().0;
+        assert!(
+            changed[0] as f32 >= rect.x * scale - 8.0
+                && changed[2] as f32 <= (rect.x + rect.width) * scale + 8.0
+                && changed[1] as f32 >= rect.y * scale - 8.0
+                && changed[3] as f32 <= (rect.y + rect.height) * scale + 8.0,
+            "{name} lands in the planned stamp box despite source clip: {changed:?} vs {rect:?}"
+        );
+    };
+    stamp("signature-image.pdf", true, placement.anchor);
+    let ink = tools::normalize_ink_strokes(&[vec![[0.1, 0.4], [0.4, 0.6], [0.8, 0.3]]], 2.2);
+    let rect = tools::inspect_pdf(&source)
+        .unwrap()
+        .page_info(0)
+        .unwrap()
+        .stamp_rect(placement.anchor, placement.width_fraction, ink.aspect);
+    let output =
+        tools::stamp_signature_ink(&source, &[0], &ink, [0.05, 0.12, 0.5], placement, &cancel)
+            .unwrap();
+    let ink_path = dir.write("signature-ink.pdf", &output);
+    let after = render(&ink_path, 0, 300);
+    let changed = changed_bbox(&before_signature, &after).expect("ink signature is visible");
+    let scale = after.width as f32 / 612.0;
+    assert!(
+        changed[0] as f32 >= rect.x * scale - 8.0
+            && changed[2] as f32 <= (rect.x + rect.width) * scale + 8.0,
+        "ink lands in the planned box: {changed:?} vs {rect:?}"
+    );
+}
+
+#[test]
+fn inspect_detects_signature_fields_in_indirect_arrays() {
+    let Some(_) = engine() else { return };
+    let dir = TestDir::new("indirect-signature");
+    let cancel = Cancellation::new();
+    let mut doc = Document::load_mem(&simple_pdf(&["Indirect signature"])).unwrap();
+    let field = Object::Dictionary(dictionary! {
+        "FT" => "Sig",
+        "T" => Object::string_literal("Inline approval"),
+        "V" => Object::Dictionary(dictionary! {
+            "Type" => "Sig",
+            "Filter" => "Adobe.PPKLite",
+        }),
+    });
+    let fields_id = doc.add_object(Object::Array(vec![field]));
+    doc.catalog_mut().unwrap().set(
+        "AcroForm",
+        Object::Dictionary(dictionary! {
+            "Fields" => Object::Reference(fields_id),
+            "SigFlags" => Object::Integer(3),
+        }),
+    );
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    let path = dir.write("indirect-fields.pdf", &bytes);
+    let inspection = tools::inspect_pdf(&path).unwrap();
+    assert!(
+        inspection.signed,
+        "indirect Fields array must mark the PDF signed"
+    );
+    assert_eq!(
+        tools::extract_pages(&path, &[0], &cancel).unwrap_err(),
+        tools::PdfToolError::Signed
+    );
+
+    let mut doc = Document::load_mem(&simple_pdf(&["Inline array signature"])).unwrap();
+    let sig_id = doc.add_object(Object::Array(vec![Object::Dictionary(dictionary! {
+        "Type" => "Sig",
+        "Filter" => "Adobe.PPKLite",
+    })]));
+    let holder = doc.add_object(dictionary! {
+        "Type" => "Data",
+        "Entry" => Object::Reference(sig_id),
+    });
+    doc.catalog_mut()
+        .unwrap()
+        .set("Extensions", Object::Reference(holder));
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    let nested = dir.write("nested-array.pdf", &bytes);
+    assert!(tools::inspect_pdf(&nested).unwrap().signed);
+}
+
+#[test]
+fn page_surgery_keeps_valid_open_actions_and_drops_removed_targets() {
+    let dir = TestDir::new("open-action");
+    let cancel = Cancellation::new();
+    let base = simple_pdf(&["One", "Two", "Three"]);
+
+    let mut doc = Document::load_mem(&base).unwrap();
+    let ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
+    doc.catalog_mut().unwrap().set(
+        "OpenAction",
+        Object::Dictionary(dictionary! {
+            "S" => "GoTo",
+            "D" => Object::Array(vec![Object::Reference(ids[1]), "Fit".into()]),
+        }),
+    );
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    let source = dir.write("goto-removed.pdf", &bytes);
+    let extracted = tools::extract_pages(&source, &[0], &cancel).unwrap();
+    let extracted_path = dir.write("goto-removed-out.pdf", &extracted);
+    let out = Document::load(&extracted_path).unwrap();
+    assert!(
+        out.catalog().unwrap().get(b"OpenAction").is_err(),
+        "GoTo action targeting a removed page is dropped"
+    );
+
+    let mut doc = Document::load_mem(&base).unwrap();
+    let ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
+    let dest_id = doc.add_object(Object::Array(vec![Object::Reference(ids[0]), "Fit".into()]));
+    doc.catalog_mut()
+        .unwrap()
+        .set("OpenAction", Object::Reference(dest_id));
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    let source = dir.write("indirect-dest.pdf", &bytes);
+    let extracted = tools::extract_pages(&source, &[0], &cancel).unwrap();
+    let extracted_path = dir.write("indirect-dest-out.pdf", &extracted);
+    let out = Document::load(&extracted_path).unwrap();
+    let action = out.catalog().unwrap().get(b"OpenAction").unwrap();
+    let resolved = match action {
+        Object::Reference(id) => out.get_object(*id).unwrap().clone(),
+        other => other.clone(),
+    };
+    let out_page = out.get_pages().into_values().next().unwrap();
+    assert_eq!(
+        resolved.as_array().unwrap()[0].as_reference().unwrap(),
+        out_page,
+        "indirect destination to a kept page survives"
+    );
+
+    let mut doc = Document::load_mem(&base).unwrap();
+    let ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
+    doc.catalog_mut().unwrap().set(
+        "Dests",
+        Object::Dictionary(dictionary! {
+            "intro" => Object::Array(vec![Object::Reference(ids[1]), "Fit".into()]),
+        }),
+    );
+    doc.catalog_mut().unwrap().set(
+        "OpenAction",
+        Object::Dictionary(dictionary! {
+            "S" => "GoTo",
+            "D" => Object::string_literal("intro"),
+        }),
+    );
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    let source = dir.write("named-goto.pdf", &bytes);
+    let extracted = tools::extract_pages(&source, &[1], &cancel).unwrap();
+    let extracted_path = dir.write("named-goto-out.pdf", &extracted);
+    let out = Document::load(&extracted_path).unwrap();
+    let out_page = out.get_pages().into_values().next().unwrap();
+    let action = out.catalog().unwrap().get(b"OpenAction").unwrap().clone();
+    let dict = action.as_dict().unwrap();
+    let dest = dict.get(b"D").unwrap().as_array().unwrap();
+    assert_eq!(dest[0].as_reference().unwrap(), out_page);
+    assert!(out.catalog().unwrap().get(b"Dests").is_err());
+}
+
+#[test]
+fn partial_merge_does_not_clone_unselected_source_pages() {
+    let dir = TestDir::new("merge-bounded");
+    let cancel = Cancellation::new();
+    let first = dir.write("first.pdf", &simple_pdf(&["Cover"]));
+    let mut doc = Document::load_mem(&simple_pdf(&["Keep one", "Excluded two"])).unwrap();
+    let ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
+    let widget = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "FT" => "Btn",
+        "T" => Object::string_literal("Choice"),
+        "Rect" => Object::Array(vec![10.into(), 10.into(), 40.into(), 40.into()]),
+        "P" => Object::Reference(ids[1]),
+    });
+    let field = doc.add_object(dictionary! {
+        "FT" => "Btn",
+        "T" => Object::string_literal("Group"),
+        "Kids" => Object::Array(vec![Object::Reference(widget)]),
+    });
+    doc.get_dictionary_mut(ids[0])
+        .unwrap()
+        .set("Annots", Object::Array(vec![Object::Reference(field)]));
+    let mut second_bytes = Vec::new();
+    doc.save_to(&mut second_bytes).unwrap();
+    let second = dir.write("second.pdf", &second_bytes);
+    let merged = tools::merge_pdfs(
+        &[
+            MergeSource {
+                path: first,
+                pages: None,
+            },
+            MergeSource {
+                path: second,
+                pages: Some(vec![0]),
+            },
+        ],
+        &cancel,
+    )
+    .unwrap();
+    let out = Document::load_mem(&merged).unwrap();
+    assert_eq!(out.get_pages().len(), 2);
+    let page_objects = out
+        .objects
+        .values()
+        .filter(|object| {
+            object
+                .as_dict()
+                .ok()
+                .and_then(|dict| dict.get(b"Type").ok())
+                .and_then(|value| value.as_name().ok())
+                .is_some_and(|name| name == b"Page")
+        })
+        .count();
+    assert_eq!(
+        page_objects, 2,
+        "unselected source page must not be cloned into the merged file"
+    );
+}

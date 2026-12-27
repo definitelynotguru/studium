@@ -357,6 +357,19 @@ fn pdf_tools_names_and_page_summaries_are_safe() {
     let clipped = sanitize_output_name(&long, "fallback");
     assert!(clipped.len() <= 114, "{}", clipped.len());
     assert!(clipped.ends_with(".pdf"));
+    let cjk = format!("{}.pdf", "報告".repeat(60));
+    let clipped_cjk = sanitize_output_name(&cjk, "fallback");
+    assert!(
+        clipped_cjk.len() <= 114 && clipped_cjk.ends_with(".pdf"),
+        "{} bytes",
+        clipped_cjk.len()
+    );
+    assert!(clipped_cjk.chars().all(|character| character == '報'
+        || character == '告'
+        || character == '.'
+        || character == 'p'
+        || character == 'd'
+        || character == 'f'));
 }
 
 #[test]
@@ -1368,10 +1381,36 @@ fn pdf_tools_entry_tab_and_menu_open_the_native_section() {
     assert!(!menu_command_enabled(&rt.state, "edit-select-all"));
     assert!(!menu_command_enabled(&rt.state, "edit-copy-citation"));
     assert!(!menu_command_enabled(&rt.state, "view-trash"));
+    rt.update(|state, _tx| {
+        state.pdf_tools.password = TextEdit::new("stale-secret");
+        state.pdf_tools.password_confirm = TextEdit::new("stale-secret");
+        state.pdf_tools.notice = Some(("stale-fp".to_owned(), "Old notice".to_owned()));
+        state.pdf_tools.output_name = TextEdit::new("stale.pdf");
+    });
     rt.update(|state, _tx| close_pdf_tools(state));
     ui_frame(&mut rt);
     assert!(!rt.state.pdf_tools.open);
+    assert!(rt.state.pdf_tools.password.text.is_empty());
+    assert!(rt.state.pdf_tools.password_confirm.text.is_empty());
+    assert!(rt.state.pdf_tools.notice.is_none());
+    assert!(rt.state.pdf_tools.output_name.text.is_empty());
+    assert!(rt.state.pdf_tools.sources.is_empty());
+    assert_eq!(rt.state.pdf_tools.tool, PdfToolKind::Pages);
     assert!(has_key(&rt, "tab-pdf-tools"));
+
+    rt.click("tab-pdf-tools");
+    ui_frame(&mut rt);
+    assert!(rt.state.pdf_tools.open);
+    assert!(rt.state.pdf_tools.password.text.is_empty());
+    rt.click("menu-trigger-0");
+    ui_frame(&mut rt);
+    assert!(has_key(&rt, "menu-entry-file-close-tab"));
+    rt.click("menu-entry-file-close-tab");
+    ui_frame(&mut rt);
+    assert!(
+        !rt.state.pdf_tools.open,
+        "File > Close Tab closes PDF Tools"
+    );
 }
 
 #[test]
@@ -1795,4 +1834,172 @@ fn pdf_tools_overwrite_modal_autofocus_escape_cancel_and_confirm() {
     assert!(bytes.starts_with(b"%PDF-"));
     assert_ne!(bytes, b"KEEP EXISTING");
     assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+}
+
+#[test]
+fn pdf_tools_commit_rolls_back_on_cancellation_and_error() {
+    let dir = TestDir::new("commit-rollback");
+    let out = dir.mkdir("out");
+    let one = out.join("one.pdf");
+    let two = out.join("two.pdf");
+    let three = out.join("three.pdf");
+    std::fs::write(&one, b"ORIGINAL ONE").unwrap();
+    std::fs::write(&two, b"ORIGINAL TWO").unwrap();
+    let prepared = || {
+        vec![
+            PreparedOutput {
+                path: one.clone(),
+                label: "One".to_owned(),
+                bytes: b"NEW ONE".to_vec(),
+            },
+            PreparedOutput {
+                path: two.clone(),
+                label: "Two".to_owned(),
+                bytes: b"NEW TWO".to_vec(),
+            },
+            PreparedOutput {
+                path: three.clone(),
+                label: "Three".to_owned(),
+                bytes: b"NEW THREE".to_vec(),
+            },
+        ]
+    };
+    let cancel = Cancellation::new();
+    let result = write_prepared_outputs_impl(prepared(), &[], true, &cancel, |index| {
+        if index == 0 {
+            cancel.cancel();
+        }
+    });
+    assert!(matches!(result, Err(PdfToolError::Cancelled)));
+    assert_eq!(std::fs::read(&one).unwrap(), b"ORIGINAL ONE");
+    assert_eq!(std::fs::read(&two).unwrap(), b"ORIGINAL TWO");
+    assert!(!three.exists());
+    let mut names: Vec<String> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["one.pdf", "two.pdf"]);
+
+    std::fs::create_dir(&three).unwrap();
+    let cancel = Cancellation::new();
+    let result = write_prepared_outputs_impl(prepared(), &[], true, &cancel, |_| {});
+    assert!(matches!(result, Err(PdfToolError::Io(_))));
+    assert_eq!(std::fs::read(&one).unwrap(), b"ORIGINAL ONE");
+    assert_eq!(std::fs::read(&two).unwrap(), b"ORIGINAL TWO");
+    assert!(three.is_dir());
+    let mut names: Vec<String> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["one.pdf", "three.pdf", "two.pdf"]);
+
+    let fresh = dir.mkdir("fresh");
+    let fresh_one = fresh.join("new-one.pdf");
+    let fresh_two = fresh.join("new-two.pdf");
+    let blocked = fresh.join("blocked.pdf");
+    std::fs::create_dir(&blocked).unwrap();
+    let cancel = Cancellation::new();
+    let result = write_prepared_outputs_impl(
+        vec![
+            PreparedOutput {
+                path: fresh_one.clone(),
+                label: "One".to_owned(),
+                bytes: b"NEW ONE".to_vec(),
+            },
+            PreparedOutput {
+                path: fresh_two.clone(),
+                label: "Two".to_owned(),
+                bytes: b"NEW TWO".to_vec(),
+            },
+            PreparedOutput {
+                path: blocked.clone(),
+                label: "Blocked".to_owned(),
+                bytes: b"BLOCKED".to_vec(),
+            },
+        ],
+        &[],
+        true,
+        &cancel,
+        |_| {},
+    );
+    assert!(matches!(result, Err(PdfToolError::Io(_))));
+    assert!(!fresh_one.exists());
+    assert!(!fresh_two.exists());
+    assert!(blocked.is_dir());
+    let mut names: Vec<String> = std::fs::read_dir(&fresh)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["blocked.pdf"]);
+}
+
+#[test]
+fn pdf_tools_long_unicode_output_names_write_successfully() {
+    let dir = TestDir::new("unicode-output");
+    let out = dir.mkdir("out");
+    let name = sanitize_output_name(&"文".repeat(120), "fallback");
+    assert!(name.len() <= 114 && name.ends_with(".pdf"));
+    let cancel = Cancellation::new();
+    let files = write_prepared_outputs(
+        vec![PreparedOutput {
+            path: out.join(&name),
+            label: "Long name".to_owned(),
+            bytes: b"%PDF-1.5".to_vec(),
+        }],
+        &[],
+        false,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].path.is_file());
+    assert_eq!(std::fs::read(&files[0].path).unwrap(), b"%PDF-1.5");
+}
+
+#[test]
+fn pdf_tools_duplicate_images_load_together_and_export() {
+    let dir = TestDir::new("duplicate-images");
+    let out = dir.mkdir("out");
+    let photo = dir.write(
+        "photo.png",
+        &png_bytes(80, 60, |x, y| {
+            if x < 40 {
+                [30, 80, 170, 255]
+            } else {
+                [230, 190, 40, 255]
+            }
+        }),
+    );
+    let mut state = new_state(&dir, "duplicate-images");
+    state.pdf_tools.images.push(ImageEntry {
+        path: photo.clone(),
+        state: ImageEntryState::Pending,
+    });
+    state.pdf_tools.images.push(ImageEntry {
+        path: photo.clone(),
+        state: ImageEntryState::Pending,
+    });
+    select_tool(&mut state, PdfToolKind::Images);
+    start_images_load(&mut state);
+    assert!(
+        pump_until(&mut state, |s| {
+            !s.pdf_tools.images_loading
+                && s.pdf_tools
+                    .images
+                    .iter()
+                    .all(|entry| matches!(entry.state, ImageEntryState::Ready { .. }))
+        }),
+        "duplicate image rows should both become ready"
+    );
+    assert_eq!(state.pdf_tools.images.len(), 2);
+    set_output(&mut state, &out, "duplicate.pdf");
+    let plan = plan_export(&state.pdf_tools, true);
+    assert!(plan.errors.is_empty(), "{:?}", plan.errors);
+    let result = run_export(&mut state);
+    assert_eq!(result.headline, "Created PDF from 2 images");
+    let output = success_output(result);
+    assert_eq!(Document::load(&output).unwrap().get_pages().len(), 2);
 }
