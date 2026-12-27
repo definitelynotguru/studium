@@ -12424,6 +12424,14 @@ fn split_reader_fits_both_panes_within_viewport_and_keeps_fit_mode() {
             && narrow_secondary_page[2] <= narrow_secondary_slot[2] + 1.5,
         "narrow fit keeps both pages within their slots"
     );
+    let below_floor = rt.state.reader.as_ref().unwrap().active().zoom.get();
+    assert!(below_floor < 0.5);
+    set_active_reader_zoom(&mut rt.state, below_floor - 0.25);
+    let after_zoom_out = rt.state.reader.as_ref().unwrap().active().zoom.get();
+    assert!(
+        (after_zoom_out - 0.25).abs() < 0.001,
+        "zoom-out from below 0.5 steps down to the 0.25 floor instead of jumping to 0.5: {after_zoom_out}"
+    );
 
     rt.click("reader-more");
     for _ in 0..2 {

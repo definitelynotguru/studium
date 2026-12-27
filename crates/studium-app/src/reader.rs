@@ -587,8 +587,7 @@ pub(crate) fn reader_view(s: &State, cx: &mut Cx<State>) -> El {
             .as_ref()
             .map(|reader| reader.active().zoom.get())
             .unwrap_or(1.0);
-        let min_zoom = if current < 0.5 { 0.25 } else { 0.5 };
-        set_reader_zoom_with_min(s, current - 0.25, min_zoom);
+        set_active_reader_zoom(s, current - 0.25);
     });
     let zoom_in = icon_button(&design, "reader-zoom-in", tr("Zoom in"), "zoom-in", false).on_press(
         |s: &mut State, _: &mut Tx| {

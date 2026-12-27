@@ -4295,7 +4295,12 @@ fn copy_continuous_page_into_pane(pane: &mut PdfPaneState, page: u32) -> bool {
 }
 
 fn set_active_reader_zoom(s: &mut State, zoom: f32) {
-    set_reader_zoom_with_min(s, zoom, 0.5);
+    let current = s
+        .reader
+        .as_ref()
+        .map(|reader| reader.active().zoom.get())
+        .unwrap_or(1.0);
+    set_reader_zoom_with_min(s, zoom, if current < 0.5 { 0.25 } else { 0.5 });
 }
 
 fn set_reader_zoom_with_min(s: &mut State, zoom: f32, min_zoom: f32) {
