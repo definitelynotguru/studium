@@ -399,6 +399,7 @@ pub(crate) fn create_collection_from_editor(s: &mut State) {
         .position(|candidate| candidate.name == name);
     s.selected_workspace = None;
     s.collection_name = TextEdit::default();
+    s.sidebar_panel = None;
     s.status = format!("Created collection {name}");
 }
 
@@ -439,6 +440,7 @@ pub(crate) fn rename_selected_collection(s: &mut State) {
         .iter()
         .position(|collection| collection.id == collection_id);
     s.collection_name = TextEdit::default();
+    s.sidebar_panel = None;
     s.status = format!("Renamed collection {name}");
 }
 
@@ -735,6 +737,7 @@ pub(crate) fn save_current_filter_as_search(s: &mut State) {
     s.selected_collection = None;
     s.selected_workspace = None;
     s.saved_search_name = TextEdit::default();
+    s.sidebar_panel = None;
     s.status = format!("Saved search {name}");
 }
 
@@ -761,6 +764,7 @@ pub(crate) fn delete_selected_saved_search(s: &mut State) {
     }
     s.saved_searches.remove(index);
     s.selected_saved_search = None;
+    s.sidebar_panel = None;
     s.status = format!("Deleted saved search {}", search.name);
 }
 
@@ -1436,14 +1440,13 @@ pub(crate) fn export_library_to_path(s: &mut State, path: &std::path::Path, form
     }
 }
 
-pub(crate) fn advanced_search_panel(
-    s: &State,
-    text_color: Color,
-    secondary: Color,
-    fill: Color,
-    border: Color,
-    accent: Color,
-) -> El {
+pub(crate) fn advanced_search_panel(s: &State, design: &Design) -> El {
+    let p = design.palette;
+    let text_color = p.ink;
+    let secondary = p.supporting;
+    let fill = p.quiet;
+    let border = p.rule;
+    let accent = p.action;
     let mut panel = col()
         .key("advanced-search-panel")
         .w_full()
@@ -1460,7 +1463,7 @@ pub(crate) fn advanced_search_panel(
                 .center_y()
                 .child(
                     text(tr("Advanced search"))
-                        .font(type_::LABEL)
+                        .font(design.caption())
                         .color(secondary)
                         .grow(1.0),
                 )
@@ -1481,7 +1484,7 @@ pub(crate) fn advanced_search_panel(
                             } else {
                                 "Match all"
                             })
-                            .font(type_::LABEL)
+                            .font(design.caption())
                             .color(text_color),
                         ),
                 )
@@ -1496,7 +1499,7 @@ pub(crate) fn advanced_search_panel(
                         .radius(radius::SM)
                         .fill(accent.alpha(0.14))
                         .on_press(|s: &mut State| add_advanced_clause(s))
-                        .child(text(tr("Add")).font(type_::LABEL).color(text_color)),
+                        .child(text(tr("Add")).font(design.caption()).color(text_color)),
                 )
                 .child(
                     row()
@@ -1509,7 +1512,7 @@ pub(crate) fn advanced_search_panel(
                         .radius(radius::SM)
                         .fill(secondary.alpha(0.14))
                         .on_press(|s: &mut State| toggle_advanced_builder(s))
-                        .child(text(tr("Close")).font(type_::LABEL).color(secondary)),
+                        .child(text(tr("Close")).font(design.caption()).color(secondary)),
                 ),
         );
     for (index, clause) in s.advanced_clauses.iter().enumerate() {
@@ -1539,7 +1542,7 @@ pub(crate) fn advanced_search_panel(
                         })
                         .child(
                             text(search_field_label(clause.field))
-                                .font(type_::LABEL)
+                                .font(design.caption())
                                 .color(text_color),
                         ),
                 )
@@ -1563,12 +1566,12 @@ pub(crate) fn advanced_search_panel(
                         })
                         .child(
                             text(search_operator_label(clause.operator))
-                                .font(type_::LABEL)
+                                .font(design.caption())
                                 .color(text_color),
                         ),
                 )
                 .child(
-                    text_input(&clause.value, type_::BODY)
+                    text_input(&clause.value, design.body())
                         .key(format!("advanced-value-{index}"))
                         .label(tr("Advanced search value"))
                         .placeholder("value", secondary)
@@ -1599,7 +1602,7 @@ pub(crate) fn advanced_search_panel(
                         .radius(radius::SM)
                         .fill(secondary.alpha(0.14))
                         .on_press(move |s: &mut State| remove_advanced_clause(s, index))
-                        .child(text("×").font(type_::LABEL).color(secondary)),
+                        .child(text("×").font(design.caption()).color(secondary)),
                 ),
         );
         if let Some((open_index, is_operator)) = s.advanced_picker_open {
@@ -1635,7 +1638,7 @@ pub(crate) fn advanced_search_panel(
                                 })
                                 .child(
                                     text(search_operator_label(*operator))
-                                        .font(type_::LABEL)
+                                        .font(design.caption())
                                         .color(if selected { text_color } else { secondary }),
                                 ),
                         );
@@ -1666,7 +1669,7 @@ pub(crate) fn advanced_search_panel(
                                 })
                                 .child(
                                     text(search_field_label(*field))
-                                        .font(type_::LABEL)
+                                        .font(design.caption())
                                         .color(if selected { text_color } else { secondary }),
                                 ),
                         );

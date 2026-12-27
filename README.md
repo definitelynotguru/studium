@@ -11,6 +11,16 @@ A native, local-first research workspace. Collect papers, read them in a fast as
 | ![Library, dark](docs/assets/library-dark.png) | ![PDF reader, dark](docs/assets/reader-dark.png) |
 | ![Library, light](docs/assets/library-light.png) | ![PDF reader, light](docs/assets/reader-light.png) |
 
+## Layouts and appearance
+
+Studium ships three native placements of the same library, reader and research workspace, selected in **Settings → Appearance** (also in **View → Appearance…**):
+
+- **Marginalia** (default) pairs a collection index and title-led rows with the selected record in the right margin; marks and notes sit beside the page.
+- **Register** uses compact catalog rows with a bottom record ledger, and moves reader annotations into a bottom dock on wide windows.
+- **Fieldwork** leads with the research question and reading queue, expands the selected record inline, and groups evidence beside its source.
+
+The choice is stored locally as `ui.layout` (no schema or research-data change) and is independent of System, Light and Dark appearance. The Appearance sheet includes schematic previews, applies choices immediately and restores focus when dismissed. Only the active layout is mounted, and switching preserves selection, open documents, drafts, split reading and workspace state. Bundled OFL typefaces (Newsreader, Source Sans 3, IBM Plex Sans, IBM Plex Mono and Archivo) ship with notices and no runtime font downloads. See [DESIGN.md](DESIGN.md) for the shared palette, roles, metrics and adaptation rules.
+
 ## Features
 
 **Library management**
@@ -151,6 +161,7 @@ CI runs rustfmt, the workspace tests, and the parity harness on every push, and 
 
 ## Documents
 
+- [Design language and native layouts](DESIGN.md)
 - [Architecture](docs/architecture.md)
 - [Rust rewrite principles](docs/rust-rewrite-principles.md)
 - [Import/export formats](docs/import-export-formats.md)

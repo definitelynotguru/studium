@@ -1,8 +1,8 @@
 // Module extracted from main.rs during modularization.
 use super::*;
 
-pub(crate) fn ebook_annotation_sidebar(s: &State, dark: bool) -> El {
-    let t = tok::theme(dark);
+pub(crate) fn ebook_annotation_sidebar(s: &State, design: &Design) -> El {
+    let p = design.palette;
     let Some(ebook) = s.ebook.as_ref() else {
         return el();
     };
@@ -12,12 +12,12 @@ pub(crate) fn ebook_annotation_sidebar(s: &State, dark: bool) -> El {
         .h_full()
         .padding(8.0)
         .gap(6.0)
-        .fill(t.card)
-        .border(1.0, t.card_border)
+        .fill(p.quiet)
+        .border(1.0, p.rule)
         .child(
             text(format!("{} annotations", ebook.annotations.len()))
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+                .font(design.caption())
+                .color(p.supporting),
         );
     let mut sorted = ebook.annotations.iter().collect::<Vec<_>>();
     sorted.sort_by(|left, right| left.sort_index.cmp(&right.sort_index));
@@ -42,7 +42,7 @@ pub(crate) fn ebook_annotation_sidebar(s: &State, dark: bool) -> El {
             .collect::<String>();
         let color = u32::from_str_radix(annotation.color.trim_start_matches('#'), 16)
             .map(|rgb| Color::srgb(rgb & 0x00ff_ffff))
-            .unwrap_or(t.text_secondary);
+            .unwrap_or(p.supporting);
         panel = panel.child(
             row()
                 .key(format!("ebook-annotation-row-{index}"))
@@ -70,8 +70,8 @@ pub(crate) fn ebook_annotation_sidebar(s: &State, dark: bool) -> El {
                         )
                         .child(
                             text(excerpt)
-                                .font(type_::LABEL)
-                                .color(t.text)
+                                .font(design.caption())
+                                .color(p.ink)
                                 .grow(1.0)
                                 .truncate(),
                         )
@@ -90,8 +90,8 @@ pub(crate) fn ebook_annotation_sidebar(s: &State, dark: bool) -> El {
                         .h(20.0)
                         .center()
                         .radius(radius::SM)
-                        .fill(t.control_off)
-                        .child(text("×").font(type_::LABEL).color(t.text))
+                        .fill(p.inset)
+                        .child(text("×").font(design.caption()).color(p.ink))
                         .on_press(move |s: &mut State| delete_ebook_annotation(s, annotation_id)),
                 ),
         );
@@ -102,9 +102,9 @@ pub(crate) fn ebook_annotation_sidebar(s: &State, dark: bool) -> El {
 }
 
 pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
-    let dark = effective_dark(s, cx);
-    let t = tok::theme(dark);
-    let accent = tok::accent(0, dark);
+    let design = design_for(s, cx);
+    let p = design.palette;
+    let accent = p.action;
     let Some(ebook) = s.ebook.as_ref() else {
         return col().key("ebook-empty").w_full().h_full();
     };
@@ -117,7 +117,7 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
         .px(10.0)
         .gap(8.0)
         .center_y()
-        .fill(t.card)
+        .fill(p.quiet)
         .scroll_xy()
         .child(
             row()
@@ -128,8 +128,8 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .px(8.0)
                 .center()
                 .radius(radius::SM)
-                .fill(t.control_off)
-                .child(text(tr("Close")).font(type_::LABEL).color(t.text))
+                .fill(p.inset)
+                .child(text(tr("Close")).font(design.caption()).color(p.ink))
                 .on_press(|s: &mut State| {
                     if let Some(id) = s.ebook.as_ref().map(|ebook| ebook.attachment_item_id) {
                         close_reader_tab(s, id);
@@ -146,8 +146,8 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .px(8.0)
                 .center()
                 .radius(radius::SM)
-                .fill(t.control_off)
-                .child(text(tr("Notes")).font(type_::LABEL).color(t.text))
+                .fill(p.inset)
+                .child(text(tr("Notes")).font(design.caption()).color(p.ink))
                 .on_press(|s: &mut State| {
                     if let Some(ebook) = s.ebook.as_mut() {
                         ebook.sidebar_open = !ebook.sidebar_open;
@@ -182,8 +182,8 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .px(8.0)
                 .center()
                 .radius(radius::SM)
-                .fill(t.control_off)
-                .child(text(label).font(type_::LABEL).color(t.text))
+                .fill(p.inset)
+                .child(text(label).font(design.caption()).color(p.ink))
                 .on_press(|s: &mut State| {
                     if s.read_aloud
                         .as_ref()
@@ -205,8 +205,8 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .px(8.0)
                 .center()
                 .radius(radius::SM)
-                .fill(t.control_off)
-                .child(text(tr("Stop")).font(type_::LABEL).color(t.text))
+                .fill(p.inset)
+                .child(text(tr("Stop")).font(design.caption()).color(p.ink))
                 .on_press(|s: &mut State| stop_read_aloud(s)),
         )
         .child({
@@ -224,8 +224,8 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .px(8.0)
                 .center()
                 .radius(radius::SM)
-                .fill(t.control_off)
-                .child(text(label).font(type_::LABEL).color(t.text))
+                .fill(p.inset)
+                .child(text(label).font(design.caption()).color(p.ink))
                 .on_press(move |s: &mut State| {
                     if let Some(annotation_id) = overlapping {
                         delete_ebook_annotation(s, annotation_id);
@@ -264,7 +264,7 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                                     u32::from_str_radix(color_value.trim_start_matches('#'), 16)
                                         .unwrap(),
                                 ))
-                                .border(if selected { 2.0 } else { 1.0 }, t.card_border)
+                                .border(if selected { 2.0 } else { 1.0 }, p.rule)
                                 .on_press(move |s: &mut State| {
                                     set_ebook_annotation_color(s, annotation_id, color_value)
                                 }),
@@ -276,18 +276,18 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                         .center_y()
                         .child(swatches)
                         .child(
-                            text_input(edit, type_::BODY)
+                            text_input(edit, design.body())
                                 .key("ebook-annotation-comment")
                                 .label(tr("Highlight comment"))
-                                .placeholder(tr("Comment on this highlight"), t.text_secondary)
+                                .placeholder(tr("Comment on this highlight"), p.supporting)
                                 .single_line()
-                                .color(t.text)
+                                .color(p.ink)
                                 .w(170.0)
                                 .h(28.0)
                                 .px(8.0)
                                 .radius(radius::SM)
-                                .fill(t.card)
-                                .border(1.0, t.card_border)
+                                .fill(p.quiet)
+                                .border(1.0, p.rule)
                                 .on_edit(move |s: &mut State| {
                                     s.annotation_comments
                                         .entry(annotation_id)
@@ -303,19 +303,19 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                                     .get(&annotation_id)
                                     .cloned()
                                     .unwrap_or_default(),
-                                type_::LABEL,
+                                design.caption(),
                             )
                             .key("ebook-custom-color")
                             .label(tr("Custom highlight color"))
-                            .placeholder("#rrggbb", t.text_secondary)
+                            .placeholder("#rrggbb", p.supporting)
                             .single_line()
-                            .color(t.text)
+                            .color(p.ink)
                             .w(70.0)
                             .h(28.0)
                             .px(6.0)
                             .radius(radius::SM)
-                            .fill(t.card)
-                            .border(1.0, t.card_border)
+                            .fill(p.quiet)
+                            .border(1.0, p.rule)
                             .on_edit(move |s: &mut State| {
                                 s.annotation_custom_colors
                                     .entry(annotation_id)
@@ -330,18 +330,18 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
             comment_row
         })
         .child(
-            text_input(&ebook.search, type_::BODY)
+            text_input(&ebook.search, design.body())
                 .key("ebook-search")
                 .label(tr("Search ebook"))
-                .placeholder("Search", t.text_secondary)
+                .placeholder("Search", p.supporting)
                 .single_line()
-                .color(t.text)
+                .color(p.ink)
                 .w(150.0)
                 .h(28.0)
                 .px(8.0)
                 .radius(radius::SM)
-                .fill(t.card)
-                .border(1.0, t.card_border)
+                .fill(p.quiet)
+                .border(1.0, p.rule)
                 .on_edit(|s: &mut State| {
                     update_ebook_search(s);
                     &mut s.ebook.as_mut().unwrap().search
@@ -356,14 +356,14 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .w(26.0)
                 .center()
                 .radius(radius::SM)
-                .fill(t.control_off)
-                .child(text("v").font(type_::LABEL).color(t.text))
+                .fill(p.inset)
+                .child(text("v").font(design.caption()).color(p.ink))
                 .on_press(|s: &mut State, tx: &mut Tx| navigate_ebook_search(s, tx, 1)),
         )
         .child(
             text(ebook.title.clone())
-                .font(type_::TITLE)
-                .color(t.text)
+                .font(design.heading())
+                .color(p.ink)
                 .grow(1.0)
                 .truncate(),
         )
@@ -376,8 +376,8 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .w(30.0)
                 .center()
                 .radius(radius::SM)
-                .fill(t.control_off)
-                .child(text("<").font(type_::LABEL).color(t.text))
+                .fill(p.inset)
+                .child(text("<").font(design.caption()).color(p.ink))
                 .on_press(|s: &mut State, tx: &mut Tx| navigate_ebook_section(s, tx, -1)),
         )
         .child(
@@ -389,8 +389,8 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .w(30.0)
                 .center()
                 .radius(radius::SM)
-                .fill(t.control_off)
-                .child(text(">").font(type_::LABEL).color(t.text))
+                .fill(p.inset)
+                .child(text(">").font(design.caption()).color(p.ink))
                 .on_press(|s: &mut State, tx: &mut Tx| navigate_ebook_section(s, tx, 1)),
         )
         .child(
@@ -402,8 +402,8 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .w(30.0)
                 .center()
                 .radius(radius::SM)
-                .fill(t.control_off)
-                .child(text("A-").font(type_::LABEL).color(t.text))
+                .fill(p.inset)
+                .child(text("A-").font(design.caption()).color(p.ink))
                 .on_press(|s: &mut State| {
                     if let Some(ebook) = s.ebook.as_mut() {
                         ebook.font_scale = (ebook.font_scale - 0.1).max(0.6);
@@ -420,8 +420,8 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .w(30.0)
                 .center()
                 .radius(radius::SM)
-                .fill(t.control_off)
-                .child(text("A+").font(type_::LABEL).color(t.text))
+                .fill(p.inset)
+                .child(text("A+").font(design.caption()).color(p.ink))
                 .on_press(|s: &mut State| {
                     if let Some(ebook) = s.ebook.as_mut() {
                         ebook.font_scale = (ebook.font_scale + 0.1).min(2.4);
@@ -438,8 +438,8 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .w(30.0)
                 .center()
                 .radius(radius::SM)
-                .fill(t.control_off)
-                .child(text("M-").font(type_::LABEL).color(t.text))
+                .fill(p.inset)
+                .child(text("M-").font(design.caption()).color(p.ink))
                 .on_press(|s: &mut State| {
                     if let Some(ebook) = s.ebook.as_mut() {
                         ebook.margin_scale = (ebook.margin_scale - 0.25).max(0.0);
@@ -456,8 +456,8 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .w(30.0)
                 .center()
                 .radius(radius::SM)
-                .fill(t.control_off)
-                .child(text("M+").font(type_::LABEL).color(t.text))
+                .fill(p.inset)
+                .child(text("M+").font(design.caption()).color(p.ink))
                 .on_press(|s: &mut State| {
                     if let Some(ebook) = s.ebook.as_mut() {
                         ebook.margin_scale = (ebook.margin_scale + 0.25).min(3.0);
@@ -474,8 +474,8 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .w(30.0)
                 .center()
                 .radius(radius::SM)
-                .fill(t.control_off)
-                .child(text("S-").font(type_::LABEL).color(t.text))
+                .fill(p.inset)
+                .child(text("S-").font(design.caption()).color(p.ink))
                 .on_press(|s: &mut State| {
                     if let Some(ebook) = s.ebook.as_mut() {
                         ebook.spacing_scale = (ebook.spacing_scale - 0.25).max(0.0);
@@ -492,8 +492,8 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .w(30.0)
                 .center()
                 .radius(radius::SM)
-                .fill(t.control_off)
-                .child(text("S+").font(type_::LABEL).color(t.text))
+                .fill(p.inset)
+                .child(text("S+").font(design.caption()).color(p.ink))
                 .on_press(|s: &mut State| {
                     if let Some(ebook) = s.ebook.as_mut() {
                         ebook.spacing_scale = (ebook.spacing_scale + 0.25).min(3.0);
@@ -505,14 +505,14 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
     let body_content: El = if ebook.loading {
         el().key("ebook-loading").w_full().h(200.0).center().child(
             text(tr("Loading ebook…"))
-                .font(type_::BODY)
-                .color(t.text_secondary),
+                .font(design.body())
+                .color(p.supporting),
         )
     } else if let Some(error) = &ebook.error {
         el().key("ebook-error").w_full().h(200.0).center().child(
             text(format!("Could not read this ebook: {error}"))
-                .font(type_::BODY)
-                .color(t.text_secondary),
+                .font(design.body())
+                .color(p.supporting),
         )
     } else {
         let margin = 48.0 * ebook.margin_scale;
@@ -567,11 +567,12 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 text_col = text_col.child(
                     text(trimmed)
                         .key(format!("ebook-p-{section_index}-{paragraph_index}"))
-                        .font(TextStyle::new(
-                            font_size,
-                            if is_current { 600.0 } else { 400.0 },
-                        ))
-                        .color(if is_match { accent } else { t.text })
+                        .font(
+                            TextStyle::new(font_size, if is_current { 600.0 } else { 400.0 })
+                                .family(rune::Family::Named(design.preset.title_family()))
+                                .lh(font_size * 1.55),
+                        )
+                        .color(if is_match { accent } else { p.ink })
                         .spans(spans)
                         .w_full()
                         .on_layout(move |s: &mut State, rect: [f32; 4]| {
@@ -593,7 +594,7 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
         .key("ebook-reader")
         .w_full()
         .h_full()
-        .fill(t.bg)
+        .fill(p.ground)
         .selection_group(true)
         .caret_browsing(true)
         .on_selection_change(|s: &mut State, change, _| {
@@ -658,7 +659,7 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                         .child(body_content),
                 )
                 .child(if ebook.sidebar_open {
-                    ebook_annotation_sidebar(s, dark)
+                    ebook_annotation_sidebar(s, &design)
                 } else {
                     el().key("ebook-sidebar-hidden").w(0.0).h(0.0)
                 }),
@@ -670,7 +671,7 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                 .h(24.0)
                 .px(10.0)
                 .center_y()
-                .fill(t.card)
+                .fill(p.quiet)
                 .child(
                     text(format!(
                         "{} sections · text size {:.0}%{}",
@@ -682,8 +683,8 @@ pub(crate) fn ebook_view(s: &State, cx: &mut Cx<State>) -> El {
                             format!(" · {} matches", ebook.search_matches.len())
                         }
                     ))
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(design.caption())
+                    .color(p.supporting),
                 ),
         )
 }

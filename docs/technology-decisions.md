@@ -171,3 +171,11 @@ Defer until measured or needed:
 ## External-work records
 
 OpenAlex matches and their referenced-work context are persisted as `ExternalWork` records, not as library items. This keeps discovery separate from collection: a paper the user has merely seen in a graph is not presented as a paper the user owns. The CLI enrichment path caches provider responses locally before graph rendering, preserving provenance and offline inspectability while avoiding fake local bibliographic items.
+
+## Native layouts and bundled fonts
+
+The M3-12 redesign keeps all presentation in the existing Rune shell. It adds no web stack, UI framework, CSS engine or dependency pin change. Shared roles and metrics live in `design.rs`, shared native controls in `controls.rs`, and the Appearance sheet in `settings.rs`; the three layout presets are placements of the same controls and owners. This keeps domain, storage, PDF and citation crates independent of visual state and ensures switching presets cannot duplicate a reader, editor, command handler or fetch.
+
+Typefaces are bundled as OFL assets under `crates/studium-app/assets/fonts` with license notices: Newsreader, Source Sans 3, IBM Plex Sans, IBM Plex Mono and Archivo. Bundling keeps typography deterministic offline and avoids runtime font downloads or a network dependency on first launch. Cost is about 2.5 MB of repository and binary assets; adding a family requires updating the bundled bytes, license notice and release packaging together. System fallback still shapes missing scripts such as CJK, Arabic, Indic and math.
+
+Only one durable preference is added: `ui.layout` in the existing `ui_state` table. It is optional UI state, not schema or research data, and older builds can ignore it without data loss. No animation engine was introduced; high-frequency and reading interactions remain instant.

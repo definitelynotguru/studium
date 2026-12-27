@@ -39,6 +39,9 @@ install -m644 "$ROOT/packaging/studium.desktop" "$STAGE/usr/share/applications/s
 install -m644 "$ROOT/packaging/icon.png" "$STAGE/usr/share/icons/hicolor/256x256/apps/studium.png"
 install -m644 "$ROOT/LICENSE" "$STAGE/usr/share/doc/studium/LICENSE"
 install -m644 "$PDFIUM_LICENSE" "$STAGE/usr/share/doc/studium/PDFIUM-LICENSE"
+for notice in "$ROOT"/crates/studium-app/assets/fonts/OFL-*.txt; do
+  install -m644 "$notice" "$STAGE/usr/share/doc/studium/"
+done
 
 # --- .deb -----------------------------------------------------------------
 # Without dpkg-deb the archive is written directly: debian-binary, then the
