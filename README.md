@@ -1,16 +1,18 @@
 # Studium
 
-Studium is a native, local-first research workspace for collecting, reading, annotating, and citing papers. It combines a PDF and EPUB reader, research workspaces, a citation graph, and PDF Tools in one desktop app. The desktop app, the `studium` CLI, and a loopback HTTP API share one Rust engine.
+Studium is a local-first research workspace for collecting, reading, annotating, and citing papers. Your library stays on your machine, and reading, annotations, search, citations, and PDF Tools work offline.
 
-Linux x86_64 has published packages, Windows x64 builds come from CI on `main`, and macOS is not supported. The library is a local SQLite database, and every feature works offline except the optional network features listed under [Local data and network](#local-data-and-network).
+Screenshots on this page show current `main`, not the older Linux v1.0.0 release.
 
 ![Studium library in the Marginalia layout with a collection index, synthetic paper rows, and the selected record in the right margin](docs/assets/library-marginalia.png)
 
+*Current `main`: library in the Marginalia layout.*
+
 ## What you can do
 
-- **Collect and read.** Import PDFs, folders, EPUBs, webpages, and bibliographic files, or look up a DOI, PMID, arXiv ID, ISBN, or URL. Read PDFs with search, zoom, rotation, encrypted files, split panes, tabs, and session restore. Read EPUBs and webpage snapshots with typography controls. Annotate with highlights, underlines, text notes, ink, image regions, comments, and custom colors. Read aloud works where a platform speech engine exists.
-- **Research and cite.** Organize with nested collections, tags, saved searches, feeds, duplicate merge, trash, and undo. Track questions, hypotheses, reading queues, and evidence boards in workspaces. Explore a local citation graph, use optional OpenAlex discovery, and copy APA, MLA, Chicago, or IEEE citations and bibliographies.
-- **Work with PDFs.** Use [PDF Tools](#pdf-tools) to split, merge, compress, extract, delete, or reorder pages, add a watermark or visual signature, turn images into a PDF, or make a password-protected copy without changing the original.
+- **Read and annotate.** Read PDFs, EPUBs, and webpage snapshots. Search, zoom, and rotate PDFs. Open split panes and tabs for comparison. Highlight, underline, add notes, draw ink, mark image regions, and comment.
+- **Organize and research.** Use nested collections, tags, saved searches, feeds, workspaces, and a local citation graph. Turn on optional OpenAlex discovery when you want it.
+- **Write, cite, and manage PDFs.** Copy APA, MLA, Chicago, or IEEE citations and bibliographies. Export BibTeX, CSL JSON, or RIS. Use [PDF Tools](#pdf-tools) to split, merge, compress, sign, or protect copies without changing the original.
 
 ## Install
 
@@ -26,7 +28,7 @@ curl -LO "$base/studium_1.0.0_amd64.deb"
 sudo apt install ./studium_1.0.0_amd64.deb
 ```
 
-Or run the AppImage on another x86_64 distribution. A bare launch opens the app, and arguments run the CLI:
+Or use the AppImage on an x86_64 distribution that meets the glibc requirement. Run it with no arguments to start the app. Pass arguments to use the CLI:
 
 ```sh
 base=https://github.com/definitelynotguru/studium/releases/download/v1.0.0
@@ -40,17 +42,18 @@ Both packages bundle PDFium and include the app and CLI. `SHA256SUMS.txt` lists 
 
 ### Install on Windows x64
 
-Windows has no published release asset. Each push to `main` builds an unsigned `Studium-Setup.exe` in the [`ci` workflow](https://github.com/definitelynotguru/studium/actions/workflows/ci.yml). The installer contains the code from the run that built it.
+Windows has no published release. Each push to `main` builds an unsigned `Studium-Setup.exe` in the [`ci` workflow](.github/workflows/ci.yml). The installer contains the code from the run that built it.
 
-1. Open the [`ci` workflow runs](https://github.com/definitelynotguru/studium/actions/workflows/ci.yml), select the latest successful run on `main`, and download the `Studium-Setup.exe` artifact. GitHub requires sign-in for artifacts. The download is the installer itself, not a zip file.
-2. Run `Studium-Setup.exe`. Because it is unsigned, SmartScreen may show "Windows protected your PC". If it does, choose **More info**, then **Run anyway**.
-3. Finish the wizard and start Studium from the Start menu. The installer adds the app, CLI, PDFium, and license notices to `%LOCALAPPDATA%\Programs\Studium` for the current user without administrator rights. Run the CLI with `"%LOCALAPPDATA%\Programs\Studium\studium.exe" --help`. Uninstall from **Settings > Apps** or the Start menu.
+1. Open the [`ci` workflow runs](https://github.com/definitelynotguru/studium/actions/workflows/ci.yml), select the latest successful run on `main`, and download the `Studium-Setup.exe` artifact. GitHub requires sign-in for artifacts. The artifact downloads as the installer file itself, not a zip archive.
+2. Verify the source before you run the installer. Confirm the artifact came from the expected `main` run and commit, and review the [`ci` workflow](.github/workflows/ci.yml) and [`installer/studium.iss`](installer/studium.iss) that built it.
+3. Run `Studium-Setup.exe` only after you verify the source. Because the installer is unsigned, Windows SmartScreen may warn that the publisher is unknown. Do not disable SmartScreen. If you cannot verify the artifact, do not run it.
+4. Finish the wizard and start Studium from the Start menu. The installer adds the app, CLI, PDFium, and license notices to `%LOCALAPPDATA%\Programs\Studium` for the current user without administrator rights. Run the CLI with `"%LOCALAPPDATA%\Programs\Studium\studium.exe" --help`. Uninstall from **Settings > Apps** or the Start menu.
 
 The installer supports Windows x64 only.
 
 ### Build from source
 
-To build the desktop app and CLI on Linux x86_64, install Rust 1.100 or newer, a C linker, `git`, `curl`, `tar`, and these Debian or Ubuntu build libraries:
+To build current `main` on Linux x86_64, install Rust 1.100 or newer, a C linker, `git`, `curl`, `tar`, and these Debian or Ubuntu build libraries:
 
 ```sh
 sudo apt install pkg-config libasound2-dev libfontconfig1-dev \
@@ -69,33 +72,27 @@ cargo build --release --locked -p studium-app -p studium-cli
 ./target/release/studium-app
 ```
 
-The build writes `target/release/studium-app` and `target/release/studium`. `bash scripts/build-packages.sh` packages the release build into `dist/`. Windows source builds use `scripts/fetch-pdfium-windows.sh`, MSVC, and Inno Setup 6. See the [`ci` workflow](.github/workflows/ci.yml). macOS is not supported.
+The build writes `target/release/studium-app` and `target/release/studium`. `bash scripts/build-packages.sh` packages the release build into `dist/`. For a Windows source build, use `scripts/fetch-pdfium-windows.sh`, MSVC, and Inno Setup 6. See the [`ci` workflow](.github/workflows/ci.yml).
 
 ## Try your first workflow
 
+The walkthrough below uses current `main`. The older Linux v1.0.0 release lacks the layouts and PDF Tools used here.
+
 1. Start Studium from your application menu or with `studium-app`.
-2. Click **Add**, paste a DOI, PMID, arXiv ID, ISBN, or URL, and click **Look up**. To add local files, choose **Import PDFs** or drop PDF files onto the library.
-3. Select an item and click **Read** or press Enter. Use the reader toolbar to highlight, underline, add a text note, draw ink, select an image region, or erase marks.
-4. Use the gear button or **View → Appearance…** to switch layouts.
-5. Open **PDF Tools** in the tab strip or **Tools → PDF Tools** for split, merge, compression, signatures, and passwords.
-6. Pick APA, MLA, Chicago, or IEEE in the **Edit** menu, then use **Copy Citation** or **Copy Bibliography**. Export from the **…** menu with **Export library**.
+2. Click **Add**, choose **Import PDFs**, and pick a local PDF. You can also drop a PDF onto the library.
+3. Select the imported PDF item in the library, then click **Read** or press Enter. Use the reader toolbar to highlight, underline, add a text note, draw ink, select an image region, or erase marks.
+4. To add a record without a local file, click **Add**, paste a DOI, PMID, arXiv ID, ISBN, or URL, and click **Look up**. Identifier lookup adds metadata only and does not attach a file. Import a PDF separately if you want to read it.
+5. Use the gear button or **View → Appearance…** to switch layouts.
+6. Open **PDF Tools** in the tab strip or **Tools → PDF Tools**.
+7. Pick **Style: APA**, **Style: MLA**, **Style: Chicago**, or **Style: IEEE** in the **Edit** menu, then use **Copy Citation** or **Copy Bibliography**. Export from the **…** menu with **Export library**.
 
 ![Studium PDF reader in the Fieldwork layout with a research question band, highlight annotations, and a reading queue](docs/assets/reader-fieldwork.png)
 
-The CLI shares the library database with the app. Pass `--db` to use a separate database:
-
-```sh
-studium --db research.db import paper.pdf
-studium --db research.db search "memory safety"
-studium --db research.db cite --style apa <item-id>
-studium --db research.db export --format bibtex -o library.bib
-```
-
-Replace `<item-id>` with the ID printed by `search`. Run `studium --help` for all commands. `studium item lookup <identifier>` adds an item from a DOI, PMID, arXiv ID, or ISBN over the network.
+*Current `main`: PDF reader in the Fieldwork layout.*
 
 ## Layouts and appearance
 
-Open **Appearance** from the gear button in the app bar or **View → Appearance…**. The three layouts place the same library, reader, and workspace differently:
+The three layouts arrange the same library, reader, and workspace differently:
 
 - **Marginalia** (default): collection index, title-led rows, a right-hand record margin, and notes beside the page.
 - **Register**: compact catalog rows, a record ledger below the table, and a reader note dock.
@@ -105,29 +102,39 @@ The choice is stored locally as `ui.layout` and is independent of the System, Li
 
 ![Appearance sheet with Marginalia, Register, and Fieldwork cards and System, Light, and Dark choices](docs/assets/appearance.png)
 
+*Current `main`: Appearance sheet.*
+
 ## PDF Tools
 
-Open **PDF Tools** in the tab strip or **Tools → PDF Tools**. It has eight local tools: pages (extract, delete, reorder), split, merge, compress, watermark, signature, images to PDF, and password protection. Every tool writes a new copy and leaves the source file, library record, attachments, and annotations unchanged. PDF Tools asks for confirmation before it replaces an existing output file.
+PDF Tools has eight local tools: pages (extract, delete, reorder), split, merge, compress, watermark, signature, images to PDF, and password protection. Every tool writes a new copy and leaves the source file, library record, attachments, and annotations unchanged. PDF Tools asks for confirmation before it replaces an existing output file.
 
 Signatures are visual marks, not cryptographic signatures. Password protection creates an AES-256 or AES-128 copy that keeps printing and editing allowed and never stores or recovers the password. PDF Tools refuses encrypted or digitally signed PDFs as sources, merge keeps the first PDF's catalog, and watermark text covers WinAnsi characters only. It is desktop-only, and the CLI has only `studium pdf rotate`. On Linux, file pickers need the XDG desktop portal. PDF Tools labels are English-only for now. See [docs/pdf-tools.md](docs/pdf-tools.md).
 
 ![PDF Tools Pages workspace with page 2 selected, a preview, and an extracted one-page copy result](docs/assets/pdf-tools-extract.png)
 
+*Current `main`: PDF Tools Pages workspace.*
+
 ## Import and export
 
-In the app, **File → Import Folder…** imports PDFs from a folder, and **File → Import from Clipboard** accepts BibTeX, RIS, CSL JSON, MODS XML, and CSV text. Import EPUBs with the CLI. The app then opens them in its EPUB reader.
+In the app, **File → Import Folder…** imports PDFs from a folder, and **File → Import from Clipboard** accepts BibTeX, RIS, CSL JSON, MODS XML, and CSV text. Use `studium import book.epub` for EPUBs. The app opens imported EPUBs in its EPUB reader.
 
-The CLI imports files and folders in PDF, EPUB, HTML, BibTeX, RIS, CSL JSON, MODS XML, and CSV formats:
+To migrate a library, run `studium migrate path/to/legacy.sqlite`. It carries items, creators, fields, tags, notes, collections, in-place file attachments, and annotations. Group libraries, saved searches, and feed subscriptions are not migrated yet.
+
+Export the library or the current selection to BibTeX, CSL JSON, or RIS from the **…** menu with **Export library**. The CLI can also export the library or one collection, and `studium feed export-opml` exports feed subscriptions as OPML.
+
+## Use the CLI
+
+The CLI shares the library database with the app. It imports files and folders in PDF, EPUB, HTML, BibTeX, RIS, CSL JSON, MODS XML, and CSV formats. Pass `--db` to use a separate database:
 
 ```sh
-studium import paper.pdf
-studium import book.epub
-studium import references.bib
+studium --db research.db import paper.pdf
+studium --db research.db import book.epub
+studium --db research.db search "memory safety"
+studium --db research.db cite --style apa <item-id>
+studium --db research.db export --format bibtex -o library.bib
 ```
 
-`studium migrate path/to/legacy.sqlite` migrates a legacy reference-application database with items, creators, fields, tags, notes, collections, in-place file attachments, and annotations. Group libraries, saved searches, and feed subscriptions are not migrated yet.
-
-Export the library or the current selection to BibTeX, CSL JSON, or RIS from the **…** menu with **Export library**, or with `studium export` and `--collection`. `studium feed export-opml` exports feed subscriptions as OPML.
+Replace `<item-id>` with the ID printed by `search`. Run `studium --help` for all commands. `studium item lookup <identifier>` adds a metadata-only item from a DOI, PMID, arXiv ID, or ISBN over the network. It does not attach a file.
 
 ## Local data and network
 
@@ -144,8 +151,8 @@ Reading, annotations, search, workspaces, citations, and PDF Tools work offline.
 
 ## Supported platforms and limits
 
-- **Linux x86_64**: developed and tested here. CI runs the workspace tests and parity harness, and releases publish `.deb` and AppImage packages.
-- **Windows x64**: CI builds, installs, and smoke-tests the app, CLI, and installer on every push to `main`. No Windows release is published yet, and ARM64 is not built.
+- **Linux x86_64**: developed and tested. The published v1.0.0 packages are Linux only.
+- **Windows x64**: built and smoke-tested by CI on every push to `main`. No Windows release is published yet, and ARM64 is not built.
 - **macOS**: not supported. There is no macOS PDFium bootstrap or CI job.
 
 Known gaps:
@@ -155,7 +162,7 @@ Known gaps:
 
 ## Build and test
 
-Studium is a Rust workspace on the Rune toolkit. Rune is pinned to an exact revision because it is pre-release, and `vendor/pdfium` is not committed.
+Studium is a Rust workspace on the Rune toolkit. The desktop app, `studium` CLI, and loopback HTTP API share one engine. Rune is pinned to an exact revision because it is pre-release, and `vendor/pdfium` is not committed.
 
 After the [source build setup](#build-from-source), run the workspace tests and parity harness:
 
