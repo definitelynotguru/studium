@@ -72,6 +72,7 @@ Focus is visible, modal sheets contain focus, Escape dismisses, and the Appearan
 - `src/settings.rs`: Appearance sheet presentation and choices; never opens a database.
 - `src/main.rs`: owns active preset, theme override, sheet overlay, focus return and persistence through existing UI state.
 - `src/library.rs`, `src/library_view.rs`, `src/reader.rs`, `src/workspace.rs`, `src/details.rs`, `src/notes.rs`, `src/ebook.rs`: choose placement before building the one active tree, using the shared controls and existing commands.
+- `src/pdf_tools.rs`: owns the PDF Tools workspace in all three placements and narrow windows: pure plan/validation plus staged background export workers, native tool index/strip, workbench, export margin/ledger, overwrite dialog and secure password fields. It never writes the database and keeps document and library identity outside its state. See [docs/pdf-tools.md](docs/pdf-tools.md).
 
 ## Verification and limits
 

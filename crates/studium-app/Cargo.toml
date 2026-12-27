@@ -21,7 +21,7 @@ studium-plugin = { path = "../studium-plugin" }
 studium-import.workspace = true
 studium-graph.workspace = true
 studium-pdf.workspace = true
-rune.workspace = true
+rune = { workspace = true, features = ["native-file-dialog"] }
 rune-i18n.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
@@ -30,6 +30,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 
 [dev-dependencies]
 lopdf.workspace = true
+flate2 = "1.1"
 
 [build-dependencies]
 rune-i18n = { workspace = true, features = ["codegen"] }

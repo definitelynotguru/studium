@@ -4239,6 +4239,9 @@ pub(crate) fn cancel_reader_channels(s: &mut State) {
 }
 
 pub(crate) fn park_active_reader(s: &mut State) {
+    if s.pdf_tools.open {
+        close_pdf_tools(s);
+    }
     s.reader_focus_mode = false;
     persist_reader_view_state(s);
     cancel_reader_channels(s);
